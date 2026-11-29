@@ -1,0 +1,76 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Engine/Private/DeferredShadingCommon.ush"
+
+Texture2D<float4> SceneColorInput;
+RWTexture2D<float4> OutputColor;
+
+int2 BufferExtent;
+int2 ViewRectMin;
+int2 ViewRectSize;
+uint DebugMode;
+
+float GetGeometryEdgeScore(FGBufferData Center, FGBufferData Right, FGBufferData Down)
+{
+    const float DepthEdge = max(
+        abs(Right.Depth - Center.Depth),
+        abs(Down.Depth - Center.Depth)) / max(Center.Depth, 100.0);
+    const float NormalEdge = max(
+        1.0 - saturate(dot(Center.WorldNormal, Right.WorldNormal)),
+        1.0 - saturate(dot(Center.WorldNormal, Down.WorldNormal)));
+    return saturate(DepthEdge * 32.0 + NormalEdge * 0.75);
+}
+
+[numthreads(8, 8, 1)]
+void TFFDebugViewCS(uint3 DTid : SV_DispatchThreadID)
+{
+    const int2 LocalPixel = int2(DTid.xy);
+    if (any(LocalPixel >= ViewRectSize))
+    {
+        return;
+    }
+
+    const int2 Pixel = LocalPixel + ViewRectMin;
+    if (any(Pixel >= BufferExtent))
+    {
+        return;
+    }
+
+    if (DebugMode == 5)
+    {
+        OutputColor[Pixel] = SceneColorInput.Load(int3(Pixel, 0));
+        return;
+    }
+
+    const FGBufferData Center = GetGBufferDataUint(uint2(Pixel), false);
+    const int2 RightPixel = min(Pixel + int2(1, 0), ViewRectMin + ViewRectSize - 1);
+    const int2 DownPixel = min(Pixel + int2(0, 1), ViewRectMin + ViewRectSize - 1);
+    const FGBufferData Right = GetGBufferDataUint(uint2(RightPixel), false);
+    const FGBufferData Down = GetGBufferDataUint(uint2(DownPixel), false);
+
+    float3 Result = 0.0.xxx;
+    if (DebugMode == 1)
+    {
+        Result = Center.WorldNormal * 0.5 + 0.5;
+    }
+    else if (DebugMode == 2)
+    {
+        Result = saturate(Center.Roughness).xxx;
+    }
+    else
+    {
+        const float Edge = GetGeometryEdgeScore(Center, Right, Down);
+        if (DebugMode == 3)
+        {
+            Result = Edge.xxx;
+        }
+        else if (DebugMode == 4)
+        {
+            const float SpecularCandidate =
+                Center.ShadingModelID != SHADINGMODELID_UNLIT &&
+                Center.Roughness <= 0.12 ? 1.0 : 0.0;
+            Result = float3(Edge, SpecularCandidate, 0.0);
+        }
+    }
+
+    OutputColor[Pixel] = float4(Result, 1.0);
+}

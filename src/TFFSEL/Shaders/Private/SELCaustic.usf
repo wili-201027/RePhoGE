@@ -1,0 +1,21 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+// Adapter kernel: Photon/beam tracing accumulates a radiometrically weighted
+// caustic estimate into PhotonDensity. This resolve pass only gates/reconstructs
+// that estimate in Oracle-selected receiver regions; it does not invent energy.
+Texture2D<float4> OracleMask;
+Texture2D<float4> PhotonDensity;
+RWTexture2D<float4> SELCausticContribution;
+int2 BufferExtent;
+float CausticScale;
+
+[numthreads(8, 8, 1)]
+void SELCausticResolveCS(uint3 DTid : SV_DispatchThreadID)
+{
+    int2 P = int2(DTid.xy);
+    if (!TFF_InBounds(P, BufferExtent)) return;
+    float Gate = saturate(OracleMask.Load(int3(P, 0)).a);
+    float3 Density = max(PhotonDensity.Load(int3(P, 0)).rgb, 0.0.xxx);
+    SELCausticContribution[P] = float4(Density * Gate * CausticScale, 0.0);
+}

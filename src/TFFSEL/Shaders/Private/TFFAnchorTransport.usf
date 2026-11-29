@@ -1,0 +1,181 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+StructuredBuffer<FTFFAnchorGPU> CurrentAnchors;
+StructuredBuffer<FTFFAnchorGPU> PreviousAnchors;
+StructuredBuffer<float4> DirectDiffuseInput;
+RWStructuredBuffer<FTFFAnchorGPU> OutputAnchors;
+
+uint AnchorCount;
+float DeltaTime;
+float RelaxTime;
+float BounceGain;
+float MaxHistoryWeight;
+uint bResetHistory;
+
+bool TFF_IsAnchorHistoryValid(
+    FTFFAnchorGPU CurrentAnchor,
+    FTFFAnchorGPU PreviousAnchor,
+    float PositionTolerance)
+{
+    const float PositionError = length(
+        PreviousAnchor.PositionRadius.xyz - CurrentAnchor.PositionRadius.xyz);
+    const float NormalAgreement = dot(
+        normalize(PreviousAnchor.NormalRoughness.xyz),
+        normalize(CurrentAnchor.NormalRoughness.xyz));
+    const float AlbedoError = length(
+        PreviousAnchor.BaseColorConfidence.rgb -
+        CurrentAnchor.BaseColorConfidence.rgb);
+
+    return PreviousAnchor.RadianceSH0.a > 0.0 &&
+        PositionError <= PositionTolerance &&
+        NormalAgreement >= 0.92 &&
+        AlbedoError <= 0.15;
+}
+
+uint TFF_GetNeighbor(FTFFAnchorGPU Anchor, uint NeighborOffset)
+{
+    if (NeighborOffset >= Anchor.SurfaceMetadata.y)
+    {
+        return TFF_INVALID_NEIGHBOR;
+    }
+
+    return NeighborOffset < 4
+        ? Anchor.Neighbors0[NeighborOffset]
+        : Anchor.Neighbors1[NeighborOffset - 4];
+}
+
+[numthreads(64, 1, 1)]
+void TFFAnchorTransportCS(uint3 DTid : SV_DispatchThreadID)
+{
+    const uint AnchorIndex = DTid.x;
+    if (AnchorIndex >= AnchorCount)
+    {
+        return;
+    }
+
+    FTFFAnchorGPU Anchor = CurrentAnchors[AnchorIndex];
+    if (Anchor.BaseColorConfidence.a <= 0.0)
+    {
+        Anchor.RadianceSH0 = 0.0.xxxx;
+        Anchor.IncidentSHX = 0.0.xxxx;
+        Anchor.IncidentSHY = 0.0.xxxx;
+        Anchor.IncidentSHZ = 0.0.xxxx;
+        OutputAnchors[AnchorIndex] = Anchor;
+        return;
+    }
+
+    const float3 Position = Anchor.PositionRadius.xyz;
+    const float3 Normal = normalize(Anchor.NormalRoughness.xyz);
+    const float Radius = max(Anchor.PositionRadius.w, 0.01);
+    float3 IncidentRadiance = 0.0.xxx;
+    float3 IncidentMomentX = 0.0.xxx;
+    float3 IncidentMomentY = 0.0.xxx;
+    float3 IncidentMomentZ = 0.0.xxx;
+
+    [unroll]
+    for (uint NeighborOffset = 0; NeighborOffset < 8; ++NeighborOffset)
+    {
+        const uint NeighborIndex = TFF_GetNeighbor(Anchor, NeighborOffset);
+        if (NeighborIndex == TFF_INVALID_NEIGHBOR || NeighborIndex >= AnchorCount)
+        {
+            continue;
+        }
+
+        const FTFFAnchorGPU Neighbor = CurrentAnchors[NeighborIndex];
+        if (Neighbor.BaseColorConfidence.a <= 0.0)
+        {
+            continue;
+        }
+        if (Anchor.SurfaceMetadata.x != 0 &&
+            Neighbor.SurfaceMetadata.x != 0 &&
+            Anchor.SurfaceMetadata.x != Neighbor.SurfaceMetadata.x)
+        {
+            continue;
+        }
+
+        const float3 Delta = Neighbor.PositionRadius.xyz - Position;
+        const float DistanceSquared = dot(Delta, Delta);
+        if (DistanceSquared <= 1e-4)
+        {
+            continue;
+        }
+
+        const float3 DirectionToNeighbor = Delta * rsqrt(DistanceSquared);
+        const float ReceiverCosine = saturate(dot(Normal, DirectionToNeighbor));
+        const float EmitterCosine = saturate(
+            dot(normalize(Neighbor.NormalRoughness.xyz), -DirectionToNeighbor));
+        if (ReceiverCosine <= 0.0 || EmitterCosine <= 0.0)
+        {
+            continue;
+        }
+
+        const FTFFAnchorGPU PreviousNeighbor = PreviousAnchors[NeighborIndex];
+        const bool bNeighborHistoryValid =
+            bResetHistory == 0 &&
+            TFF_IsAnchorHistoryValid(
+                Neighbor,
+                PreviousNeighbor,
+                max(Neighbor.PositionRadius.w * 0.25, 0.5));
+        const float3 PreviousIndirect = bNeighborHistoryValid
+            ? max(PreviousNeighbor.RadianceSH0.rgb, 0.0.xxx)
+            : 0.0.xxx;
+        const float3 DirectRadiance = max(
+            DirectDiffuseInput[NeighborIndex].rgb, 0.0.xxx);
+        const float3 SourceRadiance = DirectRadiance + PreviousIndirect;
+
+        const float NeighborArea = 3.14159265 *
+            max(Neighbor.PositionRadius.w, 0.01) *
+            max(Neighbor.PositionRadius.w, 0.01);
+        const float GeometryWeight = min(
+            ReceiverCosine * EmitterCosine * NeighborArea /
+                max(DistanceSquared, NeighborArea),
+            1.0);
+        const float WeightedRadiance = GeometryWeight *
+            Neighbor.BaseColorConfidence.a;
+
+        IncidentRadiance += SourceRadiance * WeightedRadiance;
+        IncidentMomentX += SourceRadiance * WeightedRadiance * DirectionToNeighbor.x;
+        IncidentMomentY += SourceRadiance * WeightedRadiance * DirectionToNeighbor.y;
+        IncidentMomentZ += SourceRadiance * WeightedRadiance * DirectionToNeighbor.z;
+    }
+
+    const float3 TargetIndirect = max(
+        Anchor.BaseColorConfidence.rgb *
+        IncidentRadiance *
+        (saturate(BounceGain) / 3.14159265),
+        0.0.xxx);
+    const float3 TargetMomentX = Anchor.BaseColorConfidence.rgb *
+        IncidentMomentX *
+        (saturate(BounceGain) / 3.14159265);
+    const float3 TargetMomentY = Anchor.BaseColorConfidence.rgb *
+        IncidentMomentY *
+        (saturate(BounceGain) / 3.14159265);
+    const float3 TargetMomentZ = Anchor.BaseColorConfidence.rgb *
+        IncidentMomentZ *
+        (saturate(BounceGain) / 3.14159265);
+
+    const FTFFAnchorGPU PreviousAnchor = PreviousAnchors[AnchorIndex];
+    const bool bHistoryValid =
+        bResetHistory == 0 &&
+        TFF_IsAnchorHistoryValid(
+            Anchor,
+            PreviousAnchor,
+            max(Radius * 0.25, 0.5));
+
+    const float RelaxAlpha = saturate(
+        1.0 - exp(-max(DeltaTime, 0.0) / max(RelaxTime, 1e-3)));
+    const float Alpha = bHistoryValid
+        ? max(RelaxAlpha, 1.0 - saturate(MaxHistoryWeight))
+        : 1.0;
+
+    Anchor.RadianceSH0 = float4(
+        lerp(PreviousAnchor.RadianceSH0.rgb, TargetIndirect, Alpha), 1.0);
+    Anchor.IncidentSHX = float4(
+        lerp(PreviousAnchor.IncidentSHX.rgb, TargetMomentX, Alpha), 0.0);
+    Anchor.IncidentSHY = float4(
+        lerp(PreviousAnchor.IncidentSHY.rgb, TargetMomentY, Alpha), 0.0);
+    Anchor.IncidentSHZ = float4(
+        lerp(PreviousAnchor.IncidentSHZ.rgb, TargetMomentZ, Alpha), 0.0);
+    OutputAnchors[AnchorIndex] = Anchor;
+}

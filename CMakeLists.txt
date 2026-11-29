@@ -1,0 +1,169 @@
+cmake_minimum_required(VERSION 3.18)
+project(Game3DBase)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+configure_file(config/gravity.cfg config/gravity.cfg COPYONLY)
+
+# Ajusta ruta si usas vcpkg o libs propias
+find_package(glfw3 REQUIRED)
+find_package(Vulkan REQUIRED)
+find_program(GLSLC_EXECUTABLE glslc REQUIRED)
+
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
+set(SHADER_OUTPUTS)
+foreach(SHADER render.vert render.frag fxaa.vert fxaa.frag)
+    set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${SHADER}")
+    set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER}.spv")
+    add_custom_command(
+        OUTPUT "${SHADER_BINARY}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
+        COMMAND "${GLSLC_EXECUTABLE}" -O "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
+        DEPENDS "${SHADER_SOURCE}"
+        VERBATIM
+    )
+    list(APPEND SHADER_OUTPUTS "${SHADER_BINARY}")
+endforeach()
+add_custom_target(GameShaders DEPENDS ${SHADER_OUTPUTS})
+
+add_executable(Game3DBase
+    src/main.cpp
+    src/scenes/Scene.h src/scenes/Scene.cpp
+    src/physics/Vec3.h
+    src/physics/Material.h
+    src/physics/RigidBody.h src/physics/RigidBody.cpp
+    src/physics/Collision.h
+    src/physics/PhysicsEngine.cpp src/physics/PhysicsEngine.h
+    src/Systems/Chemistry.h src/Systems/Chemistry.cpp
+    src/Systems/TFFSELSystem.h src/Systems/TFFSELSystem.cpp
+    src/Systems/PortalSystem.h src/Systems/PortalSystem.cpp
+    src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
+    src/core/Engine.h src/core/Engine.cpp
+    src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
+)
+
+add_dependencies(Game3DBase GameShaders)
+target_link_libraries(Game3DBase PRIVATE glfw Vulkan::Vulkan)
+if(MINGW)
+    target_link_options(Game3DBase PRIVATE -static-libgcc -static-libstdc++)
+endif()
+add_custom_command(TARGET Game3DBase POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game3DBase>/config"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
+        "$<TARGET_FILE_DIR:Game3DBase>/config/gravity.cfg"
+    VERBATIM
+)
+target_compile_definitions(Game3DBase PRIVATE
+    TFFSEL_SHADER_DIR="${SHADER_OUTPUT_DIR}"
+    TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_BINARY_DIR}/config/gravity.cfg"
+)
+target_include_directories(Game3DBase PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Systems
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
+)
+if(WIN32)
+    add_custom_command(TARGET Game3DBase POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "$<TARGET_FILE:glfw>"
+            "$<TARGET_FILE_DIR:Game3DBase>"
+        VERBATIM
+    )
+endif()
+if(MINGW)
+    get_filename_component(MINGW_RUNTIME_DIR "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    add_custom_command(TARGET Game3DBase POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${MINGW_RUNTIME_DIR}/libwinpthread-1.dll"
+            "$<TARGET_FILE_DIR:Game3DBase>"
+        VERBATIM
+    )
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(PortalSystemTests
+        tests/PortalSystemTests.cpp
+        src/Systems/PortalSystem.cpp
+    )
+    target_include_directories(PortalSystemTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME PortalSystemTests COMMAND PortalSystemTests)
+
+    add_executable(CameraMathTests tests/CameraMathTests.cpp)
+    target_include_directories(CameraMathTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME CameraMathTests COMMAND CameraMathTests)
+
+    add_executable(TFFSELSystemTests
+        tests/TFFSELSystemTests.cpp
+        src/Systems/TFFSELSystem.cpp
+    )
+    target_include_directories(TFFSELSystemTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Systems
+    )
+    add_test(NAME TFFSELSystemTests COMMAND TFFSELSystemTests)
+
+    add_executable(PhysicsEngineTests
+        tests/PhysicsEngineTests.cpp
+        src/physics/RigidBody.cpp
+        src/physics/PhysicsEngine.cpp
+    )
+    target_include_directories(PhysicsEngineTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
+    )
+    add_test(NAME PhysicsEngineTests COMMAND PhysicsEngineTests)
+
+    add_executable(WorkerPoolTests tests/WorkerPoolTests.cpp)
+    target_include_directories(WorkerPoolTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME WorkerPoolTests COMMAND WorkerPoolTests)
+
+    add_executable(GravityConfigTests
+        tests/GravityConfigTests.cpp
+        src/Systems/GravityConfig.cpp
+    )
+    target_include_directories(GravityConfigTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME GravityConfigTests COMMAND GravityConfigTests)
+
+    add_executable(SceneControlsTests
+        tests/SceneControlsTests.cpp
+        src/scenes/Scene.cpp
+        src/physics/RigidBody.cpp
+        src/physics/PhysicsEngine.cpp
+        src/Systems/Chemistry.cpp
+        src/Systems/TFFSELSystem.cpp
+        src/Systems/PortalSystem.cpp
+        src/Systems/GravityConfig.cpp
+    )
+    target_include_directories(SceneControlsTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Systems
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
+    )
+    target_link_libraries(SceneControlsTests PRIVATE glfw)
+    target_compile_definitions(SceneControlsTests PRIVATE
+        TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
+    )
+    add_test(NAME SceneControlsTests COMMAND SceneControlsTests)
+
+    add_executable(ShadowVisibilityTests tests/ShadowVisibilityTests.cpp)
+    target_include_directories(ShadowVisibilityTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME ShadowVisibilityTests COMMAND ShadowVisibilityTests)
+endif()

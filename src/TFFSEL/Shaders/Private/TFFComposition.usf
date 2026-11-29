@@ -1,0 +1,33 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+Texture2D<float4> SceneColorDirectOnly;
+Texture2D<float4> TFFIndirect;
+Texture2D<float4> ShadowCorrection;
+Texture2D<float4> SELSpecularContribution;
+Texture2D<float4> SELCausticContribution;
+RWTexture2D<float4> OutputColor;
+int2 BufferExtent;
+uint DebugMode;
+
+[numthreads(8, 8, 1)]
+void TFFSELCompositionCS(uint3 DTid : SV_DispatchThreadID)
+{
+    int2 P = int2(DTid.xy);
+    if (!TFF_InBounds(P, BufferExtent)) return;
+
+    const float3 Direct = SceneColorDirectOnly.Load(int3(P, 0)).rgb;
+    const float3 TFF = TFFIndirect.Load(int3(P, 0)).rgb;
+    const float3 ShadowDelta = ShadowCorrection.Load(int3(P, 0)).rgb;
+    const float3 Specular = SELSpecularContribution.Load(int3(P, 0)).rgb;
+    const float3 Caustic = SELCausticContribution.Load(int3(P, 0)).rgb;
+
+    float3 Result = Direct + TFF + ShadowDelta + Specular + Caustic;
+
+    if (DebugMode == 1) Result = TFF;
+    if (DebugMode == 2) Result = abs(ShadowDelta);
+    if (DebugMode == 3) Result = Specular;
+    if (DebugMode == 4) Result = Caustic;
+
+    OutputColor[P] = float4(max(Result, 0.0.xxx), 1.0);
+}

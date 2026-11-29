@@ -1,0 +1,23 @@
+#pragma once
+#include "Vec3.h"
+#include "Material.h"
+#include <cmath>
+
+struct RigidBody {
+    Vec3 pos;
+    Vec3 vel;
+    double mass = 1.0;
+    double radius = 0.3;
+    Material material;
+
+    void integrate(double dt);
+    void applyImpulse(const Vec3& imp);
+
+    // Helper: set material and update mass from material density (sphere volume)
+    void setMaterial(const Material& m) {
+        material = m;
+        double volume = (4.0/3.0) * M_PI * radius * radius * radius;
+        mass = material.density * volume;
+        if (mass <= 0) mass = 1.0;
+    }
+};

@@ -1,0 +1,91 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+Texture2D<float4> PreviousField;
+Texture2D<float4> DirectDiffuseInput;
+Texture2D<float> SceneDepth;
+Texture2D<float4> WorldNormal;
+Texture2D<float4> BaseColorRoughness;
+RWTexture2D<float4> OutputField;
+
+int2 BufferExtent;
+float DeltaTime;
+float RelaxTime;
+float BounceGain;
+uint bResetHistory;
+
+[numthreads(8, 8, 1)]
+void TFFTransportCS(uint3 DTid : SV_DispatchThreadID)
+{
+    int2 P = int2(DTid.xy);
+    if (!TFF_InBounds(P, BufferExtent)) return;
+
+    const float Depth = SceneDepth.Load(int3(P, 0));
+    const float4 NR = WorldNormal.Load(int3(P, 0));
+    const float3 N = normalize(NR.xyz * 2.0 - 1.0);
+    const float4 BR = BaseColorRoughness.Load(int3(P, 0));
+    const float3 Albedo = saturate(BR.rgb);
+
+    const float4 Old = bResetHistory != 0
+        ? float4(0.0, 0.0, 0.0, 0.0)
+        : PreviousField.Load(int3(P, 0));
+
+    const int2 Offsets[4] = {
+        int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)
+    };
+
+    float3 Gathered = 0.0.xxx;
+    float TotalWeight = 0.0;
+    float MaxDepthEdge = 0.0;
+    float MaxNormalEdge = 0.0;
+
+    [unroll]
+    for (uint I = 0; I < 4; ++I)
+    {
+        const int2 Q = P + Offsets[I];
+        if (!TFF_InBounds(Q, BufferExtent)) continue;
+
+        const float NeighborDepth = SceneDepth.Load(int3(Q, 0));
+        const float3 NeighborNormal = normalize(
+            WorldNormal.Load(int3(Q, 0)).xyz * 2.0 - 1.0);
+
+        const float DepthDelta = abs(NeighborDepth - Depth);
+        const float NormalAgreement = saturate(dot(N, NeighborNormal));
+        MaxDepthEdge = max(MaxDepthEdge, DepthDelta);
+        MaxNormalEdge = max(MaxNormalEdge, 1.0 - NormalAgreement);
+
+        // Screen-space connectivity is rejected across strong depth/normal edges.
+        const float GeometryConfidence =
+            exp(-DepthDelta * 80.0) *
+            smoothstep(0.35, 0.90, NormalAgreement);
+
+        const float Weight = GeometryConfidence * 0.25;
+        const float3 NeighborDirect = max(
+            DirectDiffuseInput.Load(int3(Q, 0)).rgb, 0.0.xxx);
+        const float3 NeighborIndirect = max(
+            PreviousField.Load(int3(Q, 0)).rgb, 0.0.xxx);
+        Gathered += (NeighborDirect + NeighborIndirect) * Weight;
+        TotalWeight += Weight;
+    }
+
+    if (TotalWeight > 1e-5)
+        Gathered /= TotalWeight;
+
+    // The persistent field and this pass's output contain indirect light only.
+    // Direct diffuse is an input source for transport, never an output term.
+    // This screen-space prototype must be replaced by world-space anchor
+    // transport before it is treated as the production TFF implementation.
+    const float3 Target = Albedo * Gathered * saturate(BounceGain);
+
+    const float Alpha = bResetHistory != 0
+        ? 1.0
+        : saturate(1.0 - exp(-max(DeltaTime, 0.0) / max(RelaxTime, 1e-3)));
+
+    const float3 NewIndirect = lerp(Old.rgb, Target, Alpha);
+
+    const float Residual = saturate(
+        MaxDepthEdge * 8.0 + MaxNormalEdge * 0.65 +
+        abs(TFF_Luminance(Target) - TFF_Luminance(Old.rgb)) * 0.15);
+
+    OutputField[P] = float4(max(NewIndirect, 0.0.xxx), Residual);
+}

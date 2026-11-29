@@ -1,0 +1,9 @@
+MD/*
+Build/*
+build-shadowfix/*
+
+src/TFFSEL/Binaries/*
+src/TFFSEL/Config/*
+src/TFFSEL/Intermediate/*
+src/TFFSEL/TFFSEL.uplugin
+src/TFFSEL/Source/TFFSELRuntime/TFFSELRuntime.Build.cs

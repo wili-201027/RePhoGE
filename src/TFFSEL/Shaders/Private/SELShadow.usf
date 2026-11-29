@@ -1,0 +1,25 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+Texture2D<float4> OracleMask;
+Texture2D<float4> DirectUnshadowed;
+Texture2D<float> BaseVisibility;
+Texture2D<float> ExactVisibility;
+RWTexture2D<float4> ShadowCorrection;
+int2 BufferExtent;
+
+[numthreads(8, 8, 1)]
+void SELShadowCorrectionCS(uint3 DTid : SV_DispatchThreadID)
+{
+    int2 P = int2(DTid.xy);
+    if (!TFF_InBounds(P, BufferExtent)) return;
+
+    const float ShadowGate = saturate(OracleMask.Load(int3(P, 0)).r);
+    const float VBase = saturate(BaseVisibility.Load(int3(P, 0)));
+    const float VExact = saturate(ExactVisibility.Load(int3(P, 0)));
+    const float3 Direct = DirectUnshadowed.Load(int3(P, 0)).rgb;
+
+    // Delta only: the base direct-light term is already present in the renderer.
+    const float3 Delta = Direct * (VExact - VBase) * ShadowGate;
+    ShadowCorrection[P] = float4(Delta, 0.0);
+}

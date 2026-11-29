@@ -1,0 +1,35 @@
+#ifndef TFFSEL_COMMON_USH
+#define TFFSEL_COMMON_USH
+
+#define TFF_INVALID_NEIGHBOR 0xFFFFFFFFu
+#define TFF_FLAG_SPECULAR       (1u << 0)
+#define TFF_FLAG_TRANSMISSIVE   (1u << 1)
+#define TFF_FLAG_CAUSTIC_SOURCE (1u << 2)
+#define TFF_FLAG_CAUSTIC_RECV   (1u << 3)
+#define TFF_FLAG_COLLIMATED     (1u << 4)
+
+struct FTFFAnchorGPU
+{
+    float4 PositionRadius;
+    float4 NormalRoughness;
+    float4 BaseColorConfidence;
+    float4 RadianceSH0;
+    float4 IncidentSHX;
+    float4 IncidentSHY;
+    float4 IncidentSHZ;
+    uint4 Neighbors0;
+    uint4 Neighbors1;
+    uint4 SurfaceMetadata;
+};
+
+bool TFF_InBounds(int2 P, int2 Extent)
+{
+    return all(P >= int2(0, 0)) && all(P < Extent);
+}
+
+float TFF_Luminance(float3 C)
+{
+    return dot(C, float3(0.2126, 0.7152, 0.0722));
+}
+
+#endif

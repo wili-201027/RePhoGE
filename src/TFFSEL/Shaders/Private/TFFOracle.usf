@@ -1,0 +1,65 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+Texture2D<float4> TFFField;
+Texture2D<float> SceneDepth;
+Texture2D<float4> WorldNormal;
+Texture2D<float4> BaseColorRoughness;
+Texture2D<float> BaseVisibility;
+Texture2D<uint> MaterialFlags;
+RWTexture2D<float4> OracleMask;
+
+int2 BufferExtent;
+float ShadowThreshold;
+float RoughnessThreshold;
+
+[numthreads(8, 8, 1)]
+void TFFOracleCS(uint3 DTid : SV_DispatchThreadID)
+{
+    int2 P = int2(DTid.xy);
+    if (!TFF_InBounds(P, BufferExtent)) return;
+
+    const float4 Field = TFFField.Load(int3(P, 0));
+    const float Depth = SceneDepth.Load(int3(P, 0));
+    const float3 N = normalize(WorldNormal.Load(int3(P, 0)).xyz * 2.0 - 1.0);
+    const float Roughness = saturate(BaseColorRoughness.Load(int3(P, 0)).a);
+    const uint Flags = MaterialFlags.Load(int3(P, 0));
+
+    const int2 PX = min(P + int2(1, 0), BufferExtent - 1);
+    const int2 PY = min(P + int2(0, 1), BufferExtent - 1);
+    const float4 FX = TFFField.Load(int3(PX, 0));
+    const float4 FY = TFFField.Load(int3(PY, 0));
+    const float DepthX = SceneDepth.Load(int3(PX, 0));
+    const float DepthY = SceneDepth.Load(int3(PY, 0));
+
+    const float FieldGradient =
+        abs(TFF_Luminance(FX.rgb) - TFF_Luminance(Field.rgb)) +
+        abs(TFF_Luminance(FY.rgb) - TFF_Luminance(Field.rgb));
+
+    const float DepthGradient = max(abs(DepthX - Depth), abs(DepthY - Depth));
+    const float Visibility = BaseVisibility.Load(int3(P, 0));
+
+    // Shadow candidates require both a field/depth discontinuity and a
+    // visibility transition. Exact visibility is evaluated in a later pass.
+    const float VisibilityEdge = 4.0 * Visibility * (1.0 - Visibility);
+    const float ShadowScore = saturate(
+        max(Field.a, max(VisibilityEdge, DepthGradient * 8.0)) +
+        FieldGradient * 0.10);
+
+    const float ShadowMask = smoothstep(
+        ShadowThreshold, min(ShadowThreshold + 0.25, 0.99), ShadowScore);
+
+    const float SpecularMask =
+        ((Flags & TFF_FLAG_SPECULAR) != 0 && Roughness <= RoughnessThreshold)
+        ? 1.0 : 0.0;
+
+    const float RefractiveMask =
+        ((Flags & TFF_FLAG_TRANSMISSIVE) != 0) ? 1.0 : 0.0;
+
+    const float CausticMask =
+        ((Flags & (TFF_FLAG_CAUSTIC_SOURCE | TFF_FLAG_CAUSTIC_RECV)) != 0)
+        ? 1.0 : 0.0;
+
+    OracleMask[P] = float4(
+        ShadowMask, SpecularMask, RefractiveMask, CausticMask);
+}

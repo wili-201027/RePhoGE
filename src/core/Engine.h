@@ -1,0 +1,116 @@
+#pragma once
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <typeindex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+using EntityID = std::size_t;
+
+struct GLFWwindow;
+class Scene;
+class VulkanRenderer;
+
+class Engine {
+public:
+    Engine();
+    ~Engine();
+
+    bool init();
+    void processInput(double dt);
+    void update(double dt);
+    void render();
+    bool isRunning() const;
+    void stop() { m_running = false; }
+
+    EntityID createEntity();
+    void destroyEntity(EntityID id);
+
+    template<typename T, typename... Args>
+    void addComponent(EntityID id, Args&&... args);
+
+    template<typename T>
+    T* getComponent(EntityID id);
+
+    template<typename T>
+    const T* getComponent(EntityID id) const;
+
+    template<typename T>
+    bool removeComponent(EntityID id);
+
+private:
+    struct ComponentStorageBase {
+        virtual ~ComponentStorageBase() = default;
+        virtual void erase(EntityID id) = 0;
+    };
+
+    template<typename T>
+    struct ComponentStorage final : ComponentStorageBase {
+        std::unordered_map<EntityID, T> values;
+
+        void erase(EntityID id) override {
+            values.erase(id);
+        }
+    };
+
+    bool m_running = true;
+    std::vector<EntityID> m_entities;
+    std::unordered_map<std::type_index, std::unique_ptr<ComponentStorageBase>>
+        m_componentStorages;
+    EntityID m_nextEntityID = 0;
+    GLFWwindow* window_ = nullptr;
+    std::unique_ptr<Scene> scene_;
+    std::unique_ptr<VulkanRenderer> renderer_;
+    double fixedStepAccumulator_ = 0.0;
+    double fpsLastUpdate_ = 0.0;
+    std::uint64_t fpsFrameCount_ = 0;
+    int displayedFps_ = 0;
+};
+
+template<typename T, typename... Args>
+void Engine::addComponent(EntityID id, Args&&... args) {
+    if (std::find(m_entities.begin(), m_entities.end(), id) ==
+        m_entities.end()) {
+        throw std::out_of_range("Cannot add a component to an unknown entity");
+    }
+
+    const std::type_index type(typeid(T));
+    auto& storage = m_componentStorages[type];
+    if (!storage) {
+        storage = std::make_unique<ComponentStorage<T>>();
+    }
+    static_cast<ComponentStorage<T>*>(storage.get())->values.insert_or_assign(
+        id, T(std::forward<Args>(args)...));
+}
+
+template<typename T>
+T* Engine::getComponent(EntityID id) {
+    const auto found = m_componentStorages.find(std::type_index(typeid(T)));
+    if (found == m_componentStorages.end()) return nullptr;
+    auto* storage = static_cast<ComponentStorage<T>*>(found->second.get());
+    const auto component = storage->values.find(id);
+    return component == storage->values.end() ? nullptr : &component->second;
+}
+
+template<typename T>
+const T* Engine::getComponent(EntityID id) const {
+    const auto found = m_componentStorages.find(std::type_index(typeid(T)));
+    if (found == m_componentStorages.end()) return nullptr;
+    const auto* storage =
+        static_cast<const ComponentStorage<T>*>(found->second.get());
+    const auto component = storage->values.find(id);
+    return component == storage->values.end() ? nullptr : &component->second;
+}
+
+template<typename T>
+bool Engine::removeComponent(EntityID id) {
+    const auto found = m_componentStorages.find(std::type_index(typeid(T)));
+    if (found == m_componentStorages.end()) return false;
+    auto* storage = static_cast<ComponentStorage<T>*>(found->second.get());
+    return storage->values.erase(id) != 0;
+}

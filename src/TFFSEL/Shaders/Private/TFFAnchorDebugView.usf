@@ -1,0 +1,54 @@
+#include "/Engine/Public/Platform.ush"
+#include "/Plugin/TFFSEL/Private/TFFCommon.ush"
+
+Texture2D<uint> AnchorIndexTexture;
+StructuredBuffer<FTFFAnchorGPU> AnchorField;
+RWTexture2D<float4> OutputColor;
+
+int2 BufferExtent;
+uint AnchorCount;
+uint DebugMode;
+
+float TFF_DebugLuminance(float3 Color)
+{
+    return dot(Color, float3(0.2126, 0.7152, 0.0722));
+}
+
+[numthreads(8, 8, 1)]
+void TFFAnchorDebugViewCS(uint3 DTid : SV_DispatchThreadID)
+{
+    const int2 Pixel = int2(DTid.xy);
+    if (any(Pixel >= BufferExtent))
+    {
+        return;
+    }
+
+    const uint AnchorIndex = AnchorIndexTexture.Load(int3(Pixel, 0));
+    if (AnchorIndex == TFF_INVALID_NEIGHBOR || AnchorIndex >= AnchorCount)
+    {
+        OutputColor[Pixel] = float4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    const FTFFAnchorGPU Anchor = AnchorField[AnchorIndex];
+    if (DebugMode == 1)
+    {
+        const float3 Moment = float3(
+            TFF_DebugLuminance(Anchor.IncidentSHX.rgb),
+            TFF_DebugLuminance(Anchor.IncidentSHY.rgb),
+            TFF_DebugLuminance(Anchor.IncidentSHZ.rgb));
+        const float3 Direction = dot(Moment, Moment) > 1e-8
+            ? normalize(Moment)
+            : float3(0.0, 0.0, 1.0);
+        OutputColor[Pixel] = float4(Direction * 0.5 + 0.5, 1.0);
+    }
+    else if (DebugMode == 2)
+    {
+        OutputColor[Pixel] = Anchor.RadianceSH0.a.xxxx;
+    }
+    else
+    {
+        const float3 Radiance = max(Anchor.RadianceSH0.rgb, 0.0.xxx);
+        OutputColor[Pixel] = float4(log2(1.0 + Radiance), 1.0);
+    }
+}
