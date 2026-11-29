@@ -461,22 +461,28 @@ void TFFSELSystem::updateSurfaceLighting(
                         constexpr int sampleCount = 8;
                         constexpr double goldenAngle =
                             2.39996322972865332;
-                        const Vec3 referenceAxis =
+                        const std::array<Vec3, 3> candidateAxes = {{
                             std::abs(direction.y) < 0.9
-                            ? Vec3(0.0, 1.0, 0.0)
-                            : Vec3(1.0, 0.0, 0.0);
-                        Vec3 tangent(
-                            direction.y * referenceAxis.z -
-                                direction.z * referenceAxis.y,
-                            direction.z * referenceAxis.x -
-                                direction.x * referenceAxis.z,
-                            direction.x * referenceAxis.y -
-                                direction.y * referenceAxis.x);
-                        const double tangentLength = length(tangent);
-                        tangent = Vec3(
-                            tangent.x / tangentLength,
-                            tangent.y / tangentLength,
-                            tangent.z / tangentLength);
+                                ? Vec3(0.0, 1.0, 0.0)
+                                : Vec3(1.0, 0.0, 0.0),
+                            Vec3(1.0, 0.0, 0.0),
+                            Vec3(0.0, 0.0, 1.0)
+                        }};
+                        Vec3 tangent(1.0, 0.0, 0.0);
+                        for (const Vec3& axis : candidateAxes) {
+                            const Vec3 candidate(
+                                direction.y * axis.z - direction.z * axis.y,
+                                direction.z * axis.x - direction.x * axis.z,
+                                direction.x * axis.y - direction.y * axis.x);
+                            const double tangentLength = length(candidate);
+                            if (tangentLength >= 1e-8) {
+                                tangent = Vec3(
+                                    candidate.x / tangentLength,
+                                    candidate.y / tangentLength,
+                                    candidate.z / tangentLength);
+                                break;
+                            }
+                        }
                         const Vec3 bitangent(
                             direction.y * tangent.z -
                                 direction.z * tangent.y,
