@@ -72,4 +72,4 @@ ctest --test-dir build --output-on-failure
 
 ## Licencia
 
-Este proyecto se distribuye bajo la licencia **[MIT / Apache 2.0]** — consulta el archivo `LICENSE` para más detalles.
+Este proyecto se distribuye bajo la licencia **[Apache 2.0]** — consulta el archivo `LICENSE` para más detalles.
