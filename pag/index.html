@@ -1,0 +1,1542 @@
+<!DOCTYPE html>
+<html lang="es" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TFF+SEL Engine — C++ &amp; Vulkan Real-Time Simulation</title>
+  <meta name="description" content="Motor de simulación y renderizado en tiempo real en C++ y Vulkan con iluminación global híbrida TFF+SEL (CPU/SIMD AVX2/FMA), física 3D de cuerpos rígidos, química de reacciones y portales/espejos multi-sala." />
+  <style>
+    :root {
+      --bg-base: #07090e;
+      --bg-surface: #0d111a;
+      --bg-elevated: #131926;
+      --bg-card: rgba(17, 23, 36, 0.78);
+      --border-subtle: rgba(148, 163, 184, 0.14);
+      --border-accent: rgba(56, 189, 248, 0.38);
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent-cyan: #38bdf8;
+      --accent-cyan-glow: rgba(56, 189, 248, 0.22);
+      --accent-amber: #f59e0b;
+      --accent-amber-glow: rgba(245, 158, 11, 0.2);
+      --accent-emerald: #10b981;
+      --accent-violet: #a78bfa;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+      --radius-lg: 16px;
+      --radius-md: 12px;
+      --radius-sm: 8px;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background-color: var(--bg-base);
+      color: var(--text-primary);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      overflow-x: hidden;
+      background-image:
+        radial-gradient(circle at 15% 10%, rgba(56, 189, 248, 0.08), transparent 38%),
+        radial-gradient(circle at 85% 25%, rgba(245, 158, 11, 0.06), transparent 42%),
+        linear-gradient(to bottom, #07090e, #090d16);
+    }
+
+    /* Subtle engineering grid background */
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.03) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.03) 1px, transparent 1px);
+      background-size: 48px 48px;
+      pointer-events: none;
+      z-index: -1;
+    }
+
+    a {
+      color: inherit;
+      text-decoration: none;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 0 1.25rem;
+    }
+
+    /* Navigation */
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      background: rgba(7, 9, 14, 0.8);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 64px;
+      gap: 1rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-size: 1.05rem;
+    }
+
+    .brand-icon {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.25), rgba(245, 158, 11, 0.25));
+      border: 1px solid var(--border-accent);
+      display: grid;
+      place-items: center;
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.5rem;
+      font-size: 0.9rem;
+      color: var(--text-secondary);
+    }
+
+    .nav-links a:hover {
+      color: var(--text-primary);
+    }
+
+    .nav-cta {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      padding: 0.48rem 0.95rem;
+      border-radius: var(--radius-sm);
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid var(--border-accent);
+      color: var(--accent-cyan);
+      font-size: 0.85rem;
+      font-weight: 600;
+      transition: all 0.2s ease;
+    }
+
+    .nav-cta:hover {
+      background: rgba(56, 189, 248, 0.2);
+      transform: translateY(-1px);
+    }
+
+    /* Hero Section */
+    .hero {
+      padding: 4.5rem 0 3.5rem;
+    }
+
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.05fr 1.15fr;
+      gap: 2.5rem;
+      align-items: center;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      margin-bottom: 1.25rem;
+    }
+
+    .badge {
+      font-family: var(--font-mono);
+      font-size: 0.75rem;
+      padding: 0.28rem 0.65rem;
+      border-radius: 999px;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-subtle);
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .badge-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--accent-cyan);
+      box-shadow: 0 0 8px var(--accent-cyan);
+    }
+
+    .badge-amber .badge-dot {
+      background: var(--accent-amber);
+      box-shadow: 0 0 8px var(--accent-amber);
+    }
+
+    .hero h1 {
+      font-size: clamp(2.1rem, 4vw, 3.25rem);
+      line-height: 1.12;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin-bottom: 1.1rem;
+    }
+
+    .hero h1 span {
+      background: linear-gradient(95deg, #38bdf8 0%, #bae6fd 48%, #f59e0b 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+
+    .hero-desc {
+      color: var(--text-secondary);
+      font-size: 1.05rem;
+      margin-bottom: 1.75rem;
+      max-width: 56ch;
+    }
+
+    .hero-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 1.75rem;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      padding: 0.72rem 1.2rem;
+      border-radius: var(--radius-sm);
+      font-weight: 600;
+      font-size: 0.92rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.2s ease;
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #0284c7, #0ea5e9);
+      color: #ffffff;
+      box-shadow: 0 8px 24px -6px rgba(14, 165, 233, 0.45);
+    }
+
+    .btn-primary:hover {
+      filter: brightness(1.08);
+      transform: translateY(-1px);
+    }
+
+    .btn-secondary {
+      background: var(--bg-elevated);
+      border-color: var(--border-subtle);
+      color: var(--text-primary);
+    }
+
+    .btn-secondary:hover {
+      border-color: var(--border-accent);
+      background: rgba(30, 41, 59, 0.8);
+    }
+
+    .hero-meta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.5rem;
+      padding-top: 1.25rem;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      font-family: var(--font-mono);
+    }
+
+    .hero-meta strong {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+
+    /* Interactive Viewport Card */
+    .viewport-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+      box-shadow: 0 24px 60px -15px rgba(0, 0, 0, 0.75);
+    }
+
+    .viewport-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.75rem 1rem;
+      background: rgba(19, 25, 38, 0.9);
+      border-bottom: 1px solid var(--border-subtle);
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+
+    .window-dots {
+      display: flex;
+      align-items: center;
+      gap: 0.4rem;
+    }
+
+    .window-dots span {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #334155;
+    }
+
+    .window-dots span:nth-child(1) { background: #ef4444; opacity: 0.8; }
+    .window-dots span:nth-child(2) { background: #f59e0b; opacity: 0.8; }
+    .window-dots span:nth-child(3) { background: #10b981; opacity: 0.8; }
+
+    .viewport-title {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .canvas-wrapper {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 10;
+      background: #05070b;
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    #simCanvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+
+    .hud-overlay {
+      position: absolute;
+      top: 0.75rem;
+      left: 0.75rem;
+      background: rgba(7, 9, 14, 0.78);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-sm);
+      padding: 0.55rem 0.75rem;
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      color: var(--text-secondary);
+      pointer-events: none;
+      line-height: 1.45;
+    }
+
+    .hud-overlay .val-cyan { color: var(--accent-cyan); font-weight: 600; }
+    .hud-overlay .val-amber { color: var(--accent-amber); font-weight: 600; }
+    .hud-overlay .val-green { color: var(--accent-emerald); font-weight: 600; }
+
+    .hud-hint {
+      position: absolute;
+      bottom: 0.65rem;
+      right: 0.75rem;
+      background: rgba(7, 9, 14, 0.75);
+      border: 1px solid var(--border-subtle);
+      border-radius: 6px;
+      padding: 0.25rem 0.55rem;
+      font-family: var(--font-mono);
+      font-size: 0.7rem;
+      color: var(--text-muted);
+      pointer-events: none;
+    }
+
+    .viewport-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      padding: 0.75rem 1rem;
+      background: var(--bg-elevated);
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .mode-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+    }
+
+    .pill-btn {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      padding: 0.35rem 0.6rem;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      background: rgba(15, 23, 42, 0.6);
+      color: var(--text-secondary);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .pill-btn:hover {
+      border-color: var(--border-accent);
+      color: var(--text-primary);
+    }
+
+    .pill-btn.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--accent-cyan);
+      color: var(--accent-cyan);
+      font-weight: 600;
+    }
+
+    .toggle-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+    }
+
+    .toggle-btn {
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      padding: 0.35rem 0.6rem;
+      border-radius: 6px;
+      border: 1px solid var(--border-subtle);
+      background: transparent;
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .toggle-btn.on {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.12);
+      color: var(--accent-amber);
+    }
+
+    /* Sections */
+    section {
+      padding: 4rem 0;
+    }
+
+    .section-header {
+      margin-bottom: 2.25rem;
+    }
+
+    .section-kicker {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent-cyan);
+      margin-bottom: 0.45rem;
+    }
+
+    .section-title {
+      font-size: clamp(1.6rem, 3vw, 2.2rem);
+      font-weight: 750;
+      letter-spacing: -0.025em;
+      margin-bottom: 0.6rem;
+    }
+
+    .section-subtitle {
+      color: var(--text-secondary);
+      max-width: 65ch;
+      font-size: 0.98rem;
+    }
+
+    /* Architecture Cards */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 1.25rem;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 1.5rem;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+
+    .card:hover {
+      border-color: var(--border-accent);
+      transform: translateY(-2px);
+    }
+
+    .card-tag {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--accent-cyan);
+      margin-bottom: 0.65rem;
+      display: inline-block;
+    }
+
+    .card-tag.amber { color: var(--accent-amber); }
+    .card-tag.emerald { color: var(--accent-emerald); }
+
+    .card h3 {
+      font-size: 1.2rem;
+      font-weight: 700;
+      margin-bottom: 0.65rem;
+      letter-spacing: -0.01em;
+    }
+
+    .card p {
+      color: var(--text-secondary);
+      font-size: 0.92rem;
+      margin-bottom: 1.15rem;
+    }
+
+    .feature-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 0.55rem;
+      border-top: 1px solid var(--border-subtle);
+      padding-top: 1rem;
+      font-size: 0.85rem;
+      color: var(--text-secondary);
+    }
+
+    .feature-list li {
+      display: flex;
+      align-items: flex-start;
+      gap: 0.5rem;
+    }
+
+    .feature-list li::before {
+      content: "▹";
+      color: var(--accent-cyan);
+      font-family: var(--font-mono);
+      line-height: 1.4;
+    }
+
+    .feature-list code {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--text-primary);
+      background: rgba(15, 23, 42, 0.85);
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+    }
+
+    /* Pipeline & Inspector Grid */
+    .inspector-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 1.75rem;
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 2rem;
+      align-items: center;
+    }
+
+    .pipeline-steps {
+      display: flex;
+      flex-direction: column;
+      gap: 0.85rem;
+    }
+
+    .step-item {
+      display: flex;
+      gap: 0.95rem;
+      padding: 0.95rem 1.1rem;
+      border-radius: var(--radius-md);
+      background: rgba(19, 25, 38, 0.7);
+      border: 1px solid var(--border-subtle);
+    }
+
+    .step-num {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid var(--border-accent);
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      margin-top: 2px;
+    }
+
+    .step-item h4 {
+      font-size: 0.96rem;
+      font-weight: 650;
+      margin-bottom: 0.2rem;
+    }
+
+    .step-item p {
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+    }
+
+    .telemetry-panel {
+      background: #06080d;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      padding: 1.25rem;
+      font-family: var(--font-mono);
+    }
+
+    .telemetry-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 0.75rem;
+      margin-bottom: 0.9rem;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .live-indicator {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--accent-emerald);
+      font-size: 0.72rem;
+    }
+
+    .live-indicator::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent-emerald);
+      animation: pulse 1.8s infinite;
+    }
+
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.35; }
+    }
+
+    .metric-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.45rem 0;
+      font-size: 0.8rem;
+      border-bottom: 1px dashed rgba(148, 163, 184, 0.1);
+    }
+
+    .metric-row:last-of-type {
+      border-bottom: none;
+    }
+
+    .metric-label { color: var(--text-muted); }
+    .metric-value { color: var(--text-primary); font-weight: 600; }
+
+    .simd-lanes {
+      margin-top: 1rem;
+      padding-top: 0.85rem;
+      border-top: 1px solid var(--border-subtle);
+    }
+
+    .simd-lanes-title {
+      font-size: 0.72rem;
+      color: var(--text-muted);
+      margin-bottom: 0.5rem;
+    }
+
+    .lane-bars {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 0.4rem;
+    }
+
+    .lane-cell {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid var(--border-accent);
+      border-radius: 6px;
+      padding: 0.4rem;
+      text-align: center;
+      font-size: 0.7rem;
+      color: var(--accent-cyan);
+    }
+
+    .lane-cell span {
+      display: block;
+      font-size: 0.65rem;
+      color: var(--text-muted);
+      margin-top: 2px;
+    }
+
+    /* Build & Structure Section */
+    .build-grid {
+      display: grid;
+      grid-template-columns: 1.15fr 0.85fr;
+      gap: 1.5rem;
+    }
+
+    .terminal-card {
+      background: #06080d;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+
+    .terminal-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0.7rem 1rem;
+      background: var(--bg-elevated);
+      border-bottom: 1px solid var(--border-subtle);
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      color: var(--text-secondary);
+    }
+
+    .copy-btn {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      padding: 0.3rem 0.65rem;
+      border-radius: 6px;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid var(--border-accent);
+      color: var(--accent-cyan);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .copy-btn:hover {
+      background: rgba(56, 189, 248, 0.22);
+    }
+
+    pre {
+      padding: 1.25rem;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.65;
+      color: #e2e8f0;
+      overflow-x: auto;
+    }
+
+    .cmd-comment { color: #64748b; }
+    .cmd-prompt { color: #38bdf8; user-select: none; }
+    .cmd-flag { color: #f59e0b; }
+
+    .tree-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-lg);
+      padding: 1.35rem;
+    }
+
+    .tree-card h3 {
+      font-size: 1rem;
+      margin-bottom: 0.85rem;
+      font-family: var(--font-mono);
+      color: var(--text-primary);
+    }
+
+    .tree-list {
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.75;
+      color: var(--text-secondary);
+    }
+
+    .tree-dir { color: var(--accent-cyan); font-weight: 600; }
+    .tree-note { color: var(--text-muted); font-size: 0.75rem; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-subtle);
+      padding: 2.25rem 0;
+      margin-top: 2rem;
+      color: var(--text-muted);
+      font-size: 0.86rem;
+    }
+
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+    }
+
+    .footer-links {
+      display: flex;
+      gap: 1.25rem;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+    }
+
+    .footer-links a:hover {
+      color: var(--accent-cyan);
+    }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .hero-grid,
+      .inspector-box,
+      .build-grid {
+        grid-template-columns: 1fr;
+      }
+
+      .arch-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    @media (max-width: 640px) {
+      .nav-links {
+        display: none;
+      }
+
+      .hero {
+        padding-top: 2.75rem;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="container nav-inner">
+      <a href="#" class="brand">
+        <span class="brand-icon">TFF</span>
+        <span>TFF+SEL Engine</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#arquitectura">Arquitectura</a>
+        <a href="#pipeline">Pipeline TFF+SEL</a>
+        <a href="#compilacion">Compilación &amp; Tests</a>
+      </nav>
+      <a href="https://github.com/wili-201027/RePhoGE/" target="_blank" rel="noopener noreferrer" class="nav-cta" id="repoHeaderLink">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
+        </svg>
+        GitHub Repository
+      </a>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="badge-row">
+            <span class="badge"><span class="badge-dot"></span>C++17 / C++20</span>
+            <span class="badge"><span class="badge-dot"></span>Vulkan API</span>
+            <span class="badge badge-amber"><span class="badge-dot"></span>AVX2 / FMA SIMD</span>
+            <span class="badge">Apache License 2.0</span>
+          </div>
+
+          <h1>Motor de Simulación y Renderizado <span>TFF+SEL &amp; Vulkan</span></h1>
+
+          <p class="hero-desc">
+            Arquitectura en tiempo real que combina iluminación global híbrida <strong>TFF+SEL</strong> vectorizada en CPU, física 3D de cuerpos rígidos, cinética química estequiométrica y renderizado Vulkan multi-sala con portales y espejos.
+          </p>
+
+          <div class="hero-actions">
+            <a href="#arquitectura" class="btn btn-primary">Ver Arquitectura</a>
+            <a href="#compilacion" class="btn btn-secondary">Compilación y Tests</a>
+            <a href="https://github.com/wili-201027/RePhoGE/" target="_blank" rel="noopener noreferrer" class="btn btn-secondary">Código Fuente ↗</a>
+          </div>
+
+          <div class="hero-meta">
+            <div><strong>Layout:</strong> SoA 4-wide double</div>
+            <div><strong>Rooms:</strong> MAX_RENDER_ROOMS = 10</div>
+            <div><strong>Build:</strong> CMake + CTest</div>
+          </div>
+        </div>
+
+        <!-- Interactive Canvas Preview -->
+        <div class="viewport-card">
+          <div class="viewport-header">
+            <div class="window-dots" aria-hidden="true">
+              <span></span><span></span><span></span>
+            </div>
+            <div class="viewport-title">TFFSELSystem :: Interactive Light &amp; Portal Sandbox</div>
+          </div>
+
+          <div class="canvas-wrapper" id="canvasWrapper">
+            <canvas id="simCanvas"></canvas>
+            <div class="hud-overlay" id="hudOverlay">
+              <div>MODE: <span class="val-cyan" id="hudMode">LIT</span></div>
+              <div>tffselCpu: <span class="val-green" id="hudCpu">0.42 ms</span></div>
+              <div>SIMD Path: <span class="val-amber" id="hudSimd">AVX2 + FMA (4-wide)</span></div>
+              <div>Anchors: <span class="val-cyan" id="hudAnchors">32</span> | Bounces: <span class="val-amber" id="hudBounces">2</span></div>
+            </div>
+            <div class="hud-hint">Mueve o haz clic en el lienzo para desplazar la luz de área</div>
+          </div>
+
+          <div class="viewport-controls">
+            <div class="mode-pills" role="group" aria-label="Modos de depuración visual">
+              <button class="pill-btn active" data-mode="LIT">LIT</button>
+              <button class="pill-btn" data-mode="TFF INDIRECT">TFF INDIRECT</button>
+              <button class="pill-btn" data-mode="SEL DIRECT">SEL DIRECT</button>
+              <button class="pill-btn" data-mode="SHADOW VISIBILITY">SHADOW VIS</button>
+            </div>
+            <div class="toggle-group">
+              <button class="toggle-btn on" id="toggleArea">Area Light (r &gt; 0)</button>
+              <button class="toggle-btn on" id="toggleBounces">2-Bounce GI</button>
+              <button class="toggle-btn on" id="toggleSimd">SIMD Lanes</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Architecture Section -->
+    <section id="arquitectura">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Subsistemas Principales</div>
+          <h2 class="section-title">Arquitectura Modular de Alto Rendimiento</h2>
+          <p class="section-subtitle">
+            Cada subsistema desacopla la simulación física y radiométrica del backend gráfico Vulkan, manteniendo estructuras contiguas en memoria y paralelismo determinista.
+          </p>
+        </div>
+
+        <div class="arch-grid">
+          <!-- Card 1: TFF+SEL -->
+          <article class="card">
+            <div>
+              <span class="card-tag">src/Systems/TFFSELSystem.cpp</span>
+              <h3>Iluminación Híbrida TFF+SEL</h3>
+              <p>
+                Evaluación de radiancia directa e indirecta sobre anclas de superficie con distribución <em>Structure-of-Arrays</em> (SoA) alineada a lotes de 4 carriles para vectorización explícita.
+              </p>
+            </div>
+            <ul class="feature-list">
+              <li>Geometría directa vectorizada con intrínsecos <code>AVX2</code> y <code>FMA</code>.</li>
+              <li>Muestreo de disco en luces de área (<code>sourceRadius</code>) y visibilidad analítica por proyección de cajas (<code>ShadowVisibility</code>).</li>
+              <li>2 rebotes indirectos paralelos (<code>parallelFor</code>) con suavizado temporal exponencial (<code>relaxTime</code> / <code>alpha</code>).</li>
+              <li>Construcción robusta de bases ortonormales tangentes sin degeneración por colinealidad.</li>
+            </ul>
+          </article>
+
+          <!-- Card 2: Vulkan Renderer -->
+          <article class="card">
+            <div>
+              <span class="card-tag amber">src/render/VulkanRenderer.cpp</span>
+              <h3>Renderizador Vulkan Multi-Sala</h3>
+              <p>
+                Pipeline gráfico moderno en Vulkan con soporte para múltiples estancias interconectadas, portales recursivos, superficies reflectantes y diagnóstico de tiempos por etapa.
+              </p>
+            </div>
+            <ul class="feature-list">
+              <li>Gestión simultánea de hasta <code>MAX_RENDER_ROOMS</code> con mallas opacas y translúcidas separadas.</li>
+              <li>Pases dedicados para portales, espejos y generación de cubemaps IBL (irradiancia y entorno prefiltrado).</li>
+              <li>Modos de visualización de depuración en tiempo real para aislar componentes directos, indirectos y sombras.</li>
+              <li>Telemetría integrada <code>[Perf]</code> con desglose de carga CPU, GPU y subida a memoria host.</li>
+            </ul>
+          </article>
+
+          <!-- Card 3: Physics & Chemistry -->
+          <article class="card">
+            <div>
+              <span class="card-tag emerald">src/physics/ &amp; Chemistry.cpp</span>
+              <h3>Física 3D y Cinética Química</h3>
+              <p>
+                Motor de simulación determinista para cuerpos rígidos esféricos y redes de reacciones químicas acopladas al paso de integración de la escena.
+              </p>
+            </div>
+            <ul class="feature-list">
+              <li>Resolución de colisiones e impulsos en 3D con restitución y acoplamiento masa-densidad-radio.</li>
+              <li>Gravedad parametrizable externamente mediante archivos de configuración (<code>config/gravity.cfg</code>).</li>
+              <li>Integración de flujos de reacción (<code>Chemistry::step</code>) con control de reactivo limitante.</li>
+              <li>Controles interactivos de cámara y escena validados mediante pruebas automatizadas.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Pipeline & Inspector Section -->
+    <section id="pipeline">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Flujo de Ejecución por Fotograma</div>
+          <h2 class="section-title">Pipeline TFF+SEL &amp; Telemetría SIMD</h2>
+          <p class="section-subtitle">
+            Así se procesa cada paso de simulación desde las anclas de superficie hasta la composición final en el <em>command buffer</em> de Vulkan.
+          </p>
+        </div>
+
+        <div class="inspector-box">
+          <div class="pipeline-steps">
+            <div class="step-item">
+              <div class="step-num">01</div>
+              <div>
+                <h4>Empaquetado SoA y Relleno SIMD</h4>
+                <p>Las posiciones y normales de las anclas se reorganizan en arreglos contiguos (<code>positionX..normalZ</code>) con <em>padding</em> a múltiplos de 4 para cargas alineadas de 256 bits.</p>
+              </div>
+            </div>
+            <div class="step-item">
+              <div class="step-num">02</div>
+              <div>
+                <h4>Iluminación Directa SEL + Visibilidad Analítica</h4>
+                <p>Cálculo simultáneo de distancias, atenuación y factores de forma en AVX2/FMA, combinado con muestreo en disco para sombras suaves de luces con radio.</p>
+              </div>
+            </div>
+            <div class="step-item">
+              <div class="step-num">03</div>
+              <div>
+                <h4>Propagación Multi-Rebote TFF e Integración Temporal</h4>
+                <p>Muestreo estocástico de vecinos en paralelo con mezcla exponencial (<code>alpha</code>) para estabilizar la radiancia indirecta sin ruido de alta frecuencia.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="telemetry-panel">
+            <div class="telemetry-header">
+              <span>[Perf] TFFSEL_TELEMETRY</span>
+              <span class="live-indicator">ACTIVE</span>
+            </div>
+            <div class="metric-row">
+              <span class="metric-label">Active Render Mode</span>
+              <span class="metric-value" id="panelMode">LIT</span>
+            </div>
+            <div class="metric-row">
+              <span class="metric-label">tffselCpuMilliseconds</span>
+              <span class="metric-value" id="panelCpu">0.42 ms</span>
+            </div>
+            <div class="metric-row">
+              <span class="metric-label">Area Light Sampling</span>
+              <span class="metric-value" id="panelArea">ENABLED (4 samples)</span>
+            </div>
+            <div class="metric-row">
+              <span class="metric-label">Indirect Bounces</span>
+              <span class="metric-value" id="panelBounce">2 passes</span>
+            </div>
+            <div class="metric-row">
+              <span class="metric-label">Tangent Basis Guard</span>
+              <span class="metric-value" style="color: var(--accent-emerald);">ORTHONORMAL SAFE</span>
+            </div>
+
+            <div class="simd-lanes">
+              <div class="simd-lanes-title">AVX2 256-bit Register Utilization (4x double)</div>
+              <div class="lane-bars">
+                <div class="lane-cell" id="lane0">Lane 0<span>Active</span></div>
+                <div class="lane-cell" id="lane1">Lane 1<span>Active</span></div>
+                <div class="lane-cell" id="lane2">Lane 2<span>Active</span></div>
+                <div class="lane-cell" id="lane3">Lane 3<span>Active</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Build & Repository Structure Section -->
+    <section id="compilacion">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Desarrollo y Validación</div>
+          <h2 class="section-title">Compilación con CMake y Suite de Tests</h2>
+          <p class="section-subtitle">
+            Configuración multiplataforma mediante CMake con compilación de shaders Vulkan y pruebas unitarias integradas en CTest.
+          </p>
+        </div>
+
+        <div class="build-grid">
+          <div class="terminal-card">
+            <div class="terminal-top">
+              <span>bash — Build &amp; CTest</span>
+              <button class="copy-btn" id="copyCmdBtn">Copiar comandos</button>
+            </div>
+            <pre id="buildCommands"><span class="cmd-comment"># 1. Clonar el repositorio</span>
+<span class="cmd-prompt">$ </span>git clone https://github.com/wili-201027/RePhoGE.git
+<span class="cmd-prompt">$ </span>cd &lt;repositorio&gt;
+
+<span class="cmd-comment"># 2. Configurar con CMake y habilitar pruebas unitarias</span>
+<span class="cmd-prompt">$ </span>cmake -S . -B build <span class="cmd-flag">-DBUILD_TESTING=ON</span>
+
+<span class="cmd-comment"># 3. Compilar el motor y los ejecutables de test</span>
+<span class="cmd-prompt">$ </span>cmake --build build --config Release
+
+<span class="cmd-comment"># 4. Ejecutar la suite de validación</span>
+<span class="cmd-prompt">$ </span>ctest --test-dir build <span class="cmd-flag">--output-on-failure</span></pre>
+          </div>
+
+          <div class="tree-card">
+            <h3>Estructura del Repositorio</h3>
+            <div class="tree-list">
+              <div><span class="tree-dir">src/Systems/</span> <span class="tree-note">— TFFSELSystem, Chemistry</span></div>
+              <div><span class="tree-dir">src/render/</span> <span class="tree-note">— VulkanRenderer, ShadowVisibility, shaders</span></div>
+              <div><span class="tree-dir">src/physics/</span> <span class="tree-note">— PhysicsEngine, RigidBody, Collision</span></div>
+              <div><span class="tree-dir">src/TFFSEL/</span> <span class="tree-note">— Prototipo y shaders de referencia (.usf/.ush)</span></div>
+              <div><span class="tree-dir">config/</span> <span class="tree-note">— Parámetros físicos (gravity.cfg)</span></div>
+              <div><span class="tree-dir">tests/</span> <span class="tree-note">— Pruebas de física, sombras, TFFSEL y escena</span></div>
+              <div><span class="tree-dir">CMakeLists.txt</span> <span class="tree-note">— Configuración de targets y CTest</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Footer -->
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>TFF+SEL Engine</strong> · Distribuido bajo licencia <strong>Apache License 2.0</strong>.
+      </div>
+      <div class="footer-links">
+        <a href="#arquitectura">Arquitectura</a>
+        <a href="#pipeline">Pipeline</a>
+        <a href="#compilacion">CMake</a>
+        <a href="https://github.com/wili-201027/RePhoGE/" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const canvas = document.getElementById("simCanvas");
+      const ctx = canvas.getContext("2d");
+
+      // UI Elements
+      const hudMode = document.getElementById("hudMode");
+      const hudCpu = document.getElementById("hudCpu");
+      const hudBounces = document.getElementById("hudBounces");
+      const panelMode = document.getElementById("panelMode");
+      const panelCpu = document.getElementById("panelCpu");
+      const panelArea = document.getElementById("panelArea");
+      const panelBounce = document.getElementById("panelBounce");
+
+      const toggleAreaBtn = document.getElementById("toggleArea");
+      const toggleBouncesBtn = document.getElementById("toggleBounces");
+      const toggleSimdBtn = document.getElementById("toggleSimd");
+      const modeButtons = document.querySelectorAll(".pill-btn");
+
+      // Simulation state
+      const state = {
+        mode: "LIT",
+        areaLight: true,
+        bounces: true,
+        showSimd: true,
+        light: { x: 0.34, y: 0.32, radius: 22 },
+        pointerActive: false,
+        time: 0
+      };
+
+      // Scene geometry (normalized coordinates 0..1)
+      const occluders = [
+        { x: 0.44, y: 0.42, w: 0.11, h: 0.16, label: "Occluder AABB" },
+        { x: 0.22, y: 0.64, w: 0.13, h: 0.08, label: "RigidBody" }
+      ];
+
+      // Portal divider between Room 0 and Room 1
+      const portalWall = {
+        x: 0.66,
+        portalTop: 0.26,
+        portalBottom: 0.72
+      };
+
+      // Generate surface anchors along room walls and occluders
+      function buildAnchors() {
+        const anchors = [];
+        // Top & bottom walls
+        for (let i = 0; i < 10; i++) {
+          const t = 0.08 + (i / 9) * 0.84;
+          anchors.push({ x: t, y: 0.08, nx: 0, ny: 1, room: t > portalWall.x ? 1 : 0 });
+          anchors.push({ x: t, y: 0.92, nx: 0, ny: -1, room: t > portalWall.x ? 1 : 0 });
+        }
+        // Left & right walls
+        for (let i = 0; i < 6; i++) {
+          const t = 0.18 + (i / 5) * 0.64;
+          anchors.push({ x: 0.06, y: t, nx: 1, ny: 0, room: 0 });
+          anchors.push({ x: 0.94, y: t, nx: -1, ny: 0, room: 1 });
+        }
+        return anchors;
+      }
+
+      const anchors = buildAnchors();
+
+      // Ray-AABB intersection test for ShadowVisibility simulation
+      function segmentIntersectsRect(x1, y1, x2, y2, rx, ry, rw, rh) {
+        let t0 = 0.0;
+        let t1 = 1.0;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+
+        const checks = [
+          [-dx, x1 - rx],
+          [dx, rx + rw - x1],
+          [-dy, y1 - ry],
+          [dy, ry + rh - y1]
+        ];
+
+        for (let i = 0; i < 4; i++) {
+          const p = checks[i][0];
+          const q = checks[i][1];
+          if (Math.abs(p) < 1e-8) {
+            if (q < 0) return false;
+          } else {
+            const r = q / p;
+            if (p < 0) {
+              if (r > t1) return false;
+              if (r > t0) t0 = r;
+            } else {
+              if (r < t0) return false;
+              if (r < t1) t1 = r;
+            }
+          }
+        }
+        return t0 <= t1;
+      }
+
+      function computeVisibility(lx, ly, ax, ay) {
+        const sampleOffsets = state.areaLight
+          ? [
+              [0, 0],
+              [-0.022, -0.015],
+              [0.022, 0.015],
+              [-0.015, 0.022]
+            ]
+          : [[0, 0]];
+
+        let visibleCount = 0;
+        for (let s = 0; s < sampleOffsets.length; s++) {
+          const sx = lx + sampleOffsets[s][0];
+          const sy = ly + sampleOffsets[s][1];
+          let blocked = false;
+
+          // Check occluder boxes
+          for (let o = 0; o < occluders.length; o++) {
+            const box = occluders[o];
+            if (segmentIntersectsRect(sx, sy, ax, ay, box.x, box.y, box.w, box.h)) {
+              blocked = true;
+              break;
+            }
+          }
+
+          // Check portal wall solid segments
+          if (!blocked) {
+            if (
+              segmentIntersectsRect(sx, sy, ax, ay, portalWall.x - 0.008, 0.06, 0.016, portalWall.portalTop - 0.06) ||
+              segmentIntersectsRect(sx, sy, ax, ay, portalWall.x - 0.008, portalWall.portalBottom, 0.016, 0.94 - portalWall.portalBottom)
+            ) {
+              blocked = true;
+            }
+          }
+
+          if (!blocked) visibleCount++;
+        }
+        return visibleCount / sampleOffsets.length;
+      }
+
+      function resizeCanvas() {
+        const rect = canvas.parentElement.getBoundingClientRect();
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+        canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+      }
+
+      window.addEventListener("resize", resizeCanvas);
+      resizeCanvas();
+
+      // Pointer interaction
+      function updateLightFromPointer(clientX, clientY) {
+        const rect = canvas.getBoundingClientRect();
+        const nx = (clientX - rect.left) / rect.width;
+        const ny = (clientY - rect.top) / rect.height;
+        state.light.x = Math.max(0.1, Math.min(0.9, nx));
+        state.light.y = Math.max(0.12, Math.min(0.88, ny));
+      }
+
+      canvas.addEventListener("mousemove", (e) => {
+        state.pointerActive = true;
+        updateLightFromPointer(e.clientX, e.clientY);
+      });
+
+      canvas.addEventListener("mouseleave", () => {
+        state.pointerActive = false;
+      });
+
+      canvas.addEventListener("click", (e) => {
+        state.pointerActive = true;
+        updateLightFromPointer(e.clientX, e.clientY);
+      });
+
+      canvas.addEventListener("touchmove", (e) => {
+        if (e.touches.length > 0) {
+          state.pointerActive = true;
+          updateLightFromPointer(e.touches[0].clientX, e.touches[0].clientY);
+        }
+      }, { passive: true });
+
+      // Mode & toggle listeners
+      modeButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          modeButtons.forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          state.mode = btn.dataset.mode;
+          syncLabels();
+        });
+      });
+
+      toggleAreaBtn.addEventListener("click", () => {
+        state.areaLight = !state.areaLight;
+        toggleAreaBtn.classList.toggle("on", state.areaLight);
+        syncLabels();
+      });
+
+      toggleBouncesBtn.addEventListener("click", () => {
+        state.bounces = !state.bounces;
+        toggleBouncesBtn.classList.toggle("on", state.bounces);
+        syncLabels();
+      });
+
+      toggleSimdBtn.addEventListener("click", () => {
+        state.showSimd = !state.showSimd;
+        toggleSimdBtn.classList.toggle("on", state.showSimd);
+        syncLabels();
+      });
+
+      function syncLabels() {
+        hudMode.textContent = state.mode;
+        panelMode.textContent = state.mode;
+        hudBounces.textContent = state.bounces ? "2" : "0";
+        panelBounce.textContent = state.bounces ? "2 passes" : "Disabled";
+        panelArea.textContent = state.areaLight ? "ENABLED (4 samples)" : "POINT (1 sample)";
+
+        const baseMs = 0.24 + (state.areaLight ? 0.11 : 0.0) + (state.bounces ? 0.14 : 0.0);
+        const jitter = Math.sin(state.time * 2.5) * 0.02;
+        const formatted = (baseMs + jitter).toFixed(2) + " ms";
+        hudCpu.textContent = formatted;
+        panelCpu.textContent = formatted;
+      }
+
+      function render(now) {
+        state.time = now * 0.001;
+        if (!state.pointerActive) {
+          state.light.x = 0.34 + Math.cos(state.time * 0.75) * 0.12;
+          state.light.y = 0.33 + Math.sin(state.time * 0.95) * 0.11;
+        }
+
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx.clearRect(0, 0, w, h);
+
+        // Background room gradient
+        const lx = state.light.x * w;
+        const ly = state.light.y * h;
+
+        if (state.mode !== "SHADOW VISIBILITY") {
+          const glow = ctx.createRadialGradient(lx, ly, 8, lx, ly, w * 0.58);
+          if (state.mode === "TFF INDIRECT") {
+            glow.addColorStop(0, "rgba(56, 189, 248, 0.22)");
+            glow.addColorStop(1, "rgba(5, 7, 11, 0)");
+          } else {
+            glow.addColorStop(0, "rgba(245, 158, 11, 0.24)");
+            glow.addColorStop(0.45, "rgba(56, 189, 248, 0.08)");
+            glow.addColorStop(1, "rgba(5, 7, 11, 0)");
+          }
+          ctx.fillStyle = glow;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        // Room boundary & labels
+        ctx.strokeStyle = "rgba(148, 163, 184, 0.25)";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(w * 0.05, h * 0.07, w * 0.9, h * 0.86);
+
+        ctx.fillStyle = "rgba(148, 163, 184, 0.45)";
+        ctx.font = `${Math.max(10, Math.floor(w * 0.015))}px monospace`;
+        ctx.fillText("ROOM 0", w * 0.07, h * 0.12);
+        ctx.fillText("ROOM 1 (PORTAL)", w * 0.69, h * 0.12);
+
+        // Portal wall & active portal aperture
+        const px = portalWall.x * w;
+        const pTop = portalWall.portalTop * h;
+        const pBot = portalWall.portalBottom * h;
+
+        ctx.fillStyle = "#1e293b";
+        ctx.fillRect(px - 4, h * 0.07, 8, pTop - h * 0.07);
+        ctx.fillRect(px - 4, pBot, 8, h * 0.93 - pBot);
+
+        // Portal energy beam
+        ctx.strokeStyle = "rgba(56, 189, 248, 0.65)";
+        ctx.setLineDash([6, 6]);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px, pTop);
+        ctx.lineTo(px, pBot);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Evaluate anchors & draw direct/indirect rays
+        const litAnchors = [];
+
+        for (let i = 0; i < anchors.length; i++) {
+          const a = anchors[i];
+          const ax = a.x * w;
+          const ay = a.y * h;
+          const dx = state.light.x - a.x;
+          const dy = state.light.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          const ndotl = Math.max(0, (dx / (dist || 1)) * a.nx + (dy / (dist || 1)) * a.ny);
+          const vis = ndotl > 0 ? computeVisibility(state.light.x, state.light.y, a.x, a.y) : 0;
+          const directEnergy = vis * ndotl * Math.min(1, 0.42 / (dist * dist + 0.08));
+
+          litAnchors.push({ ax, ay, vis, directEnergy, index: i });
+
+          // Direct rays (SEL DIRECT / LIT)
+          if ((state.mode === "LIT" || state.mode === "SEL DIRECT") && vis > 0.05 && ndotl > 0) {
+            ctx.strokeStyle = `rgba(245, 158, 11, ${(0.12 + vis * 0.34).toFixed(3)})`;
+            ctx.lineWidth = state.areaLight ? 1.5 : 1;
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(ax, ay);
+            ctx.stroke();
+          }
+
+          // Shadow visibility mode rays
+          if (state.mode === "SHADOW VISIBILITY") {
+            ctx.strokeStyle = vis > 0.5
+              ? "rgba(16, 185, 129, 0.35)"
+              : vis > 0
+              ? "rgba(245, 158, 11, 0.35)"
+              : "rgba(239, 68, 68, 0.16)";
+            ctx.lineWidth = 1.1;
+            ctx.beginPath();
+            ctx.moveTo(lx, ly);
+            ctx.lineTo(ax, ay);
+            ctx.stroke();
+          }
+        }
+
+        // Indirect bounce rays (TFF INDIRECT / LIT)
+        if (state.bounces && (state.mode === "LIT" || state.mode === "TFF INDIRECT")) {
+          for (let i = 0; i < litAnchors.length; i++) {
+            const src = litAnchors[i];
+            if (src.directEnergy < 0.14) continue;
+            const targetIdx = (i * 7 + 5) % litAnchors.length;
+            const dst = litAnchors[targetIdx];
+
+            ctx.strokeStyle = `rgba(56, 189, 248, ${Math.min(0.45, src.directEnergy * 0.55).toFixed(3)})`;
+            ctx.lineWidth = 1.15;
+            ctx.beginPath();
+            ctx.moveTo(src.ax, src.ay);
+            ctx.lineTo(dst.ax, dst.ay);
+            ctx.stroke();
+          }
+        }
+
+        // Draw occluders
+        occluders.forEach((box) => {
+          const bx = box.x * w;
+          const by = box.y * h;
+          const bw = box.w * w;
+          const bh = box.h * h;
+          ctx.fillStyle = "#0f172a";
+          ctx.strokeStyle = "rgba(148, 163, 184, 0.45)";
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.strokeRect(bx, by, bw, bh);
+
+          ctx.fillStyle = "rgba(148, 163, 184, 0.7)";
+          ctx.font = `${Math.max(9, Math.floor(w * 0.013))}px monospace`;
+          ctx.fillText(box.label, bx + 6, by + bh * 0.56);
+        });
+
+        // Draw surface anchors & SIMD 4-wide batch grouping
+        for (let i = 0; i < litAnchors.length; i++) {
+          const item = litAnchors[i];
+          const lane = i % 4;
+          const laneColors = ["#38bdf8", "#a78bfa", "#10b981", "#f59e0b"];
+
+          ctx.beginPath();
+          ctx.arc(item.ax, item.ay, state.showSimd ? 4.2 : 3.2, 0, Math.PI * 2);
+
+          if (state.mode === "SHADOW VISIBILITY") {
+            ctx.fillStyle = item.vis > 0.5 ? "#10b981" : item.vis > 0 ? "#f59e0b" : "#ef4444";
+          } else if (state.showSimd) {
+            ctx.fillStyle = laneColors[lane];
+          } else {
+            ctx.fillStyle = item.directEnergy > 0.1 ? "#f59e0b" : "#38bdf8";
+          }
+          ctx.fill();
+        }
+
+        // Draw Area Light source
+        const r = state.areaLight ? Math.max(12, w * 0.024) : 6;
+        if (state.areaLight) {
+          ctx.beginPath();
+          ctx.arc(lx, ly, r, 0, Math.PI * 2);
+          ctx.fillStyle = "rgba(245, 158, 11, 0.18)";
+          ctx.strokeStyle = "rgba(245, 158, 11, 0.85)";
+          ctx.lineWidth = 1.5;
+          ctx.fill();
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#fef3c7";
+        ctx.fill();
+
+        if (Math.floor(now / 250) !== Math.floor((now - 16) / 250)) {
+          syncLabels();
+        }
+
+        requestAnimationFrame(render);
+      }
+
+      syncLabels();
+      requestAnimationFrame(render);
+
+      // Copy CMake commands using execCommand fallback
+      const copyBtn = document.getElementById("copyCmdBtn");
+      copyBtn.addEventListener("click", () => {
+        const rawText = [
+          "git clone https://github.com/wili-201027/RePhoGE.git",
+          "cd <repositorio>",
+          "cmake -S . -B build -DBUILD_TESTING=ON",
+          "cmake --build build --config Release",
+          "ctest --test-dir build --output-on-failure"
+        ].join("\n");
+
+        const textarea = document.createElement("textarea");
+        textarea.value = rawText;
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        try {
+          document.execCommand("copy");
+          copyBtn.textContent = "¡Copiado!";
+          setTimeout(() => {
+            copyBtn.textContent = "Copiar comandos";
+          }, 1800);
+        } catch (err) {
+          copyBtn.textContent = "Error al copiar";
+        }
+        document.body.removeChild(textarea);
+      });
+    })();
+  </script>
+</body>
+</html>
