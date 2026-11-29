@@ -9,24 +9,28 @@ inline double projectedBoxSignedDistance(
     const Vec3& pointOffset,
     const Vec3& rayDirection,
     const Vec3& halfExtent) {
-    const Vec3 referenceAxis = std::abs(rayDirection.y) < 0.9
+    auto makeTangent = [](const Vec3& dir, const Vec3& refAxis) -> Vec3 {
+        Vec3 t(
+            dir.y * refAxis.z - dir.z * refAxis.y,
+            dir.z * refAxis.x - dir.x * refAxis.z,
+            dir.x * refAxis.y - dir.y * refAxis.x);
+        const double len = std::sqrt(t.x * t.x + t.y * t.y + t.z * t.z);
+        if (len < 1e-8) {
+            return Vec3(0.0, 0.0, 0.0);
+        }
+        return Vec3(t.x / len, t.y / len, t.z / len);
+    };
+
+    const Vec3 primaryAxis = std::abs(rayDirection.y) < 0.9
         ? Vec3(0.0, 1.0, 0.0)
         : Vec3(1.0, 0.0, 0.0);
-    Vec3 tangent(
-        rayDirection.y * referenceAxis.z -
-            rayDirection.z * referenceAxis.y,
-        rayDirection.z * referenceAxis.x -
-            rayDirection.x * referenceAxis.z,
-        rayDirection.x * referenceAxis.y -
-            rayDirection.y * referenceAxis.x);
-    const double tangentLength = std::sqrt(
-        tangent.x * tangent.x +
-        tangent.y * tangent.y +
-        tangent.z * tangent.z);
-    tangent = Vec3(
-        tangent.x / tangentLength,
-        tangent.y / tangentLength,
-        tangent.z / tangentLength);
+    Vec3 tangent = makeTangent(rayDirection, primaryAxis);
+    if (tangent.x == 0.0 && tangent.y == 0.0 && tangent.z == 0.0) {
+        const Vec3 fallbackAxis = (std::abs(rayDirection.z) < 0.9)
+            ? Vec3(0.0, 0.0, 1.0)
+            : Vec3(1.0, 0.0, 0.0);
+        tangent = makeTangent(rayDirection, fallbackAxis);
+    }
     const Vec3 bitangent(
         rayDirection.y * tangent.z - rayDirection.z * tangent.y,
         rayDirection.z * tangent.x - rayDirection.x * tangent.z,
