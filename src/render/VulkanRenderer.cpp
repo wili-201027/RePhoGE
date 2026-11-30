@@ -58,6 +58,7 @@ struct Vertex {
 
 struct PushConstants {
     float mvp[16];
+    float prevMvp[16];
     float clipPlane[4];
     std::uint32_t clipEnabled;
     std::uint32_t debugMode;
@@ -4278,8 +4279,8 @@ struct VulkanRenderer::Impl {
             VkImageCreateInfo imageInfo = {};
             imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             imageInfo.imageType = VK_IMAGE_TYPE_2D;
-            imageInfo.extent.width = extent.width;
-            imageInfo.extent.height = extent.height;
+            imageInfo.extent.width = renderExtent.width;
+            imageInfo.extent.height = renderExtent.height;
             imageInfo.extent.depth = 1;
             imageInfo.mipLevels = 1;
             imageInfo.arrayLayers = 1;
@@ -4382,6 +4383,16 @@ struct VulkanRenderer::Impl {
         sceneColorAttachment.finalLayout =
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+        VkAttachmentDescription velocityAttachment = {};
+        velocityAttachment.format = VK_FORMAT_R16G16_SFLOAT;
+        velocityAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        velocityAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        velocityAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        velocityAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        velocityAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        velocityAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        velocityAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
         VkAttachmentDescription depthAttachment = {};
         depthAttachment.format = depthFormat;
         depthAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -4394,19 +4405,23 @@ struct VulkanRenderer::Impl {
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
         VkAttachmentDescription attachments[] = {
-            sceneColorAttachment, depthAttachment
+            sceneColorAttachment, velocityAttachment, depthAttachment
         };
-        VkAttachmentReference sceneColorReference = {};
-        sceneColorReference.attachment = 0;
-        sceneColorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference colorReferences[2] = {};
+        colorReferences[0].attachment = 0;
+        colorReferences[0].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorReferences[1].attachment = 1;
+        colorReferences[1].layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+
         VkAttachmentReference depthReference = {};
-        depthReference.attachment = 1;
+        depthReference.attachment = 2;
         depthReference.layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
         VkSubpassDescription subpass = {};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &sceneColorReference;
+        subpass.colorAttachmentCount = 2;
+        subpass.pColorAttachments = colorReferences;
         subpass.pDepthStencilAttachment = &depthReference;
 
         VkSubpassDependency dependencies[2] = {};
@@ -4431,7 +4446,7 @@ struct VulkanRenderer::Impl {
 
         VkRenderPassCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        createInfo.attachmentCount = 2;
+        createInfo.attachmentCount = 3;
         createInfo.pAttachments = attachments;
         createInfo.subpassCount = 1;
         createInfo.pSubpasses = &subpass;
@@ -4485,8 +4500,8 @@ struct VulkanRenderer::Impl {
             VkImageCreateInfo imageInfo = {};
             imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
             imageInfo.imageType = VK_IMAGE_TYPE_2D;
-            imageInfo.extent.width = extent.width;
-            imageInfo.extent.height = extent.height;
+            imageInfo.extent.width = renderExtent.width;
+            imageInfo.extent.height = renderExtent.height;
             imageInfo.extent.depth = 1;
             imageInfo.mipLevels = 1;
             imageInfo.arrayLayers = 1;
@@ -4535,15 +4550,16 @@ struct VulkanRenderer::Impl {
         for (std::size_t i = 0; i < swapchainImageViews.size(); ++i) {
             VkImageView sceneAttachments[] = {
                 sceneColorTargets[i].view,
+                sceneVelocityTargets[i].view,
                 depthTargets[i].view
             };
             VkFramebufferCreateInfo createInfo = {};
             createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             createInfo.renderPass = renderPass;
-            createInfo.attachmentCount = 2;
+            createInfo.attachmentCount = 3;
             createInfo.pAttachments = sceneAttachments;
-            createInfo.width = extent.width;
-            createInfo.height = extent.height;
+            createInfo.width = renderExtent.width;
+            createInfo.height = renderExtent.height;
             createInfo.layers = 1;
             checkVk(
                 vkCreateFramebuffer(device, &createInfo, nullptr, &framebuffers[i]),
@@ -4584,7 +4600,8 @@ struct VulkanRenderer::Impl {
         VkPipelineLayout layout = VK_NULL_HANDLE,
         std::uint32_t subpass = 0,
         bool vertexInputEnabled = true,
-        VkRenderPass targetRenderPass = VK_NULL_HANDLE) const {
+        VkRenderPass targetRenderPass = VK_NULL_HANDLE,
+        bool writeVelocity = true) const {
         VkPipelineShaderStageCreateInfo stages[2] = {};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
@@ -4686,11 +4703,24 @@ struct VulkanRenderer::Impl {
             ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
             : 0;
+
+        const bool isSceneRenderPass =
+            (targetRenderPass == VK_NULL_HANDLE || targetRenderPass == renderPass);
+
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[2] = {};
+        colorBlendAttachments[0] = colorAttachment;
+
+        colorBlendAttachments[1].blendEnable = VK_FALSE;
+        colorBlendAttachments[1].colorWriteMask = (isSceneRenderPass && writeVelocity)
+            ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT)
+            : 0;
+
         VkPipelineColorBlendStateCreateInfo colorBlend = {};
-        colorBlend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+        colorBlend.sType =
+            VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         colorBlend.logicOpEnable = VK_FALSE;
-        colorBlend.attachmentCount = 1;
-        colorBlend.pAttachments = &colorAttachment;
+        colorBlend.attachmentCount = isSceneRenderPass ? 2u : 1u;
+        colorBlend.pAttachments = colorBlendAttachments;
 
         const VkDynamicState dynamicStates[] = {
             VK_DYNAMIC_STATE_VIEWPORT,
@@ -4736,22 +4766,29 @@ struct VulkanRenderer::Impl {
         try {
             fragment = createShaderModule(shaderDir + "/render.frag.spv");
             roomPipeline = createGraphicsPipeline(
-                vertex, fragment, false, false, true, true);
+                vertex, fragment, false, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPipeline = createGraphicsPipeline(
-                vertex, fragment, false, false, false, true, true, true);
+                vertex, fragment, false, false, false, true,
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             translucentPortalPipeline = createGraphicsPipeline(
-                vertex, fragment, true, false, false, true, true, true);
+                vertex, fragment, true, false, false, true,
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             portalMaskPipeline = createGraphicsPipeline(
-                vertex, fragment, true, true, false, false);
+                vertex, fragment, true, true, false, false,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             portalScenePipeline = createGraphicsPipeline(
-                vertex, fragment, true, false, true, true);
+                vertex, fragment, true, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             glassPipeline = createGraphicsPipeline(
-                vertex, fragment, false, false, false, true, true, true);
+                vertex, fragment, false, false, false, true,
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             glassStencilPipeline = createGraphicsPipeline(
-                vertex, fragment, true, false, false, true, true, true);
+                vertex, fragment, true, false, false, true,
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             overlayPostPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
-                false, false, pipelineLayout, 0, true, fxaaRenderPass);
+                false, false, pipelineLayout, 0, true, fxaaRenderPass, false);
         } catch (...) {
             if (fragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, fragment, nullptr);
@@ -4921,9 +4958,11 @@ struct VulkanRenderer::Impl {
         const Vec3& clipNormal,
         double clipDistance,
         bool clipEnabled,
-        const Vec3& cameraPosition = Vec3()) const {
+        const Vec3& cameraPosition = Vec3(),
+        const Mat4& prevMvp = Mat4()) const {
         PushConstants constants = {};
         std::memcpy(constants.mvp, mvp.values, sizeof(constants.mvp));
+        std::memcpy(constants.prevMvp, prevMvp.values, sizeof(constants.prevMvp));
         constants.clipPlane[0] = static_cast<float>(clipNormal.x);
         constants.clipPlane[1] = static_cast<float>(clipNormal.y);
         constants.clipPlane[2] = static_cast<float>(clipNormal.z);
@@ -5054,16 +5093,17 @@ struct VulkanRenderer::Impl {
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
 
-        VkClearValue clearValues[2] = {};
+        VkClearValue clearValues[3] = {};
         clearValues[0].color = {{0.035f, 0.045f, 0.065f, 1.0f}};
-        clearValues[1].depthStencil = {1.0f, 0};
+        clearValues[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+        clearValues[2].depthStencil = {1.0f, 0};
         VkRenderPassBeginInfo renderBegin = {};
         renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         renderBegin.renderPass = renderPass;
         renderBegin.framebuffer = framebuffers[imageIndex];
         renderBegin.renderArea.offset = {0, 0};
-        renderBegin.renderArea.extent = extent;
-        renderBegin.clearValueCount = 2;
+        renderBegin.renderArea.extent = renderExtent;
+        renderBegin.clearValueCount = 3;
         renderBegin.pClearValues = clearValues;
         beginDebugLabel(
             commandBuffer, "Scene + portals", {0.15f, 0.45f, 0.9f, 1.0f});
@@ -5081,8 +5121,8 @@ struct VulkanRenderer::Impl {
         VkViewport viewport = {};
         viewport.x = 0.0f;
         viewport.y = 0.0f;
-        viewport.width = static_cast<float>(extent.width);
-        viewport.height = static_cast<float>(extent.height);
+        viewport.width = static_cast<float>(renderExtent.width);
+        viewport.height = static_cast<float>(renderExtent.height);
         viewport.minDepth = 0.0f;
         viewport.maxDepth = 1.0f;
         VkRect2D scissor = {};
@@ -5339,9 +5379,18 @@ struct VulkanRenderer::Impl {
         vkCmdEndRenderPass(commandBuffer);
         endDebugLabel(commandBuffer);
         writeTimestamp(commandBuffer, currentFrame, 1);
+
+        // Paso A: Acumulación TAAU (ping-pong a 2568x1448)
+        // Lee sceneColorTargets[imageIndex], sceneVelocityTargets[imageIndex] y taauHistory[readIdx]
+        // Escribe en taauHistory[writeIdx] (donde readIdx = frameCounter % 2, writeIdx = (frameCounter + 1) % 2)
+        recordTaauAccumulatePass(commandBuffer, imageIndex, readIdx, writeIdx);
+
         writeTimestamp(commandBuffer, currentFrame, 2);
+
+        // Paso B: Presentación (recorte de 4px de margen en 2568x1448 -> swapchain 2560x1440) + HUD
         renderBegin.renderPass = fxaaRenderPass;
         renderBegin.framebuffer = fxaaFramebuffers[imageIndex];
+        renderBegin.renderArea.extent = extent;
         renderBegin.clearValueCount = 0;
         renderBegin.pClearValues = nullptr;
         beginDebugLabel(

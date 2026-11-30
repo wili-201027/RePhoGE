@@ -1,3 +1,4 @@
+// render.vert
 #version 450
 
 layout(location = 0) in vec3 inPosition;
@@ -12,7 +13,8 @@ layout(location = 8) in vec4 inSurfaceEffects;
 layout(location = 9) in vec3 inTextureOrigin;
 
 layout(push_constant) uniform DrawConstants {
-    mat4 mvp;
+    mat4 mvp;       // Con jitter (para dibujar)
+    mat4 prevMvp;   // Sin jitter del frame anterior (para motion vectors)
     vec4 clipPlane;
     uint clipEnabled;
     uint debugMode;
@@ -31,6 +33,8 @@ layout(location = 6) flat out int roomId;
 layout(location = 7) out vec4 pbrProperties;
 layout(location = 8) out vec4 surfaceEffects;
 layout(location = 9) out vec3 textureOrigin;
+layout(location = 10) out vec4 outCurrClip;
+layout(location = 11) out vec4 outPrevClip;
 
 void main() {
     worldPosition = inPosition;
@@ -43,5 +47,11 @@ void main() {
     pbrProperties = inPbrProperties;
     surfaceEffects = inSurfaceEffects;
     textureOrigin = inTextureOrigin;
-    gl_Position = drawConstants.mvp * vec4(inPosition, 1.0);
+    
+    vec4 pos = vec4(inPosition, 1.0);
+    gl_Position = drawConstants.mvp * pos;
+
+    // Guardamos las posiciones proyectadas para calcular velocidad en render.frag
+    outCurrClip = gl_Position; 
+    outPrevClip = drawConstants.prevMvp * pos;
 }

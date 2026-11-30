@@ -1,3 +1,4 @@
+// render.frag
 #version 450
 
 const float PI = 3.14159265358979323846;
@@ -14,6 +15,8 @@ layout(location = 6) flat in int roomId;
 layout(location = 7) in vec4 pbrProperties;
 layout(location = 8) in vec4 surfaceEffects;
 layout(location = 9) in vec3 textureOrigin;
+layout(location = 10) in vec4 inCurrClip;
+layout(location = 11) in vec4 inPrevClip;
 
 struct LightData {
     vec4 positionEnergy;
@@ -50,6 +53,7 @@ layout(set = 0, binding = 6) uniform sampler2D cubeAlphaMask;
 
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;
+    mat4 prevMvp;
     vec4 clipPlane;
     uint clipEnabled;
     uint debugMode;
@@ -59,6 +63,7 @@ layout(push_constant) uniform DrawConstants {
 } drawConstants;
 
 layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec2 outVelocity;
 
 int roomForPosition(vec3 position) {
     if (position.x >= 100.0 && position.x < 110.0) return 9;
@@ -515,6 +520,7 @@ void main() {
     }
 
     if (drawConstants.debugMode == 3u) {
+        outVelocity = vec2(0.0);
         outColor = vec4(normal * 0.5 + 0.5, 1.0);
         return;
     }
@@ -647,6 +653,17 @@ void main() {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
-    outColor = vec4(
-        shadedColor, alpha * clamp(surfaceEffects.y, 0.0, 1.0));
+    if (abs(inCurrClip.w) > 1e-6 && abs(inPrevClip.w) > 1e-6) {
+        vec2 currNdc = inCurrClip.xy / inCurrClip.w;
+        vec2 prevNdc = inPrevClip.xy / inPrevClip.w;
+        vec2 currUV = vec2(currNdc.x * 0.5 + 0.5, -currNdc.y * 0.5 + 0.5);
+        vec2 prevUV = vec2(prevNdc.x * 0.5 + 0.5, -prevNdc.y * 0.5 + 0.5);
+        outVelocity = currUV - prevUV;
+    } else {
+        outVelocity = vec2(0.0);
+    }
+
+    float baseAlpha = alpha * clamp(surfaceEffects.y, 0.0, 1.0);
+    float finalAlpha = (drawConstants.clipEnabled != 0u) ? 0.5 : baseAlpha;
+    outColor = vec4(shadedColor, finalAlpha);
 }

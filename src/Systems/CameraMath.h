@@ -12,6 +12,11 @@ struct CameraFrame {
     Vec3 up;
 };
 
+struct Jitter2D {
+    float x;
+    float y;
+};
+
 struct CameraBasis {
     double forwardX;
     double forwardZ;
@@ -35,6 +40,27 @@ inline Vec3 cameraCross(const Vec3& a, const Vec3& b) {
 
 inline double cameraDot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+inline Jitter2D getR2Jitter(uint32_t frameIndex) {
+    // Constantes derivadas del número plástico (phi_2)
+    constexpr float a1 = 0.7548776662466927f;
+    constexpr float a2 = 0.5698402909980532f;
+
+    // Desplazamiento en rango [-0.5, +0.5] píxeles
+    float jx = std::fmod(0.5f + a1 * static_cast<float>(frameIndex), 1.0f) - 0.5f;
+    float jy = std::fmod(0.5f + a2 * static_cast<float>(frameIndex), 1.0f) - 0.5f;
+
+    return { jx, jy };
+}
+
+// renderWidth = 2564, renderHeight = 1444
+inline void applyJitterAndOverscan(float* projMatrix16, uint32_t frameIndex, int renderWidth, int renderHeight) {
+    Jitter2D jitter = getR2Jitter(frameIndex);
+
+    // En matrices column-major (Vulkan/OpenGL), [2][0] es el índice 8 y [2][1] es el índice 9
+    projMatrix16[8] += (2.0f * jitter.x) / static_cast<float>(renderWidth);
+    projMatrix16[9] += (2.0f * jitter.y) / static_cast<float>(renderHeight);
 }
 
 inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
