@@ -21,8 +21,9 @@ layout(location = 11) in vec4 inPrevClip;
 struct LightData {
     vec4 positionEnergy;
     vec4 colorRadius;
-    vec4 parameters;
-    ivec4 metadata;
+    vec4 parameters;   // x cutoff, y role, z cosInner, w cosOuter
+    ivec4 metadata;    // x room, y portal, z role, w type (0 point, 1 sun, 2 spot)
+    vec4 direction;    // xyz: direction the light travels
 };
 
 struct OccluderData {
@@ -37,11 +38,12 @@ struct PortalData {
 };
 
 layout(set = 0, binding = 0, std140) uniform LightingBlock {
+    mat4 prevMvps[8];
     ivec4 counts;
     LightData lights[32];
     OccluderData occluders[64];
     PortalData portals[2];
-    vec4 fogHeightMap[64];
+    vec4 fogParams[30];   // 3 vec4 per room: see lighting::FogGpuData
 } lighting;
 
 layout(set = 0, binding = 1) uniform sampler2D wallNormalMap;
@@ -60,6 +62,7 @@ layout(push_constant) uniform DrawConstants {
     float depthNear;
     float depthFar;
     vec4 cameraPosition;
+    uint passIndex;
 } drawConstants;
 
 layout(location = 0) out vec4 outColor;
@@ -80,29 +83,6 @@ int roomForPosition(vec3 position) {
     return 5;
 }
 
-float fogHeightCell(int x, int y) {
-    int cell = clamp(y, 0, 15) * 16 + clamp(x, 0, 15);
-    vec4 packedHeights = lighting.fogHeightMap[cell / 4];
-    return packedHeights[cell % 4];
-}
-
-float fogHeightAt(vec2 worldXZ) {
-    vec2 grid = vec2(
-        (worldXZ.x + 5.0) * (16.0 / 60.0),
-        (worldXZ.y + 15.0) * (16.0 / 30.0));
-    grid = clamp(grid, vec2(0.0), vec2(15.0));
-    ivec2 cell = ivec2(floor(grid));
-    vec2 blend = fract(grid);
-    float lower = mix(
-        fogHeightCell(cell.x, cell.y),
-        fogHeightCell(cell.x + 1, cell.y),
-        blend.x);
-    float upper = mix(
-        fogHeightCell(cell.x, cell.y + 1),
-        fogHeightCell(cell.x + 1, cell.y + 1),
-        blend.x);
-    return mix(lower, upper, blend.y);
-}
 
 vec3 fresnelSchlick(float cosine, vec3 baseReflectance) {
     float factor = pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
@@ -223,7 +203,7 @@ bool passesOpening(
         if (abs(x) > portal.extents.x - 0.025 ||
             abs(y) > portal.extents.y - 0.025) return false;
         maxFraction = max(0.0, crossing - 0.01);
-    } else if (portalIndex <= -2) {
+    } else if (portalIndex <= -2 && portalIndex != -100) {
         bool xDoor = portalIndex >= -5;
         float plane = xDoor
             ? -10.0 * float(portalIndex) - 5.0
@@ -463,7 +443,180 @@ float selectedPixelVisibility(
     return visibleSamples / float(sampleCount);
 }
 
+// ---------------------------------------------------------------------------
+// Sky light + participating media (fog)
+// ---------------------------------------------------------------------------
+float roomSkyAmount(int room) {
+    // Ambient/environment light exists only where a SkyLight reaches the room.
+    if (room < 0) return 0.0;
+    return ((lighting.counts.z >> min(room, 31)) & 1) != 0 ? 1.0 : 0.0;
+}
+
+struct FogParams {
+    int type;           // 0 none 1 exp 2 exp^2 3 linear 4 height 5 layer
+    float density;
+    float falloff;
+    float baseHeight;
+    float start;
+    float endOrThickness;
+    float anisotropy;
+    float absorption;
+    vec3 albedo;
+    float ambientScatter;
+};
+
+FogParams fogParamsForRoom(int room) {
+    FogParams f;
+    vec4 a = lighting.fogParams[room * 3 + 0];
+    vec4 b = lighting.fogParams[room * 3 + 1];
+    vec4 c = lighting.fogParams[room * 3 + 2];
+    f.type = int(a.x + 0.5);
+    f.density = a.y;
+    f.falloff = a.z;
+    f.baseHeight = a.w;
+    f.start = b.x;
+    f.endOrThickness = b.y;
+    f.anisotropy = b.z;
+    f.absorption = b.w;
+    f.albedo = c.rgb;
+    f.ambientScatter = c.w;
+    return f;
+}
+
+// Density of the medium itself: used for light paths (independent of the eye).
+float fogMediumDensity(FogParams f, vec3 p) {
+    if (f.type == 1 || f.type == 2) return f.density;
+    if (f.type == 3) return f.density * 0.5;
+    if (f.type == 4) {
+        return f.density * exp(-f.falloff * max(p.y - f.baseHeight, 0.0));
+    }
+    if (f.type == 5) {
+        float t = abs(p.y - f.baseHeight) / max(f.endOrThickness, 1e-3);
+        return f.density * (1.0 - smoothstep(0.0, 1.0, t));
+    }
+    return 0.0;
+}
+
+// Density along the camera ray, `s` units from the eye. Exp^2 and linear fog
+// build up with distance; height/layer fog are position dependent.
+float fogViewDensity(FogParams f, vec3 p, float s) {
+    if (f.type == 1) return f.density;
+    if (f.type == 2) return 2.0 * f.density * f.density * s;
+    if (f.type == 3) {
+        return f.density * clamp(
+            (s - f.start) / max(f.endOrThickness - f.start, 1e-3), 0.0, 1.0);
+    }
+    return fogMediumDensity(f, p);
+}
+
+vec3 fogExtinctionTint(FogParams f) {
+    return max(f.albedo + f.absorption * (vec3(1.0) - f.albedo), vec3(0.02));
+}
+
+float fogLightPathDepth(FogParams f, vec3 from, vec3 to) {
+    float pathLength = length(to - from);
+    float depth = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        float t = (float(i) + 0.5) / 3.0;
+        depth += fogMediumDensity(f, mix(from, to, t));
+    }
+    return depth * pathLength / 3.0;
+}
+
+float henyeyGreenstein(float cosTheta, float g) {
+    float denominator = 1.0 + g * g - 2.0 * g * cosTheta;
+    return (1.0 - g * g) /
+        (4.0 * PI * pow(max(denominator, 1e-4), 1.5));
+}
+
+float interleavedGradientNoise(vec2 p) {
+    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
+}
+
+// Light scattered towards the eye at point p by every light of the room.
+// The fog's density model changes both the light that survives the trip to p
+// (transmittance, tinted per channel) and, through the phase function, how
+// much of it is redirected to the camera.
+vec3 fogLightInscatter(
+    FogParams f, vec3 p, vec3 viewDirection, int room, vec3 tint) {
+    vec3 total = vec3(0.0);
+    for (int i = 0; i < lighting.counts.x; ++i) {
+        LightData light = lighting.lights[i];
+        if (light.metadata.x != room) continue;
+        int lightType = light.metadata.w;
+        vec3 toLight;
+        vec3 pathEnd;
+        float attenuation;
+        if (lightType == 1) {
+            toLight = -light.direction.xyz;
+            pathEnd = p + toLight * 30.0;
+            attenuation = light.positionEnergy.w;
+        } else {
+            vec3 delta = light.positionEnergy.xyz - p;
+            float distanceToLight = max(length(delta), 1e-3);
+            toLight = delta / distanceToLight;
+            pathEnd = light.positionEnergy.xyz;
+            float cutoffRadius = max(light.parameters.x, 0.1);
+            float cutoff = 1.0 - smoothstep(
+                0.45, 1.25, distanceToLight / cutoffRadius);
+            float sourceRadius = max(light.colorRadius.w, 0.05);
+            attenuation = light.positionEnergy.w *
+                DIRECT_LIGHT_INTENSITY_SCALE * (4.0 * PI) *
+                cutoff * cutoff /
+                max(distanceToLight * distanceToLight +
+                    sourceRadius * sourceRadius, 0.25);
+            if (lightType == 2) {
+                float cosAngle = dot(-toLight, light.direction.xyz);
+                attenuation *= smoothstep(
+                    light.parameters.w, light.parameters.z, cosAngle);
+            }
+        }
+        if (attenuation <= 1e-5) continue;
+        vec3 survived = exp(-fogLightPathDepth(f, p, pathEnd) * tint);
+        float phase = henyeyGreenstein(
+            dot(toLight, viewDirection), f.anisotropy) * 4.0 * PI;
+        total += light.colorRadius.rgb * survived *
+            (attenuation * phase / (4.0 * PI));
+    }
+    return total;
+}
+
+vec3 applyFog(vec3 color, vec3 position, int room) {
+    if (room < 0 || room >= 10) return color;
+    FogParams f = fogParamsForRoom(room);
+    if (f.type == 0) return color;
+    vec3 eye = drawConstants.cameraPosition.xyz;
+    vec3 ray = position - eye;
+    float rayLength = length(ray);
+    if (rayLength < 1e-4) return color;
+    vec3 direction = ray / rayLength;
+    vec3 tint = fogExtinctionTint(f);
+    // Ambient in-scatter exists only when a sky light reaches this room.
+    vec3 ambient = roomSkyAmount(room) * f.ambientScatter * textureLod(
+        prefilteredEnvironmentMap, vec3(0.0, 1.0, 0.0),
+        PREFILTERED_ENVIRONMENT_MAX_LOD).rgb;
+    const int steps = 20;
+    float stepLength = rayLength / float(steps);
+    float jitter = interleavedGradientNoise(gl_FragCoord.xy);
+    vec3 transmittance = vec3(1.0);
+    vec3 scattered = vec3(0.0);
+    for (int i = 0; i < steps; ++i) {
+        float s = (float(i) + jitter) * stepLength;
+        vec3 p = eye + direction * s;
+        float sigma = fogViewDensity(f, p, s);
+        if (sigma <= 1e-6) continue;
+        vec3 stepTransmittance = exp(-sigma * tint * stepLength);
+        vec3 incoming = ambient +
+            fogLightInscatter(f, p, direction, room, tint);
+        scattered += transmittance * (f.albedo * incoming / tint) *
+            (vec3(1.0) - stepTransmittance);
+        transmittance *= stepTransmittance;
+    }
+    return color * transmittance + scattered;
+}
+
 void main() {
+    outVelocity = vec2(0.0);
     vec3 derivativeNormal = normalize(worldNormal);
     vec3 surfaceTexturePosition = pbrProperties.w > 1.5
         ? worldPosition - textureOrigin
@@ -542,6 +695,14 @@ void main() {
         outColor = vec4(albedo, 1.0);
         return;
     }
+    if (drawConstants.debugMode == 0u && emissive > 1.5) {
+        // Sky dome wall: shows the SkyLight, or black if the room has none.
+        vec3 viewRay = normalize(worldPosition - drawConstants.cameraPosition.xyz);
+        vec3 sky = roomSkyAmount(roomId) * textureLod(
+            prefilteredEnvironmentMap, viewRay, 0.0).rgb;
+        outColor = vec4(applyFog(sky, worldPosition, roomId), alpha);
+        return;
+    }
     if (drawConstants.debugMode == 0u && emissive > 0.5) {
         outColor = vec4(vertexColor, alpha);
         return;
@@ -554,11 +715,12 @@ void main() {
     vec2 brdf = texture(
         brdfLookup, vec2(normalView, roughness)).rg;
     vec3 reflectedDirection = reflect(-viewDirection, normal);
-    vec3 prefiltered = textureLod(
+    float skyAmount = roomSkyAmount(roomId);
+    vec3 prefiltered = skyAmount * textureLod(
         prefilteredEnvironmentMap,
         reflectedDirection,
         roughness * PREFILTERED_ENVIRONMENT_MAX_LOD).rgb;
-    vec3 diffuseIrradiance = texture(
+    vec3 diffuseIrradiance = skyAmount * texture(
         diffuseIrradianceMap, normal).rgb;
     vec3 indirectDiffuse = diffuseIrradiance * albedo *
         (1.0 - ambientFresnel) * (1.0 - metallic);
@@ -574,7 +736,7 @@ void main() {
         if (dot(transmittedDirection, transmittedDirection) < 1e-5) {
             transmittedDirection = reflect(-viewDirection, normal);
         }
-        vec3 transmittedColor = textureLod(
+        vec3 transmittedColor = skyAmount * textureLod(
             prefilteredEnvironmentMap,
             transmittedDirection,
             roughness * PREFILTERED_ENVIRONMENT_MAX_LOD).rgb;
@@ -591,31 +753,63 @@ void main() {
         for (int i = 0; i < lighting.counts.x; ++i) {
             LightData light = lighting.lights[i];
             if (light.metadata.x != roomId) continue;
-            vec3 toLight = light.positionEnergy.xyz - worldPosition;
-            float distanceToLight = length(toLight);
-            if (distanceToLight < 1e-4) continue;
-            vec3 direction = toLight / distanceToLight;
+            int lightType = light.metadata.w;
+            vec3 lightPosition = light.positionEnergy.xyz;
+            vec3 direction;
+            float distanceToLight;
+            if (lightType == 1) {
+                // Sun: parallel rays, no distance falloff.
+                direction = -light.direction.xyz;
+                distanceToLight = 500.0;
+                lightPosition = worldPosition + direction * 500.0;
+            } else {
+                vec3 toLight = lightPosition - worldPosition;
+                distanceToLight = length(toLight);
+                if (distanceToLight < 1e-4) continue;
+                direction = toLight / distanceToLight;
+            }
             float normalLight = max(0.0, dot(normal, direction));
             if (normalLight <= 0.0) continue;
             float visibility = selectedPixelVisibility(
                 worldPosition + normal * 0.015,
-                light.positionEnergy.xyz,
+                lightPosition,
                 light.metadata.y,
                 light.colorRadius.w);
-            float cutoffRadius = max(light.parameters.x, 0.1);
-            float cutoffRatio = distanceToLight / cutoffRadius;
-            float cutoff = 1.0 - smoothstep(0.45, 1.25, cutoffRatio);
-            float sourceRadius = max(light.colorRadius.w, 0.05);
-            float attenuation = light.positionEnergy.w *
-                DIRECT_LIGHT_INTENSITY_SCALE * (4.0 * PI) *
-                cutoff * cutoff /
-                max(distanceToLight * distanceToLight +
-                    sourceRadius * sourceRadius, 0.25);
+            float attenuation;
+            if (lightType == 1) {
+                attenuation = light.positionEnergy.w;
+            } else {
+                float cutoffRadius = max(light.parameters.x, 0.1);
+                float cutoffRatio = distanceToLight / cutoffRadius;
+                float cutoff = 1.0 - smoothstep(0.45, 1.25, cutoffRatio);
+                float sourceRadius = max(light.colorRadius.w, 0.05);
+                attenuation = light.positionEnergy.w *
+                    DIRECT_LIGHT_INTENSITY_SCALE * (4.0 * PI) *
+                    cutoff * cutoff /
+                    max(distanceToLight * distanceToLight +
+                        sourceRadius * sourceRadius, 0.25);
+                if (lightType == 2) {
+                    float cosAngle = dot(-direction, light.direction.xyz);
+                    attenuation *= smoothstep(
+                        light.parameters.w, light.parameters.z, cosAngle);
+                }
+            }
             vec3 brdf = directBrdf(
                 albedo, normal, viewDirection, direction,
                 roughness, metallic);
             vec3 directContribution = brdf * light.colorRadius.rgb *
                 (normalLight * attenuation * visibility);
+            // Fog between the light and the surface dims and tints the light;
+            // how much depends on the fog's density model.
+            FogParams roomFog = fogParamsForRoom(roomId);
+            if (roomFog.type != 0 && attenuation > 0.0) {
+                vec3 pathEnd = lightType == 1
+                    ? worldPosition + direction * 30.0
+                    : lightPosition;
+                directContribution *= exp(
+                    -fogLightPathDepth(roomFog, worldPosition, pathEnd) *
+                    fogExtinctionTint(roomFog));
+            }
             selDirect += directContribution;
             shadedColor += directContribution;
         }
@@ -630,24 +824,8 @@ void main() {
         return;
     }
 
-    vec3 cameraToSurface = worldPosition - drawConstants.cameraPosition.xyz;
-    float viewDistance = length(cameraToSurface);
-    if (roomId != 8 && viewDistance > 1e-4) {
-        vec3 midpoint = drawConstants.cameraPosition.xyz +
-            cameraToSurface * 0.5;
-        bool fogChamber = roomId == 9;
-        float localFogHeight = fogChamber
-            ? 0.45
-            : fogHeightAt(midpoint.xz);
-        float density = (fogChamber ? 0.065 : 0.0045) *
-            exp(-max(midpoint.y - localFogHeight, 0.0) *
-                (fogChamber ? 0.35 : 0.8));
-        float fogAmount = 1.0 - exp(-density * viewDistance);
-        vec3 fogColor = fogChamber
-            ? vec3(0.34, 0.48, 0.56)
-            : vec3(0.30, 0.38, 0.50);
-        shadedColor = mix(shadedColor, fogColor, fogAmount);
-    }
+    // Fog: type, density and scattering come from the room's FogVolume.
+    shadedColor = applyFog(shadedColor, worldPosition, roomId);
 
     if (any(isnan(shadedColor)) || any(isinf(shadedColor))) {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);

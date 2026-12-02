@@ -18,6 +18,8 @@ vec3 toneMap(vec3 hdrColor) {
 }
 
 vec3 sampleDisplayColor(vec2 uv) {
+    vec2 margin = vec2(4.0) / vec2(textureSize(sceneColor, 0));
+    uv = clamp(uv, margin, vec2(1.0) - margin);
     vec3 hdrColor = texture(sceneColor, uv).rgb;
     if (any(isnan(hdrColor)) || any(isinf(hdrColor))) {
         return vec3(1.0, 0.0, 1.0);
@@ -31,7 +33,8 @@ float luminance(vec3 color) {
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
-    vec2 uv = textureCoordinates;
+    vec2 margin = vec2(4.0) * texel;
+    vec2 uv = margin + textureCoordinates * (vec2(1.0) - 2.0 * margin);
     vec3 center = sampleDisplayColor(uv);
     vec3 northwest = sampleDisplayColor(
         uv + texel * vec2(-1.0, -1.0));

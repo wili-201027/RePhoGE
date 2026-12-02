@@ -526,24 +526,41 @@ void TFFSELSystem::updateSurfaceLighting(
                             std::abs(visibility - smoothEstimate)));
                 }
 
-                const double cutoffRadius =
-                    std::max(light.cutoffRadius, 0.1);
-                const double cutoffRatio = distance / cutoffRadius;
-                const double fade =
-                    clamp01((cutoffRatio - 0.45) / 0.80);
-                const double smoothFade =
-                    fade * fade * (3.0 - 2.0 * fade);
-                const double cutoff = 1.0 - smoothFade;
-                const double sourceRadius =
-                    std::max(light.sourceRadius, 0.05);
-                const double attenuation =
-                    light.energy * 0.55 *
-                    (4.0 * 3.14159265358979323846) *
-                    cutoff * cutoff /
-                    std::max(
-                        distance * distance +
-                            sourceRadius * sourceRadius,
-                        0.25);
+                double attenuation = light.energy;
+                if (light.type != 1) {
+                    const double cutoffRadius =
+                        std::max(light.cutoffRadius, 0.1);
+                    const double cutoffRatio = distance / cutoffRadius;
+                    const double fade =
+                        clamp01((cutoffRatio - 0.45) / 0.80);
+                    const double smoothFade =
+                        fade * fade * (3.0 - 2.0 * fade);
+                    const double cutoff = 1.0 - smoothFade;
+                    const double sourceRadius =
+                        std::max(light.sourceRadius, 0.05);
+                    attenuation =
+                        light.energy * 0.55 *
+                        (4.0 * 3.14159265358979323846) *
+                        cutoff * cutoff /
+                        std::max(
+                            distance * distance +
+                                sourceRadius * sourceRadius,
+                            0.25);
+                    if (light.type == 2) {
+                        const double cosAngle = -(
+                            direction.x * light.direction.x +
+                            direction.y * light.direction.y +
+                            direction.z * light.direction.z);
+                        const double cone = clamp01(
+                            (cosAngle - light.outerCos) /
+                            std::max(light.innerCos - light.outerCos, 1e-6));
+                        attenuation *= cone * cone * (3.0 - 2.0 * cone);
+                    }
+                }
+                if (mediumTransmittance) {
+                    attenuation *= clamp01(mediumTransmittance(
+                        anchor.position, light, mediumContext));
+                }
                 const double strength =
                     diffuse * attenuation * visibility /
                     3.14159265358979323846;

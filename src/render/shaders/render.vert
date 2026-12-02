@@ -12,6 +12,10 @@ layout(location = 7) in vec4 inPbrProperties;
 layout(location = 8) in vec4 inSurfaceEffects;
 layout(location = 9) in vec3 inTextureOrigin;
 
+layout(set = 0, binding = 0, std140) uniform LightingBlock {
+    mat4 prevMvps[8];
+} lighting;
+
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;       // Con jitter (para dibujar)
     mat4 prevMvp;   // Sin jitter del frame anterior (para motion vectors)
@@ -21,6 +25,7 @@ layout(push_constant) uniform DrawConstants {
     float depthNear;
     float depthFar;
     vec4 cameraPosition;
+    uint passIndex;
 } drawConstants;
 
 layout(location = 0) out vec3 worldPosition;

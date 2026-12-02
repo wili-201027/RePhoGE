@@ -9,6 +9,7 @@
 #include "Systems/PortalSystem.h"
 #include "Systems/GravityConfig.h"
 #include "Systems/CameraMath.h"
+#include "lighting/Environment.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -65,13 +66,35 @@ public:
     void setMap(TestMap map);
 
     const Vec3& cameraPosition() const { return cameraPosition_; }
-    double cameraYaw() const { return cameraYaw_; }
-    double cameraPitch() const { return cameraPitch_; }
+    const Quat& cameraRotation() const { return cameraRotation_; }
+    // Derived read-only Euler angles (HUD / legacy callers).
+    double cameraYaw() const {
+        return cameraAnglesFromForward(cameraRotation_.forward(), cameraUp_).first;
+    }
+    double cameraPitch() const {
+        return cameraAnglesFromForward(cameraRotation_.forward(), cameraUp_).second;
+    }
     const std::vector<MovingTestProp>& movingProps() const {
         return movingProps_;
     }
     const std::vector<MovingTestLight>& movingLights() const {
         return movingLights_;
+    }
+    // Lighting environments (lights, sky light, fog) per test map. The
+    // renderer and a future editor both go through these objects.
+    const lighting::Environment& environment() const {
+        return environment(map_);
+    }
+    const lighting::Environment& environment(TestMap map) const {
+        return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
+    }
+    lighting::Environment& editableEnvironment(TestMap map) {
+        return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
+    }
+    // Cycles the fog density model of the fog chamber (key F).
+    void cycleChamberFog();
+    lighting::FogDensityType chamberFogType() const {
+        return chamberFog_ ? chamberFog_->type : lighting::FogDensityType::None;
     }
     const char* zoneName() const;
     bool helpVisible() const { return helpVisible_; }
@@ -80,13 +103,12 @@ public:
     RenderDebugView debugView() const { return debugView_; }
     const char* debugViewName() const;
     CameraFrame cameraFrame() const {
-        return ::cameraFrame(cameraYaw_, cameraPitch_, cameraUp_);
+        return cameraFrameFromRotation(cameraRotation_);
     }
 
 private:
     Vec3 cameraPosition_ = Vec3(0.0, 1.6, 3.0);
-    double cameraYaw_ = 0.0;
-    double cameraPitch_ = 0.0;
+    Quat cameraRotation_;
     double lastMouseX_ = 0.0;
     double lastMouseY_ = 0.0;
     bool firstMouseSample_ = true;
@@ -104,4 +126,12 @@ private:
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
     std::vector<MovingTestLight> movingLights_;
+
+    void buildEnvironments();
+    lighting::Environment portalEnvironment_;  // no sky light: lit only by its lights
+    lighting::Environment labEnvironment_;     // sun + sky dome + fog chamber
+    lighting::FogVolume* chamberFog_ = nullptr;
+    lighting::SpotLight* chamberSweep_ = nullptr;
+    Quat chamberSweepBase_;
+    bool fogKeyWasDown_ = false;
 };

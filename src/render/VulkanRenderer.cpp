@@ -5,10 +5,13 @@
 #include "VulkanRenderer.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
+#include "render/VirtualGeometry.h"
+#include "lighting/Environment.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +32,8 @@
 namespace {
 constexpr std::size_t MAX_FRAMES_IN_FLIGHT = 2;
 constexpr std::size_t MAX_RENDER_ROOMS = 10;
+constexpr std::size_t TERRAIN_ROOM = 8;
+constexpr std::size_t TERRAIN_TRIANGLE_BUDGET = 24000;
 constexpr float PI = 3.14159265358979323846f;
 constexpr float CAMERA_NEAR_PLANE = 0.08f;
 constexpr float CAMERA_FAR_PLANE = 100.0f;
@@ -36,6 +41,7 @@ constexpr double LIGHTING_GRID_SPACING = 1.0;
 constexpr double RENDER_CHUNK_SIZE = 4.0;
 constexpr std::size_t MAX_LIGHTING_LIGHTS = 32;
 constexpr std::size_t MAX_LIGHTING_OCCLUDERS = 64;
+constexpr std::size_t MAX_PREV_MVP_PASSES = 8;
 constexpr std::uint32_t GPU_TIMESTAMP_COUNT = 4;
 constexpr std::uint32_t SURFACE_MAP_SIZE = 128;
 constexpr std::uint32_t ENVIRONMENT_MAP_SIZE = 64;
@@ -64,16 +70,26 @@ struct PushConstants {
     std::uint32_t debugMode;
     float depthParams[2];
     float cameraPosition[4];
+    std::uint32_t passIndex;
 };
-static_assert(sizeof(PushConstants) == 112, "Unexpected Vulkan push constant size");
+static_assert(sizeof(PushConstants) == 116, "Unexpected Vulkan push constant size");
+
+struct TaauPushConstants {
+    float jitterLowRes[2];
+    float lowResSize[2];
+    float highResSize[2];
+    std::uint32_t historyValid;
+};
+static_assert(sizeof(TaauPushConstants) == 28, "Unexpected TAAU push constant size");
 
 struct alignas(16) GpuLightData {
     float positionEnergy[4];
     float colorRadius[4];
-    float parameters[4];
-    std::int32_t metadata[4];
+    float parameters[4];       // x cutoff, y role, z cosInner (spot), w cosOuter (spot)
+    std::int32_t metadata[4];  // x room, y portal index, z role, w type (0 point, 1 sun, 2 spot)
+    float direction[4];        // xyz: direction the light travels
 };
-static_assert(sizeof(GpuLightData) == 64, "Unexpected GPU light layout");
+static_assert(sizeof(GpuLightData) == 80, "Unexpected GPU light layout");
 
 struct alignas(16) GpuOccluderData {
     float minimum[4];
@@ -89,16 +105,46 @@ struct alignas(16) GpuPortalData {
 static_assert(sizeof(GpuPortalData) == 32, "Unexpected GPU portal layout");
 
 struct alignas(16) GpuLightingData {
+    float prevMvps[MAX_PREV_MVP_PASSES][16];
     std::int32_t counts[4];
     GpuLightData lights[MAX_LIGHTING_LIGHTS];
     GpuOccluderData occluders[MAX_LIGHTING_OCCLUDERS];
     GpuPortalData portals[2];
-    float fogHeightMap[64][4];
+    // Three vec4 per room (see lighting::FogGpuData). counts[2] = sky room mask.
+    float fogParams[MAX_RENDER_ROOMS * 3][4];
 };
 
 struct Mat4 {
     float values[16] = {};
 };
+
+float halton(std::uint32_t index, std::uint32_t base) {
+    float result = 0.0f;
+    float fraction = 1.0f;
+    while (index > 0) {
+        fraction /= static_cast<float>(base);
+        result += fraction * static_cast<float>(index % base);
+        index /= base;
+    }
+    return result;
+}
+
+Mat4 applyJitter(
+    Mat4 matrix,
+    float jitterX,
+    float jitterY,
+    VkExtent2D targetExtent) {
+    const float clipJitterX =
+        2.0f * jitterX / static_cast<float>(targetExtent.width);
+    const float clipJitterY =
+        2.0f * jitterY / static_cast<float>(targetExtent.height);
+    for (std::size_t column = 0; column < 4; ++column) {
+        const std::size_t offset = column * 4;
+        matrix.values[offset] += clipJitterX * matrix.values[offset + 3];
+        matrix.values[offset + 1] += clipJitterY * matrix.values[offset + 3];
+    }
+    return matrix;
+}
 
 struct MeshData {
     std::vector<Vertex> room;
@@ -245,28 +291,19 @@ Float3 normalize(Float3 value) {
     return scale(value, 1.0f / magnitude);
 }
 
-Float3 environmentRadiance(Float3 direction) {
-    direction = normalize(direction);
-    const float skyBlend = std::clamp(direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
-    const float skyCurve = skyBlend * skyBlend * (3.0f - 2.0f * skyBlend);
-    Float3 color = {
-        0.035f + 0.28f * skyCurve,
-        0.045f + 0.36f * skyCurve,
-        0.065f + 0.52f * skyCurve
-    };
-    if (direction.y < 0.0f) {
-        const float groundBlend = std::clamp(-direction.y * 2.0f, 0.0f, 1.0f);
-        const Float3 ground = {0.075f, 0.065f, 0.05f};
-        color = add(scale(color, 1.0f - groundBlend), scale(ground, groundBlend));
-    }
+// Sky used while baking the environment cubes. nullptr = no sky light, in which
+// case the environment contributes NO light at all.
+const lighting::SkyLight* gBakeSky = nullptr;
 
-    const Float3 sunDirection = normalize({-0.35f, 0.84f, -0.41f});
-    const float sunAlignment = std::max(dot(direction, sunDirection), 0.0f);
-    const float sun = 18.0f * std::exp(-(1.0f - sunAlignment) * 420.0f);
-    color.x += sun;
-    color.y += sun * 0.82f;
-    color.z += sun * 0.56f;
-    return color;
+Float3 environmentRadiance(Float3 direction) {
+    if (!gBakeSky) return {0.0f, 0.0f, 0.0f};
+    direction = normalize(direction);
+    const Vec3 radiance = gBakeSky->radiance(
+        Vec3(direction.x, direction.y, direction.z));
+    const auto finite = [](double v) {
+        return static_cast<float>(std::min(std::max(v, 0.0), 60000.0));
+    };
+    return {finite(radiance.x), finite(radiance.y), finite(radiance.z)};
 }
 
 Float3 cubeDirection(
@@ -1223,31 +1260,8 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
         addPortalFrame(builder, mesh.room, portal, i);
     }
 
-    const auto terrainHeight = [](double x, double z) {
-        return 0.08 * std::sin(x * 0.32) * std::cos(z * 0.28);
-    };
-    for (int zCell = 0; zCell < 8; ++zCell) {
-        for (int xCell = 0; xCell < 10; ++xCell) {
-            const double x0 = 60.0 + xCell * 4.0;
-            const double x1 = x0 + 4.0;
-            const double z0 = -16.0 + zCell * 4.0;
-            const double z1 = z0 + 4.0;
-            const float variation = hashUnit(
-                static_cast<float>(xCell), static_cast<float>(zCell));
-            const std::array<float, 3> color = {
-                0.16f + variation * 0.045f,
-                0.25f + variation * 0.07f,
-                0.12f + variation * 0.035f
-            };
-            builder.quad(
-                mesh.room,
-                Vec3(x0, terrainHeight(x0, z0), z0),
-                Vec3(x1, terrainHeight(x1, z0), z0),
-                Vec3(x1, terrainHeight(x1, z1), z1),
-                Vec3(x0, terrainHeight(x0, z1), z1),
-                Vec3(0, 1, 0), color, 0.0f, false, 1.0f, false);
-        }
-    }
+    // The open-lab ground is virtualized geometry (see VirtualTerrain below):
+    // it is selected per frame by screen-space error, not baked here.
 
     const std::array<std::array<float, 3>, 3> skyColors = {{
         {0.22f, 0.37f, 0.52f},
@@ -1276,33 +1290,34 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
                 interpolatePoint(bottomRight, topRight, lower),
                 interpolatePoint(bottomRight, topRight, upper),
                 interpolatePoint(bottomLeft, topLeft, upper),
-                normal, skyColors[band], 1.0f, false, 1.0f, false);
+                normal, skyColors[band], 2.0f, false, 1.0f, false);
         }
     };
     const std::array<float, 3> fogFloor = {0.24f, 0.34f, 0.40f};
     const std::array<float, 3> fogWall = {0.20f, 0.36f, 0.44f};
     addXWall(
-        builder, mesh.room, 100.0, -18.0, 18.0, 0.0,
+        builder, mesh.room, 99.99, -18.0, 18.0, 0.0,
         Vec3(-1, 0, 0), fogWall, true);
     builder.quad(
         mesh.room,
-        Vec3(100, 3, -18), Vec3(100, 3, 18),
-        Vec3(100, 18, 18), Vec3(100, 18, -18),
-        Vec3(-1, 0, 0), skyColors[0], 1.0f, false, 1.0f, false);
+        Vec3(99.99, 3, -18), Vec3(99.99, 3, 18),
+        Vec3(99.99, 18, 18), Vec3(99.99, 18, -18),
+        Vec3(-1, 0, 0), skyColors[0], 2.0f, false, 1.0f, false);
+    // Sky walls reach below the lowest terrain point so no gap shows at the horizon.
     skyWall(
-        Vec3(60, 0, 18), Vec3(60, 0, -18),
+        Vec3(60, -0.6, 18), Vec3(60, -0.6, -18),
         Vec3(60, 18, -18), Vec3(60, 18, 18), Vec3(1, 0, 0));
     skyWall(
-        Vec3(60, 0, 18), Vec3(100, 0, 18),
+        Vec3(60, -0.6, 18), Vec3(100, -0.6, 18),
         Vec3(100, 18, 18), Vec3(60, 18, 18), Vec3(0, 0, -1));
     skyWall(
-        Vec3(100, 0, -18), Vec3(60, 0, -18),
+        Vec3(100, -0.6, -18), Vec3(60, -0.6, -18),
         Vec3(60, 18, -18), Vec3(100, 18, -18), Vec3(0, 0, 1));
     builder.quad(
         mesh.room,
         Vec3(60, 18, -18), Vec3(100, 18, -18),
         Vec3(100, 18, 18), Vec3(60, 18, 18),
-        Vec3(0, -1, 0), skyColors[2], 1.0f, false, 1.0f, false);
+        Vec3(0, -1, 0), skyColors[2], 2.0f, false, 1.0f, false);
 
     builder.box(mesh.room, Vec3(74, 0.9, -2), Vec3(2.0, 1.8, 2.0), {0.68f, 0.24f, 0.16f});
     builder.box(mesh.room, Vec3(78, 0.7, 3), Vec3(1.4, 1.4, 1.4), {0.16f, 0.45f, 0.72f});
@@ -1313,16 +1328,7 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
     builder.box(
         mesh.room, Vec3(82, 2.0, -1), Vec3(0.28, 2.4, 0.28),
         {0.06f, 0.85f, 1.4f}, 1.0f);
-    builder.quad(
-        mesh.room,
-        Vec3(86.0, 10.0, -10.0), Vec3(88.0, 10.0, -10.0),
-        Vec3(88.0, 12.0, -10.0), Vec3(86.0, 12.0, -10.0),
-        Vec3(0, 0, 1), {3.8f, 2.6f, 0.9f}, 1.0f, false, 1.0f, false);
-    builder.quad(
-        mesh.room,
-        Vec3(87.0, 10.0, -11.0), Vec3(87.0, 10.0, -9.0),
-        Vec3(87.0, 12.0, -9.0), Vec3(87.0, 12.0, -11.0),
-        Vec3(1, 0, 0), {3.8f, 2.6f, 0.9f}, 1.0f, false, 1.0f, false);
+    // (The fake sun billboard is gone: the sun is a SunLight + sky dome disc.)
 
     addRoomShell(
         builder, mesh.room, 100.01, 109.99, -5.0, 5.0,
@@ -1768,7 +1774,7 @@ bool segmentPassesOpening(
             return false;
         }
         maxFraction = std::max(0.0, crossing - 0.01);
-    } else if (portalIndex <= -2) {
+    } else if (portalIndex <= -2 && portalIndex != TFFSEL_PORTAL_OPEN_AIR) {
         const bool xDoor = portalIndex >= -5;
         const double plane = xDoor
             ? -10.0 * portalIndex - 5.0
@@ -2233,12 +2239,8 @@ void initializeSurfaceLighting(
          0.30, 14.0, TFFSELLightRole::Fill},
         {Vec3(48.0, 2.8, 3.8), Vec3(0.68, 0.82, 1.0), 1.8, 5, -1,
          0.36, 16.0, TFFSELLightRole::Rim},
-        {Vec3(87.0, 10.5, -8.0), Vec3(1.0, 0.74, 0.42), 18.0, 8, -1,
-         0.8, 36.0, TFFSELLightRole::Key},
-        {Vec3(82.0, 2.0, -1.0), Vec3(0.08, 0.72, 1.0), 4.5, 8, -1,
-         0.22, 18.0, TFFSELLightRole::Fill},
-        {Vec3(105.0, 2.35, 0.0), Vec3(0.10, 0.72, 1.0), 3.2, 9, -1,
-         0.75, 14.0, TFFSELLightRole::Fill},
+        // Rooms 8 (open lab) and 9 (fog chamber) are lit by the
+        // lighting::Environment owned by the Scene (sun, point, spot lights).
         {lightB.position, lightB.color, 2.2, 2, -2},
         {lightC.position, lightC.color, 2.2, 1, -2},
         {lightC.position, lightC.color, 2.0, 3, -3}
@@ -2250,6 +2252,43 @@ void initializeSurfaceLighting(
         {Vec3(43.0, 2.7, 0.0), Vec3(0.002, 0.02, 1.0), 2.2, 3, -4}
     };
     mesh.room = lighting.sourceVertices;
+}
+
+TFFSELDirectLight toDirectLight(const lighting::LightRenderData& source) {
+    TFFSELDirectLight light;
+    light.color = source.color;
+    light.energy = source.energy;
+    light.targetRoom = source.room;
+    light.portalIndex = source.portalIndex;
+    light.sourceRadius = source.sourceRadius;
+    light.cutoffRadius = source.cutoffRadius;
+    light.role = static_cast<TFFSELLightRole>(source.role);
+    light.type = static_cast<int>(source.type);
+    light.direction = source.direction;
+    light.innerCos = source.innerCos;
+    light.outerCos = source.outerCos;
+    light.position = source.position;
+    if (source.type == lighting::LightType::Sun) {
+        // Far proxy position along the sun direction; the sun has no falloff.
+        const Vec3 toSun = qmath::scale(source.direction, -1.0);
+        light.position = qmath::add(
+            source.position,
+            qmath::scale(toSun, lighting::SunLight::kProxyDistance));
+        light.portalIndex = TFFSEL_PORTAL_OPEN_AIR;
+    }
+    return light;
+}
+
+double environmentMediumTransmittance(
+    const Vec3& surface, const TFFSELDirectLight& light, void* context) {
+    const auto* environment =
+        static_cast<const lighting::Environment*>(context);
+    lighting::LightRenderData data;
+    data.type = static_cast<lighting::LightType>(light.type);
+    data.position = light.position;
+    data.direction = light.direction;
+    data.room = light.targetRoom;
+    return environment->fogLightTransmittance(data, surface);
 }
 
 std::vector<TFFSELDirectLight> buildLightingSources(
@@ -2268,6 +2307,10 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lighting.context.portals->mapPosition(lightB.position, 1),
         lightB.color, 2.4, 0, 0
     });
+    for (const lighting::LightRenderData& source :
+         scene.environment(TestMap::OpenLighting).gatherLights()) {
+        lights.push_back(toDirectLight(source));
+    }
     for (const MovingTestLight& source : scene.movingLights()) {
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
@@ -2310,12 +2353,13 @@ void updateLightingContext(
 }
 
 void applySurfaceLighting(
-    MeshData& mesh,
     SurfaceLightingState& lighting,
     const std::vector<int>& activeRooms) {
     const std::vector<TFFSELAnchor>& anchors =
         lighting.system.surfaceAnchors();
-    constexpr double ambient = 0.06;
+    // No constant ambient term: ambient light exists only if the Environment
+    // has a SkyLight (applied in the shader through the baked sky cubes).
+    constexpr double ambient = 0.0;
     std::array<Vec3, MAX_RENDER_ROOMS> roomRadiance = {};
     std::array<std::size_t, MAX_RENDER_ROOMS> roomAnchorCounts = {};
     const double bounceGain = lighting.system.parameters.bounceGain;
@@ -2350,14 +2394,17 @@ void applySurfaceLighting(
         for (std::size_t i = begin; i < end; ++i) {
             const TFFSELAnchor& anchor =
                 anchors[lighting.anchorForVertex[i]];
-            mesh.room[i].color[0] = static_cast<float>(anchor.albedo.x);
-            mesh.room[i].color[1] = static_cast<float>(anchor.albedo.y);
-            mesh.room[i].color[2] = static_cast<float>(anchor.albedo.z);
-            mesh.room[i].indirectColor[0] = static_cast<float>(
+            lighting.sourceVertices[i].color[0] =
+                static_cast<float>(anchor.albedo.x);
+            lighting.sourceVertices[i].color[1] =
+                static_cast<float>(anchor.albedo.y);
+            lighting.sourceVertices[i].color[2] =
+                static_cast<float>(anchor.albedo.z);
+            lighting.sourceVertices[i].indirectColor[0] = static_cast<float>(
                 ambient * anchor.albedo.x + anchor.indirectRadiance.x);
-            mesh.room[i].indirectColor[1] = static_cast<float>(
+            lighting.sourceVertices[i].indirectColor[1] = static_cast<float>(
                 ambient * anchor.albedo.y + anchor.indirectRadiance.y);
-            mesh.room[i].indirectColor[2] = static_cast<float>(
+            lighting.sourceVertices[i].indirectColor[2] = static_cast<float>(
                 ambient * anchor.albedo.z + anchor.indirectRadiance.z);
         }
     }
@@ -2474,7 +2521,8 @@ std::vector<Vertex> buildOverlayMesh(
     const Scene& scene,
     int fps,
     std::uint32_t width,
-    std::uint32_t height) {
+    std::uint32_t height,
+    const std::string& extraStatus = std::string()) {
     std::vector<Vertex> vertices;
     const std::array<float, 3> panel = {0.025f, 0.035f, 0.055f};
     const std::array<float, 3> textColor = {0.92f, 0.95f, 1.0f};
@@ -2487,7 +2535,7 @@ std::vector<Vertex> buildOverlayMesh(
     appendScreenText(
         vertices,
         "FPS " + std::to_string(fps) + " | MAP " + scene.zoneName() +
-            " | VIEW " + scene.debugViewName(),
+            " | VIEW " + scene.debugViewName() + extraStatus,
         14, 12, 1.5, width, height, textColor);
     if (scene.helpVisible()) {
         appendScreenText(
@@ -2501,7 +2549,7 @@ std::vector<Vertex> buildOverlayMesh(
             "PBR: ROUGHNESS / METAL | HEIGHT / MASK / TRANSMISSION | HDR + ACES",
             14, 66, 1.5, width, height, textColor);
         appendScreenText(
-            vertices, "1 PORTALS | 2 OPEN LIGHTING | WHEEL: DEBUG VIEW",
+            vertices, "1 PORTALS | 2 OPEN LIGHTING | F FOG TYPE | WHEEL: DEBUG VIEW",
             14, 82, 1.5, width, height, textColor);
     }
     return vertices;
@@ -2515,6 +2563,18 @@ std::vector<Vertex> buildDynamicSceneMesh(
     std::vector<Vertex> vertices;
     MeshBuilder builder;
     if (!translucent) {
+        for (const lighting::LightRenderData& light :
+             scene.environment(TestMap::OpenLighting).gatherLights()) {
+            if (light.type == lighting::LightType::Sun) continue;
+            if (roomForPosition(light.position) != room) continue;
+            const std::array<float, 3> color = {
+                static_cast<float>(light.color.x),
+                static_cast<float>(light.color.y),
+                static_cast<float>(light.color.z)
+            };
+            builder.box(
+                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+        }
         for (const TFFSELDirectLight& light : lighting.staticLights) {
             if (light.portalIndex != -1) continue;
             if (roomForPosition(light.position) != room) continue;
@@ -2572,7 +2632,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
         vertex.roomId = static_cast<float>(room);
         if (vertex.emissive <= 0.5f &&
             room >= 0 && room < static_cast<int>(MAX_RENDER_ROOMS)) {
-            constexpr float ambient = 0.06f;
+            constexpr float ambient = 0.0f;  // see applySurfaceLighting
             constexpr float indirectGain = 0.25f;
             const Vec3& roomRadiance = lighting.roomIndirectRadiance[room];
             vertex.indirectColor[0] =
@@ -2660,15 +2720,21 @@ struct VulkanRenderer::Impl {
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     VkFormat sceneColorFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkExtent2D extent = {};
+    VkExtent2D renderExtent = {};
+    VkExtent2D taauExtent = {};
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
     std::vector<DepthTarget> depthTargets;
     std::vector<ColorTarget> sceneColorTargets;
+    std::vector<ColorTarget> sceneVelocityTargets;
+    std::array<ColorTarget, 2> taauHistory;
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkFramebuffer> fxaaFramebuffers;
+    std::array<VkFramebuffer, 2> taauFramebuffers = {};
     VkRenderPass renderPass = VK_NULL_HANDLE;
     VkRenderPass fxaaRenderPass = VK_NULL_HANDLE;
+    VkRenderPass taauRenderPass = VK_NULL_HANDLE;
     VkDescriptorSetLayout lightingDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingDescriptorPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
@@ -2676,6 +2742,19 @@ struct VulkanRenderer::Impl {
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
     SampledImage irradianceCube;
+    bool environmentBaked = false;
+    std::uint64_t environmentSkyRevision = 0;
+    // Virtual (cluster LOD) terrain of the open lab.
+    vgeo::VirtualMesh terrainMesh;
+    std::vector<Vertex> terrainSource;       // one entry per terrainMesh vertex
+    std::vector<Vertex> terrainVertices;     // expanded selection, drawn each frame
+    std::vector<std::uint32_t> terrainSelection;
+    std::vector<std::uint32_t> terrainIndices;
+    vgeo::SelectionStats terrainStats;
+    Vec3 terrainCameraPosition = Vec3(1e9, 0.0, 0.0);
+    Quat terrainCameraRotation;
+    std::uint32_t terrainExtentWidth = 0;
+    std::uint32_t terrainExtentHeight = 0;
     SampledImage prefilteredEnvironment;
     SampledImage brdfLookup;
     VkSampler surfaceMapSampler = VK_NULL_HANDLE;
@@ -2686,6 +2765,11 @@ struct VulkanRenderer::Impl {
     std::vector<VkDescriptorSet> fxaaDescriptorSets;
     VkPipelineLayout fxaaPipelineLayout = VK_NULL_HANDLE;
     VkSampler fxaaSampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout taauDescriptorSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool taauDescriptorPool = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> taauDescriptorSets;
+    VkPipelineLayout taauPipelineLayout = VK_NULL_HANDLE;
+    VkSampler taauSampler = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline roomPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPipeline = VK_NULL_HANDLE;
@@ -2696,6 +2780,7 @@ struct VulkanRenderer::Impl {
     VkPipeline glassStencilPipeline = VK_NULL_HANDLE;
     VkPipeline overlayPostPipeline = VK_NULL_HANDLE;
     VkPipeline fxaaPipeline = VK_NULL_HANDLE;
+    VkPipeline taauPipeline = VK_NULL_HANDLE;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     std::array<
         std::array<Buffer, MAX_RENDER_ROOMS>,
@@ -2717,6 +2802,12 @@ struct VulkanRenderer::Impl {
     std::array<FrameSync, MAX_FRAMES_IN_FLIGHT> frames = {};
     std::vector<VkFence> imagesInFlight;
     std::size_t currentFrame = 0;
+    std::uint64_t taaFrameCounter = 0;
+    bool taauHistoryValid = false;
+    bool taauHistoryInitialized = false;
+    Vec3 previousCameraPosition;
+    CameraFrame previousCameraFrame;
+    bool hasPreviousCamera = false;
     std::array<VkQueryPool, MAX_FRAMES_IN_FLIGHT> timestampQueryPools = {};
     std::array<bool, MAX_FRAMES_IN_FLIGHT> timestampQueriesSubmitted = {};
     PFN_vkCmdBeginDebugUtilsLabelEXT cmdBeginDebugLabel = nullptr;
@@ -2758,6 +2849,7 @@ struct VulkanRenderer::Impl {
         createLightingDescriptorSetLayout();
         createPipelineLayout();
         createFxaaResources();
+        createTaauResources();
         createGeometryBuffers();
         createLightingResources();
         createSwapchainResources();
@@ -2791,14 +2883,27 @@ struct VulkanRenderer::Impl {
                 vkDestroySampler(device, fxaaSampler, nullptr);
                 fxaaSampler = VK_NULL_HANDLE;
             }
+            if (taauSampler != VK_NULL_HANDLE) {
+                vkDestroySampler(device, taauSampler, nullptr);
+                taauSampler = VK_NULL_HANDLE;
+            }
             if (fxaaPipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, fxaaPipelineLayout, nullptr);
                 fxaaPipelineLayout = VK_NULL_HANDLE;
+            }
+            if (taauPipelineLayout != VK_NULL_HANDLE) {
+                vkDestroyPipelineLayout(device, taauPipelineLayout, nullptr);
+                taauPipelineLayout = VK_NULL_HANDLE;
             }
             if (fxaaDescriptorSetLayout != VK_NULL_HANDLE) {
                 vkDestroyDescriptorSetLayout(
                     device, fxaaDescriptorSetLayout, nullptr);
                 fxaaDescriptorSetLayout = VK_NULL_HANDLE;
+            }
+            if (taauDescriptorSetLayout != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(
+                device, taauDescriptorSetLayout, nullptr);
+                taauDescriptorSetLayout = VK_NULL_HANDLE;
             }
             for (auto& frameBuffers : roomBuffers) {
                 for (Buffer& buffer : frameBuffers) destroyBuffer(buffer);
@@ -3045,6 +3150,18 @@ struct VulkanRenderer::Impl {
             }
             if (selectedSceneFormat == VK_FORMAT_UNDEFINED) continue;
 
+            VkFormatProperties velocityProperties = {};
+            vkGetPhysicalDeviceFormatProperties(
+                candidate, VK_FORMAT_R16G16_SFLOAT, &velocityProperties);
+            const VkFormatFeatureFlags velocityFeatures =
+                VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            if ((velocityProperties.optimalTilingFeatures &
+                 velocityFeatures) != velocityFeatures) {
+                continue;
+            }
+
             VkPhysicalDeviceProperties deviceProperties = {};
             vkGetPhysicalDeviceProperties(candidate, &deviceProperties);
             int score = 0;
@@ -3260,7 +3377,8 @@ struct VulkanRenderer::Impl {
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         bindings[0].descriptorCount = 1;
-        bindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        bindings[0].stageFlags =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         for (std::uint32_t i = 1; i < bindings.size(); ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType =
@@ -3283,7 +3401,8 @@ struct VulkanRenderer::Impl {
 
     void createPipelineLayout() {
         VkPushConstantRange range = {};
-        range.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        range.stageFlags =
+            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         range.offset = 0;
         range.size = sizeof(PushConstants);
 
@@ -3346,6 +3465,60 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkCreateSampler(device, &samplerInfo, nullptr, &fxaaSampler),
             "vkCreateSampler(FXAA)");
+    }
+
+    void createTaauResources() {
+        std::array<VkDescriptorSetLayoutBinding, 3> bindings = {};
+        for (std::uint32_t i = 0; i < bindings.size(); ++i) {
+            bindings[i].binding = i;
+            bindings[i].descriptorType =
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            bindings[i].descriptorCount = 1;
+            bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+
+        VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo = {};
+        descriptorLayoutInfo.sType =
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        descriptorLayoutInfo.bindingCount =
+            static_cast<std::uint32_t>(bindings.size());
+        descriptorLayoutInfo.pBindings = bindings.data();
+        checkVk(
+            vkCreateDescriptorSetLayout(
+                device, &descriptorLayoutInfo, nullptr,
+                &taauDescriptorSetLayout),
+            "vkCreateDescriptorSetLayout(TAAU)");
+
+        VkPushConstantRange constantsRange = {};
+        constantsRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        constantsRange.offset = 0;
+        constantsRange.size = sizeof(TaauPushConstants);
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+        pipelineLayoutInfo.sType =
+            VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pipelineLayoutInfo.setLayoutCount = 1;
+        pipelineLayoutInfo.pSetLayouts = &taauDescriptorSetLayout;
+        pipelineLayoutInfo.pushConstantRangeCount = 1;
+        pipelineLayoutInfo.pPushConstantRanges = &constantsRange;
+        checkVk(
+            vkCreatePipelineLayout(
+                device, &pipelineLayoutInfo, nullptr, &taauPipelineLayout),
+            "vkCreatePipelineLayout(TAAU)");
+
+        VkSamplerCreateInfo samplerInfo = {};
+        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        samplerInfo.magFilter = VK_FILTER_LINEAR;
+        samplerInfo.minFilter = VK_FILTER_LINEAR;
+        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        samplerInfo.maxAnisotropy = 1.0f;
+        samplerInfo.minLod = 0.0f;
+        samplerInfo.maxLod = 0.0f;
+        checkVk(
+            vkCreateSampler(device, &samplerInfo, nullptr, &taauSampler),
+            "vkCreateSampler(TAAU)");
     }
 
     std::uint32_t findMemoryType(
@@ -3796,7 +3969,7 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    void updateLightingBuffer(std::size_t frameIndex) {
+    void updateLightingBuffer(const Scene& scene, std::size_t frameIndex) {
         const std::vector<TFFSELDirectLight>& lights =
             surfaceLighting.currentLights;
         const std::vector<LightingOccluder>& occluders =
@@ -3824,9 +3997,26 @@ struct VulkanRenderer::Impl {
             target.parameters[0] = static_cast<float>(source.cutoffRadius);
             target.parameters[1] = static_cast<float>(
                 static_cast<int>(source.role));
+            target.parameters[2] = static_cast<float>(source.innerCos);
+            target.parameters[3] = static_cast<float>(source.outerCos);
             target.metadata[0] = source.targetRoom;
             target.metadata[1] = source.portalIndex;
             target.metadata[2] = static_cast<int>(source.role);
+            target.metadata[3] = source.type;
+            target.direction[0] = static_cast<float>(source.direction.x);
+            target.direction[1] = static_cast<float>(source.direction.y);
+            target.direction[2] = static_cast<float>(source.direction.z);
+        }
+        const lighting::Environment& environment = scene.environment();
+        data.counts[2] = static_cast<std::int32_t>(environment.skyRoomMask());
+        for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
+            const lighting::FogVolume* fog =
+                environment.fogForRoom(static_cast<int>(room));
+            const lighting::FogGpuData gpu =
+                fog ? fog->toGpu() : lighting::FogGpuData();
+            std::memcpy(data.fogParams[room * 3 + 0], gpu.params0, sizeof(float) * 4);
+            std::memcpy(data.fogParams[room * 3 + 1], gpu.params1, sizeof(float) * 4);
+            std::memcpy(data.fogParams[room * 3 + 2], gpu.albedo, sizeof(float) * 4);
         }
         for (std::size_t i = 0; i < occluders.size(); ++i) {
             const LightingOccluder& source = occluders[i];
@@ -3852,18 +4042,6 @@ struct VulkanRenderer::Impl {
             target.extents[0] = static_cast<float>(source.halfWidth);
             target.extents[1] = static_cast<float>(source.halfHeight);
         }
-        for (int y = 0; y < 16; ++y) {
-            for (int x = 0; x < 16; ++x) {
-                const int cell = y * 16 + x;
-                const float worldX = (static_cast<float>(x) + 0.5f) / 16.0f;
-                const float worldZ = (static_cast<float>(y) + 0.5f) / 16.0f;
-                const float height =
-                    0.15f +
-                    0.10f * std::sin(worldX * 6.2831853f) *
-                        std::cos(worldZ * 9.424778f);
-                data.fogHeightMap[cell / 4][cell % 4] = height;
-            }
-        }
 
         const Clock::time_point uploadStart = Clock::now();
         void* mapped = nullptr;
@@ -3875,6 +4053,164 @@ struct VulkanRenderer::Impl {
         std::memcpy(mapped, &data, sizeof(data));
         vkUnmapMemory(device, lightingBuffers[frameIndex].memory);
         uploadCpuMilliseconds += elapsedMilliseconds(uploadStart);
+    }
+
+    // ---- environment (sky light) baking -----------------------------------
+    // The irradiance / prefiltered cubes are baked from the lab Environment's
+    // SkyLight. With no sky light they are black: no ambient light at all.
+    void refreshEnvironment(const Scene& scene) {
+        const lighting::Environment& environment =
+            scene.environment(TestMap::OpenLighting);
+        const std::uint64_t revision = environment.skyRevision();
+        if (environmentBaked && environmentSkyRevision == revision) return;
+
+        checkVk(vkDeviceWaitIdle(device), "vkDeviceWaitIdle(environment)");
+        destroySampledImage(irradianceCube);
+        destroySampledImage(prefilteredEnvironment);
+        gBakeSky = environment.hasSky() ? environment.skyLight() : nullptr;
+        irradianceCube = createSampledImage(makeIrradianceCube());
+        prefilteredEnvironment = createSampledImage(makePrefilteredCube());
+        gBakeSky = nullptr;
+
+        for (std::size_t i = 0; i < lightingDescriptorSets.size(); ++i) {
+            const VkDescriptorImageInfo imageInfos[2] = {
+                {environmentMapSampler, irradianceCube.view,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {environmentMapSampler, prefilteredEnvironment.view,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+            };
+            std::array<VkWriteDescriptorSet, 2> writes = {};
+            for (std::size_t k = 0; k < 2; ++k) {
+                writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[k].dstSet = lightingDescriptorSets[i];
+                writes[k].dstBinding = static_cast<std::uint32_t>(3 + k);
+                writes[k].descriptorCount = 1;
+                writes[k].descriptorType =
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[k].pImageInfo = &imageInfos[k];
+            }
+            vkUpdateDescriptorSets(
+                device, static_cast<std::uint32_t>(writes.size()),
+                writes.data(), 0, nullptr);
+        }
+        environmentBaked = true;
+        environmentSkyRevision = revision;
+    }
+
+    // ---- virtual (cluster LOD) terrain ------------------------------------
+    static double terrainHeightAt(double x, double z) {
+        return 0.08 * std::sin(x * 0.32) * std::cos(z * 0.28) +
+            0.035 * std::sin(x * 2.3) * std::cos(z * 1.9) +
+            0.012 * std::sin(x * 7.1 + z * 3.3);
+    }
+
+    void buildVirtualTerrain() {
+        constexpr double minX = 60.0, maxX = 100.0;
+        constexpr double minZ = -18.0, maxZ = 18.0;
+        constexpr double spacing = 0.2;
+        const int cellsX = static_cast<int>(std::lround((maxX - minX) / spacing));
+        const int cellsZ = static_cast<int>(std::lround((maxZ - minZ) / spacing));
+        std::vector<vgeo::V3> positions;
+        positions.reserve(static_cast<std::size_t>(cellsX + 1) * (cellsZ + 1));
+        terrainSource.clear();
+        terrainSource.reserve(positions.capacity());
+        for (int iz = 0; iz <= cellsZ; ++iz) {
+            for (int ix = 0; ix <= cellsX; ++ix) {
+                const double x = minX + ix * spacing;
+                const double z = minZ + iz * spacing;
+                const double h = terrainHeightAt(x, z);
+                const double dhx =
+                    0.08 * 0.32 * std::cos(x * 0.32) * std::cos(z * 0.28) +
+                    0.035 * 2.3 * std::cos(x * 2.3) * std::cos(z * 1.9) +
+                    0.012 * 7.1 * std::cos(x * 7.1 + z * 3.3);
+                const double dhz =
+                    -0.08 * 0.28 * std::sin(x * 0.32) * std::sin(z * 0.28) -
+                    0.035 * 1.9 * std::sin(x * 2.3) * std::sin(z * 1.9) +
+                    0.012 * 3.3 * std::cos(x * 7.1 + z * 3.3);
+                const Vec3 normal = qmath::normalize(Vec3(-dhx, 1.0, -dhz));
+                const float variation = hashUnit(
+                    std::floor(static_cast<float>(x - minX) / 4.0f),
+                    std::floor(static_cast<float>(z - minZ) / 4.0f));
+                const float shade = 1.0f + 2.2f * static_cast<float>(h);
+                Vertex vertex = {};
+                vertex.position[0] = static_cast<float>(x);
+                vertex.position[1] = static_cast<float>(h);
+                vertex.position[2] = static_cast<float>(z);
+                vertex.normal[0] = static_cast<float>(normal.x);
+                vertex.normal[1] = static_cast<float>(normal.y);
+                vertex.normal[2] = static_cast<float>(normal.z);
+                vertex.color[0] = (0.16f + variation * 0.045f) * shade;
+                vertex.color[1] = (0.25f + variation * 0.07f) * shade;
+                vertex.color[2] = (0.12f + variation * 0.035f) * shade;
+                vertex.alpha = 1.0f;
+                vertex.roomId = static_cast<float>(TERRAIN_ROOM);
+                vertex.pbrProperties[0] = 0.88f;
+                vertex.pbrProperties[2] = 1.0f;
+                vertex.surfaceEffects[1] = 1.0f;
+                terrainSource.push_back(vertex);
+                positions.push_back({static_cast<float>(x),
+                                     static_cast<float>(h),
+                                     static_cast<float>(z)});
+            }
+        }
+        std::vector<std::uint32_t> indices;
+        indices.reserve(static_cast<std::size_t>(cellsX) * cellsZ * 6);
+        const std::uint32_t stride = static_cast<std::uint32_t>(cellsX + 1);
+        for (int iz = 0; iz < cellsZ; ++iz) {
+            for (int ix = 0; ix < cellsX; ++ix) {
+                const std::uint32_t v00 = iz * stride + ix, v10 = v00 + 1;
+                const std::uint32_t v01 = v00 + stride, v11 = v01 + 1;
+                indices.insert(indices.end(), {v00, v10, v11, v00, v11, v01});
+            }
+        }
+        terrainMesh.build(positions, indices);
+    }
+
+    // Selects the clusters whose projected error fits the pixel threshold and
+    // expands them into the room-8 dynamic vertex stream.
+    void updateVirtualTerrain(const Scene& scene) {
+        if (scene.map() != TestMap::OpenLighting ||
+            terrainMesh.clusters().empty()) {
+            terrainVertices.clear();
+            terrainCameraPosition = Vec3(1e9, 0.0, 0.0);
+            return;
+        }
+        const Vec3& position = scene.cameraPosition();
+        const Quat& rotation = scene.cameraRotation();
+        const double moved = qmath::length(
+            qmath::sub(position, terrainCameraPosition));
+        const double turned = Quat::angleBetween(rotation, terrainCameraRotation);
+        if (!terrainVertices.empty() && moved < 0.05 && turned < 0.008 &&
+            terrainExtentWidth == extent.width &&
+            terrainExtentHeight == extent.height) {
+            return;
+        }
+        terrainCameraPosition = position;
+        terrainCameraRotation = rotation;
+        terrainExtentWidth = extent.width;
+        terrainExtentHeight = extent.height;
+
+        vgeo::View view;
+        view.cameraPosition = {static_cast<float>(position.x),
+                               static_cast<float>(position.y),
+                               static_cast<float>(position.z)};
+        const Mat4 viewProjection = makeViewProjection(
+            position, scene.cameraFrame(),
+            renderExtent.width, renderExtent.height);
+        view.frustum = vgeo::extractFrustumPlanes(viewProjection.values);
+        view.focalPixels = 0.5f * static_cast<float>(renderExtent.height) /
+            std::tan(PI / 6.0f);
+        view.pixelErrorThreshold = 1.0f;
+        view.nearPlane = CAMERA_NEAR_PLANE;
+        terrainMesh.select(
+            view, static_cast<std::uint32_t>(TERRAIN_TRIANGLE_BUDGET),
+            terrainSelection, terrainStats);
+        terrainIndices.clear();
+        terrainMesh.appendIndices(terrainSelection, terrainIndices);
+        terrainVertices.resize(terrainIndices.size());
+        for (std::size_t i = 0; i < terrainIndices.size(); ++i) {
+            terrainVertices[i] = terrainSource[terrainIndices[i]];
+        }
     }
 
     Buffer createDynamicVertexBuffer(std::size_t capacity) {
@@ -3959,7 +4295,10 @@ struct VulkanRenderer::Impl {
                             begin,
                             begin + static_cast<std::ptrdiff_t>(count)));
                 }
-                dynamicBuffers[i][room] = createDynamicVertexBuffer(4096);
+                dynamicBuffers[i][room] = createDynamicVertexBuffer(
+                    room == TERRAIN_ROOM
+                        ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3
+                        : 4096);
                 translucentBuffers[i][room] =
                     createDynamicVertexBuffer(4096);
             }
@@ -3972,7 +4311,8 @@ struct VulkanRenderer::Impl {
         std::array<bool, MAX_RENDER_ROOMS> visible = {};
         const CameraFrame camera = scene.cameraFrame();
         const Mat4 mainViewProjection = makeViewProjection(
-            scene.cameraPosition(), camera, extent.width, extent.height);
+            scene.cameraPosition(), camera,
+            renderExtent.width, renderExtent.height);
         const auto markFrustumRooms = [&](const Mat4& viewProjection) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 if (roomIntersectsFrustum(
@@ -3995,7 +4335,8 @@ struct VulkanRenderer::Impl {
                 reflectVector(camera.up, mirrorNormal)
             };
             markFrustumRooms(makeViewProjection(
-                reflectedPosition, reflectedCamera, extent.width, extent.height));
+                reflectedPosition, reflectedCamera,
+                renderExtent.width, renderExtent.height));
         }
 
         for (std::size_t i = 0; i < 2; ++i) {
@@ -4009,7 +4350,8 @@ struct VulkanRenderer::Impl {
                 scene.portals.mapDirection(camera.up, i)
             };
             markFrustumRooms(makeViewProjection(
-                remotePosition, remoteCamera, extent.width, extent.height));
+                remotePosition, remoteCamera,
+                renderExtent.width, renderExtent.height));
         }
 
         const int currentRoom = roomForPosition(scene.cameraPosition());
@@ -4035,6 +4377,11 @@ struct VulkanRenderer::Impl {
         updateLightingContext(surfaceLighting, scene, updateTransport);
         surfaceLighting.currentLights = buildLightingSources(
             surfaceLighting, scene);
+        surfaceLighting.system.mediumTransmittance =
+            environmentMediumTransmittance;
+        surfaceLighting.system.mediumContext =
+            const_cast<lighting::Environment*>(&scene.environment());
+        updateVirtualTerrain(scene);
         if (updateTransport) {
             const double deltaTime = lightingInitialized
                 ? std::min(now - lastLightingUpdate, 0.5)
@@ -4050,7 +4397,7 @@ struct VulkanRenderer::Impl {
                 &surfaceLighting.context,
                 &activeRooms);
             tffselCpuMilliseconds = elapsedMilliseconds(tffselStart);
-            applySurfaceLighting(sceneMesh, surfaceLighting, activeRooms);
+            applySurfaceLighting(surfaceLighting, activeRooms);
             lastLightingUpdate = now;
             ++lightingRevision;
             for (int room : activeRooms) {
@@ -4070,16 +4417,33 @@ struct VulkanRenderer::Impl {
                 if (count > 0) {
                     updateVertexBufferRange(
                         roomBuffers[frameIndex][room],
-                        sceneMesh.room,
+                        surfaceLighting.sourceVertices,
                         surfaceLighting.roomOffsets[room],
                         count);
                 }
                 roomBufferRevisions[frameIndex][room] =
                     roomLightingRevisions[room];
             }
-            const std::vector<Vertex> dynamicMesh =
+            std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
                     scene, surfaceLighting, static_cast<int>(room), false);
+            if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
+                const std::size_t first = dynamicMesh.size();
+                dynamicMesh.insert(
+                    dynamicMesh.end(), terrainVertices.begin(),
+                    terrainVertices.end());
+                const Vec3& bounce = surfaceLighting.roomIndirectRadiance[room];
+                constexpr float indirectGain = 0.25f;
+                for (std::size_t i = first; i < dynamicMesh.size(); ++i) {
+                    Vertex& v = dynamicMesh[i];
+                    v.indirectColor[0] = indirectGain * v.color[0] *
+                        static_cast<float>(bounce.x);
+                    v.indirectColor[1] = indirectGain * v.color[1] *
+                        static_cast<float>(bounce.y);
+                    v.indirectColor[2] = indirectGain * v.color[2] *
+                        static_cast<float>(bounce.z);
+                }
+            }
             updateVertexBuffer(
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
@@ -4094,8 +4458,18 @@ struct VulkanRenderer::Impl {
         const Scene& scene,
         int fps,
         std::size_t frameIndex) {
+        std::string extra;
+        if (scene.map() == TestMap::OpenLighting) {
+            std::string fog = lighting::fogTypeName(scene.chamberFogType());
+            for (char& c : fog) {
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+            extra = " | FOG " + fog + " | VG " +
+                std::to_string(terrainStats.triangles) + "/" +
+                std::to_string(terrainStats.totalTriangles) + " TRIS";
+        }
         const std::vector<Vertex> overlay = buildOverlayMesh(
-            scene, fps, extent.width, extent.height);
+            scene, fps, extent.width, extent.height, extra);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -4186,6 +4560,11 @@ struct VulkanRenderer::Impl {
         const VkSurfaceFormatKHR surfaceFormat = chooseSurfaceFormat(formats);
         swapchainFormat = surfaceFormat.format;
         extent = chooseExtent(capabilities);
+        renderExtent = {
+            (extent.width + 1) / 2 + 4,
+            (extent.height + 1) / 2 + 4
+        };
+        taauExtent = {renderExtent.width * 2, renderExtent.height * 2};
         std::uint32_t imageCount = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount > 0) {
             imageCount = std::min(imageCount, capabilities.maxImageCount);
@@ -4228,13 +4607,22 @@ struct VulkanRenderer::Impl {
             "vkGetSwapchainImagesKHR");
         createImageViews();
         createSceneColorTargets();
+        createSceneVelocityTargets();
+        createTaauHistoryTargets();
         createRenderPass();
         createFxaaRenderPass();
+        createTaauRenderPass();
         createDepthTargets();
         createFramebuffers();
+        createTaauFramebuffers();
         createFxaaDescriptorSets();
+        createTaauDescriptorSets();
         createPipelines();
         imagesInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
+        taaFrameCounter = 0;
+        taauHistoryValid = false;
+        taauHistoryInitialized = false;
+        hasPreviousCamera = false;
     }
 
     void createImageViews() {
@@ -4259,6 +4647,57 @@ struct VulkanRenderer::Impl {
                     device, &createInfo, nullptr, &swapchainImageViews[i]),
                 "vkCreateImageView(swapchain)");
         }
+    }
+
+    void createColorTarget(
+        ColorTarget& target,
+        VkExtent2D targetExtent,
+        VkFormat format,
+        const char* label) {
+        VkImageCreateInfo imageInfo = {};
+        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.extent = {targetExtent.width, targetExtent.height, 1};
+        imageInfo.mipLevels = 1;
+        imageInfo.arrayLayers = 1;
+        imageInfo.format = format;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        imageInfo.usage =
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(
+            vkCreateImage(device, &imageInfo, nullptr, &target.image),
+            (std::string("vkCreateImage(") + label + ")").c_str());
+
+        VkMemoryRequirements requirements = {};
+        vkGetImageMemoryRequirements(device, target.image, &requirements);
+        VkMemoryAllocateInfo allocation = {};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        checkVk(
+            vkAllocateMemory(device, &allocation, nullptr, &target.memory),
+            (std::string("vkAllocateMemory(") + label + ")").c_str());
+        checkVk(
+            vkBindImageMemory(device, target.image, target.memory, 0),
+            (std::string("vkBindImageMemory(") + label + ")").c_str());
+
+        VkImageViewCreateInfo viewInfo = {};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = target.image;
+        viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = format;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel = 0;
+        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount = 1;
+        checkVk(
+            vkCreateImageView(device, &viewInfo, nullptr, &target.view),
+            (std::string("vkCreateImageView(") + label + ")").c_str());
     }
 
     void createSceneColorTargets() {
@@ -4295,33 +4734,30 @@ struct VulkanRenderer::Impl {
                 vkCreateImage(device, &imageInfo, nullptr, &target.image),
                 "vkCreateImage(FXAA scene color)");
 
-            VkMemoryRequirements requirements = {};
-            vkGetImageMemoryRequirements(device, target.image, &requirements);
-            VkMemoryAllocateInfo allocation = {};
-            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            allocation.allocationSize = requirements.size;
-            allocation.memoryTypeIndex = findMemoryType(
-                requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            checkVk(
-                vkAllocateMemory(device, &allocation, nullptr, &target.memory),
-                "vkAllocateMemory(FXAA scene color)");
-            checkVk(
-                vkBindImageMemory(device, target.image, target.memory, 0),
-                "vkBindImageMemory(FXAA scene color)");
+    void createSceneVelocityTargets() {
+        constexpr VkFormat velocityFormat = VK_FORMAT_R16G16_SFLOAT;
+        VkFormatProperties properties = {};
+        vkGetPhysicalDeviceFormatProperties(
+            physicalDevice, velocityFormat, &properties);
+        const VkFormatFeatureFlags requiredFeatures =
+            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        if ((properties.optimalTilingFeatures & requiredFeatures) !=
+            requiredFeatures) {
+            throw std::runtime_error(
+                "The selected device does not support filtered velocity targets");
+        }
+        sceneVelocityTargets.resize(swapchainImages.size());
+        for (ColorTarget& target : sceneVelocityTargets) {
+            createColorTarget(
+                target, renderExtent, velocityFormat, "scene velocity");
+        }
+    }
 
-            VkImageViewCreateInfo viewInfo = {};
-            viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            viewInfo.image = target.image;
-            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            viewInfo.format = sceneColorFormat;
-            viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            viewInfo.subresourceRange.baseMipLevel = 0;
-            viewInfo.subresourceRange.levelCount = 1;
-            viewInfo.subresourceRange.baseArrayLayer = 0;
-            viewInfo.subresourceRange.layerCount = 1;
-            checkVk(
-                vkCreateImageView(device, &viewInfo, nullptr, &target.view),
-                "vkCreateImageView(FXAA scene color)");
+    void createTaauHistoryTargets() {
+        for (ColorTarget& target : taauHistory) {
+            createColorTarget(target, taauExtent, sceneColorFormat, "TAAU history");
         }
     }
 
@@ -4329,11 +4765,11 @@ struct VulkanRenderer::Impl {
         VkDescriptorPoolSize poolSize = {};
         poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         poolSize.descriptorCount =
-            static_cast<std::uint32_t>(sceneColorTargets.size());
+            static_cast<std::uint32_t>(taauHistory.size());
 
         VkDescriptorPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = static_cast<std::uint32_t>(sceneColorTargets.size());
+        poolInfo.maxSets = static_cast<std::uint32_t>(taauHistory.size());
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
         checkVk(
@@ -4342,8 +4778,8 @@ struct VulkanRenderer::Impl {
             "vkCreateDescriptorPool(FXAA)");
 
         std::vector<VkDescriptorSetLayout> layouts(
-            sceneColorTargets.size(), fxaaDescriptorSetLayout);
-        fxaaDescriptorSets.resize(sceneColorTargets.size());
+            taauHistory.size(), fxaaDescriptorSetLayout);
+        fxaaDescriptorSets.resize(taauHistory.size());
         VkDescriptorSetAllocateInfo allocation = {};
         allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocation.descriptorPool = fxaaDescriptorPool;
@@ -4355,10 +4791,10 @@ struct VulkanRenderer::Impl {
                 device, &allocation, fxaaDescriptorSets.data()),
             "vkAllocateDescriptorSets(FXAA)");
 
-        for (std::size_t i = 0; i < sceneColorTargets.size(); ++i) {
+        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
             VkDescriptorImageInfo imageInfo = {};
             imageInfo.sampler = fxaaSampler;
-            imageInfo.imageView = sceneColorTargets[i].view;
+            imageInfo.imageView = taauHistory[i].view;
             imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkWriteDescriptorSet write = {};
             write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -4368,6 +4804,72 @@ struct VulkanRenderer::Impl {
             write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             write.pImageInfo = &imageInfo;
             vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
+    }
+
+    void createTaauDescriptorSets() {
+        constexpr std::uint32_t bindingsPerSet = 3;
+        const std::uint32_t setCount =
+            static_cast<std::uint32_t>(sceneColorTargets.size() * 2);
+        VkDescriptorPoolSize poolSize = {};
+        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        poolSize.descriptorCount = setCount * bindingsPerSet;
+        VkDescriptorPoolCreateInfo poolInfo = {};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.maxSets = setCount;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        checkVk(
+            vkCreateDescriptorPool(
+                device, &poolInfo, nullptr, &taauDescriptorPool),
+            "vkCreateDescriptorPool(TAAU)");
+
+        std::vector<VkDescriptorSetLayout> layouts(
+            setCount, taauDescriptorSetLayout);
+        taauDescriptorSets.resize(setCount);
+        VkDescriptorSetAllocateInfo allocation = {};
+        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        allocation.descriptorPool = taauDescriptorPool;
+        allocation.descriptorSetCount = setCount;
+        allocation.pSetLayouts = layouts.data();
+        checkVk(
+            vkAllocateDescriptorSets(
+                device, &allocation, taauDescriptorSets.data()),
+            "vkAllocateDescriptorSets(TAAU)");
+
+        for (std::size_t imageIndex = 0;
+             imageIndex < sceneColorTargets.size();
+             ++imageIndex) {
+            for (std::size_t historyIndex = 0;
+                 historyIndex < taauHistory.size();
+                 ++historyIndex) {
+                const std::size_t descriptorIndex =
+                    imageIndex * taauHistory.size() + historyIndex;
+                const VkDescriptorImageInfo imageInfos[] = {
+                    {taauSampler, sceneColorTargets[imageIndex].view,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                    {taauSampler, taauHistory[historyIndex].view,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                    {taauSampler, sceneVelocityTargets[imageIndex].view,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+                };
+                VkWriteDescriptorSet writes[bindingsPerSet] = {};
+                for (std::uint32_t binding = 0;
+                     binding < bindingsPerSet;
+                     ++binding) {
+                    writes[binding].sType =
+                        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    writes[binding].dstSet =
+                        taauDescriptorSets[descriptorIndex];
+                    writes[binding].dstBinding = binding;
+                    writes[binding].descriptorCount = 1;
+                    writes[binding].descriptorType =
+                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    writes[binding].pImageInfo = &imageInfos[binding];
+                }
+                vkUpdateDescriptorSets(
+                    device, bindingsPerSet, writes, 0, nullptr);
+            }
         }
     }
 
@@ -4494,6 +4996,56 @@ struct VulkanRenderer::Impl {
             "vkCreateRenderPass(FXAA)");
     }
 
+    void createTaauRenderPass() {
+        VkAttachmentDescription colorAttachment = {};
+        colorAttachment.format = sceneColorFormat;
+        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        colorAttachment.finalLayout =
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkAttachmentReference colorReference = {};
+        colorReference.attachment = 0;
+        colorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkSubpassDescription subpass = {};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &colorReference;
+
+        VkSubpassDependency dependencies[2] = {};
+        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[0].dstSubpass = 0;
+        dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[0].dstStageMask =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependencies[1].srcSubpass = 0;
+        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[1].srcStageMask =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+
+        VkRenderPassCreateInfo createInfo = {};
+        createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        createInfo.attachmentCount = 1;
+        createInfo.pAttachments = &colorAttachment;
+        createInfo.subpassCount = 1;
+        createInfo.pSubpasses = &subpass;
+        createInfo.dependencyCount = 2;
+        createInfo.pDependencies = dependencies;
+        checkVk(
+            vkCreateRenderPass(
+                device, &createInfo, nullptr, &taauRenderPass),
+            "vkCreateRenderPass(TAAU)");
+    }
+
     void createDepthTargets() {
         depthTargets.resize(swapchainImages.size());
         for (DepthTarget& target : depthTargets) {
@@ -4568,10 +5120,29 @@ struct VulkanRenderer::Impl {
             createInfo.renderPass = fxaaRenderPass;
             createInfo.attachmentCount = 1;
             createInfo.pAttachments = &swapchainImageViews[i];
+            createInfo.width = extent.width;
+            createInfo.height = extent.height;
             checkVk(
                 vkCreateFramebuffer(
                     device, &createInfo, nullptr, &fxaaFramebuffers[i]),
                 "vkCreateFramebuffer(FXAA)");
+        }
+    }
+
+    void createTaauFramebuffers() {
+        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
+            VkFramebufferCreateInfo createInfo = {};
+            createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            createInfo.renderPass = taauRenderPass;
+            createInfo.attachmentCount = 1;
+            createInfo.pAttachments = &taauHistory[i].view;
+            createInfo.width = taauExtent.width;
+            createInfo.height = taauExtent.height;
+            createInfo.layers = 1;
+            checkVk(
+                vkCreateFramebuffer(
+                    device, &createInfo, nullptr, &taauFramebuffers[i]),
+                "vkCreateFramebuffer(TAAU)");
         }
     }
 
@@ -4817,6 +5388,25 @@ struct VulkanRenderer::Impl {
         }
         vkDestroyShaderModule(device, fxaaFragment, nullptr);
         vkDestroyShaderModule(device, fxaaVertex, nullptr);
+
+        VkShaderModule taauVertex =
+            createShaderModule(shaderDir + "/fullscreen.vert.spv");
+        VkShaderModule taauFragment = VK_NULL_HANDLE;
+        try {
+            taauFragment = createShaderModule(shaderDir + "/taau.frag.spv");
+            taauPipeline = createGraphicsPipeline(
+                taauVertex, taauFragment,
+                false, false, false, true, false, false,
+                taauPipelineLayout, 0, false, taauRenderPass, false);
+        } catch (...) {
+            if (taauFragment != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, taauFragment, nullptr);
+            }
+            vkDestroyShaderModule(device, taauVertex, nullptr);
+            throw;
+        }
+        vkDestroyShaderModule(device, taauFragment, nullptr);
+        vkDestroyShaderModule(device, taauVertex, nullptr);
     }
 
     void destroySwapchainResources() {
@@ -4832,6 +5422,12 @@ struct VulkanRenderer::Impl {
             }
         }
         fxaaFramebuffers.clear();
+        for (VkFramebuffer& framebuffer : taauFramebuffers) {
+            if (framebuffer != VK_NULL_HANDLE) {
+                vkDestroyFramebuffer(device, framebuffer, nullptr);
+                framebuffer = VK_NULL_HANDLE;
+            }
+        }
         if (roomPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, roomPipeline, nullptr);
             roomPipeline = VK_NULL_HANDLE;
@@ -4868,11 +5464,20 @@ struct VulkanRenderer::Impl {
             vkDestroyPipeline(device, fxaaPipeline, nullptr);
             fxaaPipeline = VK_NULL_HANDLE;
         }
+        if (taauPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, taauPipeline, nullptr);
+            taauPipeline = VK_NULL_HANDLE;
+        }
         if (fxaaDescriptorPool != VK_NULL_HANDLE) {
             vkDestroyDescriptorPool(device, fxaaDescriptorPool, nullptr);
             fxaaDescriptorPool = VK_NULL_HANDLE;
         }
         fxaaDescriptorSets.clear();
+        if (taauDescriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, taauDescriptorPool, nullptr);
+            taauDescriptorPool = VK_NULL_HANDLE;
+        }
+        taauDescriptorSets.clear();
         if (renderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, renderPass, nullptr);
             renderPass = VK_NULL_HANDLE;
@@ -4880,6 +5485,10 @@ struct VulkanRenderer::Impl {
         if (fxaaRenderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, fxaaRenderPass, nullptr);
             fxaaRenderPass = VK_NULL_HANDLE;
+        }
+        if (taauRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, taauRenderPass, nullptr);
+            taauRenderPass = VK_NULL_HANDLE;
         }
         for (DepthTarget& target : depthTargets) {
             if (target.view != VK_NULL_HANDLE) {
@@ -4894,7 +5503,7 @@ struct VulkanRenderer::Impl {
             target = {};
         }
         depthTargets.clear();
-        for (ColorTarget& target : sceneColorTargets) {
+        const auto destroyColorTarget = [&](ColorTarget& target) {
             if (target.view != VK_NULL_HANDLE) {
                 vkDestroyImageView(device, target.view, nullptr);
             }
@@ -4905,8 +5514,18 @@ struct VulkanRenderer::Impl {
                 vkFreeMemory(device, target.memory, nullptr);
             }
             target = {};
+        };
+        for (ColorTarget& target : sceneColorTargets) {
+            destroyColorTarget(target);
         }
         sceneColorTargets.clear();
+        for (ColorTarget& target : sceneVelocityTargets) {
+            destroyColorTarget(target);
+        }
+        sceneVelocityTargets.clear();
+        for (ColorTarget& target : taauHistory) {
+            destroyColorTarget(target);
+        }
         for (VkImageView view : swapchainImageViews) {
             if (view != VK_NULL_HANDLE) {
                 vkDestroyImageView(device, view, nullptr);
@@ -4971,10 +5590,14 @@ struct VulkanRenderer::Impl {
         constants.debugMode = activeDebugMode;
         constants.depthParams[0] = CAMERA_NEAR_PLANE;
         constants.depthParams[1] = CAMERA_FAR_PLANE;
-        constants.cameraPosition[0] = static_cast<float>(cameraPosition.x);
-        constants.cameraPosition[1] = static_cast<float>(cameraPosition.y);
-        constants.cameraPosition[2] = static_cast<float>(cameraPosition.z);
+        constants.cameraPosition[0] =
+            static_cast<float>(cameraPosition.x);
+        constants.cameraPosition[1] =
+            static_cast<float>(cameraPosition.y);
+        constants.cameraPosition[2] =
+            static_cast<float>(cameraPosition.z);
         constants.cameraPosition[3] = 1.0f;
+        constants.passIndex = passIndex;
         vkCmdPushConstants(
             commandBuffer,
             pipelineLayout,
@@ -4982,6 +5605,28 @@ struct VulkanRenderer::Impl {
             0,
             sizeof(constants),
             &constants);
+    }
+
+    void uploadPrevMvps(
+        std::size_t frameIndex,
+        const std::array<Mat4, MAX_PREV_MVP_PASSES>& prevMvps) {
+        const Clock::time_point uploadStart = Clock::now();
+        void* mapped = nullptr;
+        constexpr VkDeviceSize offset = offsetof(GpuLightingData, prevMvps);
+        constexpr VkDeviceSize size = sizeof(GpuLightingData::prevMvps);
+        checkVk(
+            vkMapMemory(
+                device, lightingBuffers[frameIndex].memory,
+                offset, size, 0, &mapped),
+            "vkMapMemory(prevMvps)");
+        for (std::size_t i = 0; i < MAX_PREV_MVP_PASSES; ++i) {
+            std::memcpy(
+                static_cast<char*>(mapped) + i * sizeof(float) * 16,
+                prevMvps[i].values,
+                sizeof(float) * 16);
+        }
+        vkUnmapMemory(device, lightingBuffers[frameIndex].memory);
+        uploadCpuMilliseconds += elapsedMilliseconds(uploadStart);
     }
 
     void bindBuffer(VkCommandBuffer commandBuffer, const Buffer& buffer) const {
@@ -5037,16 +5682,18 @@ struct VulkanRenderer::Impl {
             maxY = std::max(maxY, ndcY);
         }
         if (allBehindCamera) return std::nullopt;
-        if (intersectsCameraPlane) return VkRect2D{{0, 0}, extent};
+        if (intersectsCameraPlane) return VkRect2D{{0, 0}, renderExtent};
 
-        const float left = std::max(0.0f, (minX + 1.0f) * 0.5f * extent.width - 2.0f);
-        const float top = std::max(0.0f, (minY + 1.0f) * 0.5f * extent.height - 2.0f);
+        const float left = std::max(
+            0.0f, (minX + 1.0f) * 0.5f * renderExtent.width - 2.0f);
+        const float top = std::max(
+            0.0f, (minY + 1.0f) * 0.5f * renderExtent.height - 2.0f);
         const float right = std::min(
-            static_cast<float>(extent.width),
-            (maxX + 1.0f) * 0.5f * extent.width + 2.0f);
+            static_cast<float>(renderExtent.width),
+            (maxX + 1.0f) * 0.5f * renderExtent.width + 2.0f);
         const float bottom = std::min(
-            static_cast<float>(extent.height),
-            (maxY + 1.0f) * 0.5f * extent.height + 2.0f);
+            static_cast<float>(renderExtent.height),
+            (maxY + 1.0f) * 0.5f * renderExtent.height + 2.0f);
         if (right <= left || bottom <= top) return std::nullopt;
 
         const std::int32_t x = static_cast<std::int32_t>(std::floor(left));
@@ -5076,6 +5723,94 @@ struct VulkanRenderer::Impl {
         clearRect.baseArrayLayer = 0;
         clearRect.layerCount = 1;
         vkCmdClearAttachments(commandBuffer, 1, &attachment, 1, &clearRect);
+    }
+
+    void prepareTaauHistory(VkCommandBuffer commandBuffer) const {
+        if (taauHistoryInitialized) return;
+
+        VkImageMemoryBarrier barriers[2] = {};
+        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
+            barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barriers[i].srcAccessMask = 0;
+            barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barriers[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[i].image = taauHistory[i].image;
+            barriers[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            barriers[i].subresourceRange.baseMipLevel = 0;
+            barriers[i].subresourceRange.levelCount = 1;
+            barriers[i].subresourceRange.baseArrayLayer = 0;
+            barriers[i].subresourceRange.layerCount = 1;
+        }
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr,
+            static_cast<std::uint32_t>(std::size(barriers)), barriers);
+    }
+
+    void recordTaauAccumulatePass(
+        VkCommandBuffer commandBuffer,
+        std::uint32_t imageIndex,
+        std::uint32_t readIndex,
+        std::uint32_t writeIndex,
+        float jitterX,
+        float jitterY) {
+        VkRenderPassBeginInfo renderBegin = {};
+        renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        renderBegin.renderPass = taauRenderPass;
+        renderBegin.framebuffer = taauFramebuffers[writeIndex];
+        renderBegin.renderArea.offset = {0, 0};
+        renderBegin.renderArea.extent = taauExtent;
+        renderBegin.clearValueCount = 0;
+        renderBegin.pClearValues = nullptr;
+        vkCmdBeginRenderPass(
+            commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
+
+        VkViewport viewport = {};
+        viewport.width = static_cast<float>(taauExtent.width);
+        viewport.height = static_cast<float>(taauExtent.height);
+        viewport.minDepth = 0.0f;
+        viewport.maxDepth = 1.0f;
+        VkRect2D scissor = {};
+        scissor.extent = taauExtent;
+        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+        vkCmdBindPipeline(
+            commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, taauPipeline);
+        const VkDescriptorSet descriptorSet =
+            taauDescriptorSets[
+                imageIndex * taauHistory.size() + readIndex];
+        vkCmdBindDescriptorSets(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_GRAPHICS,
+            taauPipelineLayout,
+            0,
+            1,
+            &descriptorSet,
+            0,
+            nullptr);
+
+        TaauPushConstants constants = {};
+        constants.jitterLowRes[0] = jitterX;
+        constants.jitterLowRes[1] = jitterY;
+        constants.lowResSize[0] = static_cast<float>(renderExtent.width);
+        constants.lowResSize[1] = static_cast<float>(renderExtent.height);
+        constants.highResSize[0] = static_cast<float>(taauExtent.width);
+        constants.highResSize[1] = static_cast<float>(taauExtent.height);
+        constants.historyValid = taauHistoryValid ? 1u : 0u;
+        vkCmdPushConstants(
+            commandBuffer,
+            taauPipelineLayout,
+            VK_SHADER_STAGE_FRAGMENT_BIT,
+            0,
+            sizeof(constants),
+            &constants);
+        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+        vkCmdEndRenderPass(commandBuffer);
     }
 
     void recordCommands(
@@ -5127,13 +5862,20 @@ struct VulkanRenderer::Impl {
         viewport.maxDepth = 1.0f;
         VkRect2D scissor = {};
         scissor.offset = {0, 0};
-        scissor.extent = extent;
+        scissor.extent = renderExtent;
         vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
-        const Mat4 mainViewProjection = makeViewProjection(
+        const Mat4 mainViewProjection = applyJitter(makeViewProjection(
             scene.cameraPosition(), scene.cameraFrame(),
-            extent.width, extent.height);
+            renderExtent.width, renderExtent.height),
+            jitterX, jitterY, renderExtent);
+        const Mat4 previousMainViewProjection = applyJitter(makeViewProjection(
+            temporalPreviousPosition, temporalPreviousCamera,
+            renderExtent.width, renderExtent.height),
+            previousJitterX, previousJitterY, renderExtent);
+        std::array<Mat4, MAX_PREV_MVP_PASSES> framePrevMvps = {};
+        framePrevMvps[0] = previousMainViewProjection;
         const Buffer& overlayBuffer = overlayBuffers[currentFrame];
         const Portal& mirror = mirrorSurface();
         const auto drawVisibleRoomSections = [&](const Mat4& viewProjection) {
@@ -5189,7 +5931,7 @@ struct VulkanRenderer::Impl {
         const auto setFullScissor = [&]() {
             VkRect2D fullScissor = {};
             fullScissor.offset = {0, 0};
-            fullScissor.extent = extent;
+            fullScissor.extent = renderExtent;
             vkCmdSetScissor(commandBuffer, 0, 1, &fullScissor);
         };
 
@@ -5197,7 +5939,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, roomPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition());
+            scene.cameraPosition(), 0u);
         drawVisibleRoomSections(mainViewProjection);
         drawVisibleDynamicSections(mainViewProjection);
 
@@ -5207,7 +5949,7 @@ struct VulkanRenderer::Impl {
             translucentPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition());
+            scene.cameraPosition(), 0u);
         drawVisibleTranslucentSections(mainViewProjection);
 
         vkCmdBindPipeline(
@@ -5215,7 +5957,7 @@ struct VulkanRenderer::Impl {
         bindBuffer(commandBuffer, glassBuffer);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition());
+            scene.cameraPosition(), 0u);
         vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
 
         const Vec3 mirrorNormal(
@@ -5233,7 +5975,7 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, mirrorBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition());
+                scene.cameraPosition(), 0u);
             vkCmdDraw(commandBuffer, mirrorBuffer.vertexCount, 1, 0, 0);
             clearPortalDepth(commandBuffer, mirror, mainViewProjection);
 
@@ -5244,8 +5986,24 @@ struct VulkanRenderer::Impl {
                 reflectVector(camera.right, mirrorNormal),
                 reflectVector(camera.up, mirrorNormal)
             };
-            const Mat4 mirrorViewProjection = makeViewProjection(
-                reflectedPosition, reflectedCamera, extent.width, extent.height);
+            const Mat4 mirrorViewProjection = applyJitter(
+                makeViewProjection(
+                    reflectedPosition, reflectedCamera,
+                    renderExtent.width, renderExtent.height),
+                jitterX, jitterY, renderExtent);
+            const Vec3 previousReflectedPosition =
+                reflectPoint(temporalPreviousPosition, mirror.center, mirrorNormal);
+            const CameraFrame previousReflectedCamera = {
+                reflectVector(temporalPreviousCamera.forward, mirrorNormal),
+                reflectVector(temporalPreviousCamera.right, mirrorNormal),
+                reflectVector(temporalPreviousCamera.up, mirrorNormal)
+            };
+            const Mat4 previousMirrorViewProjection = applyJitter(
+                makeViewProjection(
+                    previousReflectedPosition, previousReflectedCamera,
+                    renderExtent.width, renderExtent.height),
+                previousJitterX, previousJitterY, renderExtent);
+            framePrevMvps[1] = previousMirrorViewProjection;
             const double mirrorClipDistance =
                 -(mirrorNormal.x * mirror.center.x +
                   mirrorNormal.y * mirror.center.y +
@@ -5260,7 +6018,7 @@ struct VulkanRenderer::Impl {
             pushConstants(
                 commandBuffer, mirrorViewProjection,
                 mirrorNormal, mirrorClipDistance, true,
-                reflectedPosition);
+                reflectedPosition, 1u);
             drawVisibleRoomSections(mirrorViewProjection);
             drawVisibleDynamicSections(mirrorViewProjection);
             vkCmdBindPipeline(
@@ -5272,7 +6030,7 @@ struct VulkanRenderer::Impl {
             pushConstants(
                 commandBuffer, mirrorViewProjection,
                 mirrorNormal, mirrorClipDistance, true,
-                reflectedPosition);
+                reflectedPosition, 1u);
             drawVisibleTranslucentSections(mirrorViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
@@ -5284,7 +6042,7 @@ struct VulkanRenderer::Impl {
             pushConstants(
                 commandBuffer, mirrorViewProjection,
                 mirrorNormal, mirrorClipDistance, true,
-                reflectedPosition);
+                reflectedPosition, 1u);
             vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
             setFullScissor();
         }
@@ -5304,7 +6062,7 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, portalBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition());
+                scene.cameraPosition(), 0u);
             vkCmdDraw(
                 commandBuffer, 6, 1,
                 static_cast<std::uint32_t>(i * 6), 0);
@@ -5317,9 +6075,25 @@ struct VulkanRenderer::Impl {
                 scene.portals.mapDirection(camera.right, i),
                 scene.portals.mapDirection(camera.up, i)
             };
-            const Mat4 remoteViewProjection = makeViewProjection(
+            const Mat4 remoteViewProjection = applyJitter(makeViewProjection(
                 remotePosition, remoteCamera,
-                extent.width, extent.height);
+                renderExtent.width, renderExtent.height),
+                jitterX, jitterY, renderExtent);
+            const Vec3 previousRemotePosition =
+                scene.portals.mapPosition(temporalPreviousPosition, i);
+            const CameraFrame previousRemoteCamera = {
+                scene.portals.mapDirection(temporalPreviousCamera.forward, i),
+                scene.portals.mapDirection(temporalPreviousCamera.right, i),
+                scene.portals.mapDirection(temporalPreviousCamera.up, i)
+            };
+            const Mat4 previousRemoteViewProjection = applyJitter(
+                makeViewProjection(
+                    previousRemotePosition, previousRemoteCamera,
+                    renderExtent.width, renderExtent.height),
+                previousJitterX, previousJitterY, renderExtent);
+            const std::uint32_t portalPassIndex =
+                static_cast<std::uint32_t>(2 + i);
+            framePrevMvps[portalPassIndex] = previousRemoteViewProjection;
             const Vec3 clipNormal(
                 std::sin(exit.yaw), 0.0, std::cos(exit.yaw));
             const double clipDistance =
@@ -5339,7 +6113,8 @@ struct VulkanRenderer::Impl {
                 clipNormal,
                 clipDistance,
                 true,
-                remotePosition);
+                remotePosition,
+                portalPassIndex);
             drawVisibleRoomSections(remoteViewProjection);
             drawVisibleDynamicSections(remoteViewProjection);
             vkCmdBindPipeline(
@@ -5355,7 +6130,8 @@ struct VulkanRenderer::Impl {
                 clipNormal,
                 clipDistance,
                 true,
-                remotePosition);
+                remotePosition,
+                portalPassIndex);
             drawVisibleTranslucentSections(remoteViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
@@ -5371,7 +6147,8 @@ struct VulkanRenderer::Impl {
                 clipNormal,
                 clipDistance,
                 true,
-                remotePosition);
+                remotePosition,
+                portalPassIndex);
             vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
             setFullScissor();
         }
@@ -5396,6 +6173,9 @@ struct VulkanRenderer::Impl {
         beginDebugLabel(
             commandBuffer, "Tone map + FXAA + HUD", {0.8f, 0.4f, 0.1f, 1.0f});
         vkCmdBeginRenderPass(commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
+        viewport.width = static_cast<float>(extent.width);
+        viewport.height = static_cast<float>(extent.height);
+        scissor.extent = extent;
         vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
         vkCmdBindPipeline(
@@ -5406,7 +6186,7 @@ struct VulkanRenderer::Impl {
             fxaaPipelineLayout,
             0,
             1,
-            &fxaaDescriptorSets[imageIndex],
+            &fxaaDescriptorSets[writeIndex],
             0,
             nullptr);
         const float exposure = static_cast<float>(scene.exposure());
@@ -5438,13 +6218,16 @@ struct VulkanRenderer::Impl {
             0,
             nullptr);
         activeDebugMode = 0;
-        pushConstants(commandBuffer, overlayProjection, Vec3(), 0.0, false);
+        framePrevMvps[4] = overlayProjection;
+        pushConstants(
+            commandBuffer, overlayProjection, Vec3(), 0.0, false, Vec3(), 4u);
         if (overlayBuffer.vertexCount > 0) {
             vkCmdDraw(commandBuffer, overlayBuffer.vertexCount, 1, 0, 0);
         }
         vkCmdEndRenderPass(commandBuffer);
         endDebugLabel(commandBuffer);
         writeTimestamp(commandBuffer, currentFrame, 3);
+        uploadPrevMvps(currentFrame, framePrevMvps);
         checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     }
 
@@ -5510,7 +6293,8 @@ struct VulkanRenderer::Impl {
         uploadCpuMilliseconds = 0.0;
         const Clock::time_point preparationStart = Clock::now();
         updateSceneLighting(scene, currentFrame);
-        updateLightingBuffer(currentFrame);
+        refreshEnvironment(scene);
+        updateLightingBuffer(scene, currentFrame);
         updateOverlay(scene, fps, currentFrame);
         recordCommands(frame.commandBuffer, imageIndex, scene);
         framePreparationMilliseconds =
@@ -5533,6 +6317,12 @@ struct VulkanRenderer::Impl {
             "vkQueueSubmit");
         timestampQueriesSubmitted[currentFrame] =
             timestampQueryPools[currentFrame] != VK_NULL_HANDLE;
+        ++taaFrameCounter;
+        taauHistoryInitialized = true;
+        taauHistoryValid = true;
+        previousCameraPosition = scene.cameraPosition();
+        previousCameraFrame = scene.cameraFrame();
+        hasPreviousCamera = true;
 
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
