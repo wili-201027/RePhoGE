@@ -6,6 +6,8 @@ layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform PostProcessConstants {
     float exposure;
+    uint diagnosticMode;
+    uint fxaaEnabled;
 } postProcess;
 
 vec3 toneMap(vec3 hdrColor) {
@@ -35,7 +37,17 @@ void main() {
     vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
     vec2 margin = vec2(4.0) * texel;
     vec2 uv = margin + textureCoordinates * (vec2(1.0) - 2.0 * margin);
+    vec3 inputColor = texture(sceneColor, uv).rgb;
+    if (postProcess.diagnosticMode == 2u) {
+        outColor = vec4(inputColor, 1.0);
+        return;
+    }
     vec3 center = sampleDisplayColor(uv);
+    if (postProcess.diagnosticMode != 0u ||
+        postProcess.fxaaEnabled == 0u) {
+        outColor = vec4(center, 1.0);
+        return;
+    }
     vec3 northwest = sampleDisplayColor(
         uv + texel * vec2(-1.0, -1.0));
     vec3 northeast = sampleDisplayColor(
@@ -58,6 +70,11 @@ void main() {
         centerLuma,
         max(max(northwestLuma, northeastLuma),
             max(southwestLuma, southeastLuma)));
+    if (maximumLuma - minimumLuma <
+        max(0.05, maximumLuma * 0.15)) {
+        outColor = vec4(center, 1.0);
+        return;
+    }
 
     vec2 edgeDirection = vec2(
         -((northwestLuma + northeastLuma) -

@@ -3,7 +3,7 @@
 
 const float PI = 3.14159265358979323846;
 const float PREFILTERED_ENVIRONMENT_MAX_LOD = 6.0;
-const float DIRECT_LIGHT_INTENSITY_SCALE = 0.55;
+const float DIRECT_LIGHT_INTENSITY_SCALE = 0.40;
 
 layout(location = 0) in vec3 worldPosition;
 layout(location = 1) in vec3 worldNormal;
@@ -15,8 +15,6 @@ layout(location = 6) flat in int roomId;
 layout(location = 7) in vec4 pbrProperties;
 layout(location = 8) in vec4 surfaceEffects;
 layout(location = 9) in vec3 textureOrigin;
-layout(location = 10) in vec4 inCurrClip;
-layout(location = 11) in vec4 inPrevClip;
 
 struct LightData {
     vec4 positionEnergy;
@@ -55,7 +53,6 @@ layout(set = 0, binding = 6) uniform sampler2D cubeAlphaMask;
 
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;
-    mat4 prevMvp;
     vec4 clipPlane;
     uint clipEnabled;
     uint debugMode;
@@ -529,10 +526,6 @@ float henyeyGreenstein(float cosTheta, float g) {
         (4.0 * PI * pow(max(denominator, 1e-4), 1.5));
 }
 
-float interleavedGradientNoise(vec2 p) {
-    return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
-}
-
 // Light scattered towards the eye at point p by every light of the room.
 // The fog's density model changes both the light that survives the trip to p
 // (transmittance, tinted per channel) and, through the phase function, how
@@ -550,7 +543,8 @@ vec3 fogLightInscatter(
         if (lightType == 1) {
             toLight = -light.direction.xyz;
             pathEnd = p + toLight * 30.0;
-            attenuation = light.positionEnergy.w;
+            attenuation = light.positionEnergy.w *
+                DIRECT_LIGHT_INTENSITY_SCALE;
         } else {
             vec3 delta = light.positionEnergy.xyz - p;
             float distanceToLight = max(length(delta), 1e-3);
@@ -597,7 +591,7 @@ vec3 applyFog(vec3 color, vec3 position, int room) {
         PREFILTERED_ENVIRONMENT_MAX_LOD).rgb;
     const int steps = 20;
     float stepLength = rayLength / float(steps);
-    float jitter = interleavedGradientNoise(gl_FragCoord.xy);
+    const float jitter = 0.5;
     vec3 transmittance = vec3(1.0);
     vec3 scattered = vec3(0.0);
     for (int i = 0; i < steps; ++i) {
@@ -613,6 +607,18 @@ vec3 applyFog(vec3 color, vec3 position, int room) {
         transmittance *= stepTransmittance;
     }
     return color * transmittance + scattered;
+}
+
+vec2 motionVector(vec3 position) {
+    vec4 currentClip = drawConstants.mvp * vec4(position, 1.0);
+    vec4 previousClip =
+        lighting.prevMvps[drawConstants.passIndex] * vec4(position, 1.0);
+    if (currentClip.w <= 1e-6 || previousClip.w <= 1e-6) {
+        return vec2(2.0);
+    }
+    vec2 currentUv = currentClip.xy / currentClip.w * 0.5 + 0.5;
+    vec2 previousUv = previousClip.xy / previousClip.w * 0.5 + 0.5;
+    return currentUv - previousUv;
 }
 
 void main() {
@@ -642,6 +648,7 @@ void main() {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
+    outVelocity = motionVector(worldPosition);
 
     vec3 normal = derivativeNormal;
     vec3 viewDirection = normalize(
@@ -777,7 +784,8 @@ void main() {
                 light.colorRadius.w);
             float attenuation;
             if (lightType == 1) {
-                attenuation = light.positionEnergy.w;
+                attenuation = light.positionEnergy.w *
+                    DIRECT_LIGHT_INTENSITY_SCALE;
             } else {
                 float cutoffRadius = max(light.parameters.x, 0.1);
                 float cutoffRatio = distanceToLight / cutoffRadius;
@@ -831,16 +839,6 @@ void main() {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
-    if (abs(inCurrClip.w) > 1e-6 && abs(inPrevClip.w) > 1e-6) {
-        vec2 currNdc = inCurrClip.xy / inCurrClip.w;
-        vec2 prevNdc = inPrevClip.xy / inPrevClip.w;
-        vec2 currUV = vec2(currNdc.x * 0.5 + 0.5, -currNdc.y * 0.5 + 0.5);
-        vec2 prevUV = vec2(prevNdc.x * 0.5 + 0.5, -prevNdc.y * 0.5 + 0.5);
-        outVelocity = currUV - prevUV;
-    } else {
-        outVelocity = vec2(0.0);
-    }
-
     float baseAlpha = alpha * clamp(surfaceEffects.y, 0.0, 1.0);
     float finalAlpha = (drawConstants.clipEnabled != 0u) ? 0.5 : baseAlpha;
     outColor = vec4(shadedColor, finalAlpha);

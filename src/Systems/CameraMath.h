@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cmath>
 #include <utility>
-#include <algorithm>
 
 struct CameraFrame {
     Vec3 forward;
@@ -65,7 +64,7 @@ inline void applyJitterAndOverscan(float* projMatrix16, uint32_t frameIndex, int
     projMatrix16[9] += (2.0f * jitter.y) / static_cast<float>(renderHeight);
 }
 
-inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
+inline Quat cameraReferenceRotation(const Vec3& upValue) {
     const Vec3 worldUp = cameraNormalize(upValue);
     Vec3 referenceForward(
         worldUp.x * worldUp.z,

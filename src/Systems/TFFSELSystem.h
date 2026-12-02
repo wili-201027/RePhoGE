@@ -49,7 +49,7 @@ constexpr int TFFSEL_PORTAL_OPEN_AIR = -100;
 
 struct TFFSELParameters {
     float relaxTime = 0.15f;
-    float bounceGain = 0.32f;
+    float bounceGain = 0.65f;
     float shadowResidualThreshold = 0.20f;
     float specularRoughnessThreshold = 0.12f;
 };
