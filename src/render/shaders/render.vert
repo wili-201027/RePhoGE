@@ -17,7 +17,8 @@ layout(set = 0, binding = 0, std140) uniform LightingBlock {
 } lighting;
 
 layout(push_constant) uniform DrawConstants {
-    mat4 mvp;
+    mat4 mvp;       // Con jitter (para dibujar)
+    mat4 prevMvp;   // Sin jitter del frame anterior (para motion vectors)
     vec4 clipPlane;
     uint clipEnabled;
     uint debugMode;
@@ -55,6 +56,7 @@ void main() {
     vec4 pos = vec4(inPosition, 1.0);
     gl_Position = drawConstants.mvp * pos;
 
-    outCurrClip = gl_Position;
-    outPrevClip = lighting.prevMvps[drawConstants.passIndex] * pos;
+    // Guardamos las posiciones proyectadas para calcular velocidad en render.frag
+    outCurrClip = gl_Position; 
+    outPrevClip = drawConstants.prevMvp * pos;
 }

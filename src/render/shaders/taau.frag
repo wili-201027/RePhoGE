@@ -1,27 +1,35 @@
 //taau.frag --> Temporal Anti-Aliasing Upsampling
 #version 450
 
-layout(binding = 0) uniform sampler2D lowResColor;
-layout(binding = 1) uniform sampler2D highResHistory;
-layout(binding = 2) uniform sampler2D velocityBuffer;
+layout(binding = 0) uniform sampler2D lowResColor;   // 1284x724 (720p + 2px overscan)
+layout(binding = 1) uniform sampler2D lowResDepth;   // 1284x724
+layout(binding = 2) uniform sampler2D highResHistory;// 2568x1448 (2K + 4px overscan)
+layout(binding = 3) uniform sampler2D velocityBuffer; // 1284x724 (RG16F)
 
 layout(push_constant) uniform PushConstants {
-    vec2 jitterLowRes;
-    vec2 lowResSize;
-    vec2 highResSize;
-    uint historyValid;
+    mat4 invViewProj;
+    mat4 prevViewProj;
+    vec2 jitterLowRes;     // Jitter R2 en píxeles de 720p [-0.5 .. +0.5]
+    vec2 lowResSize;       // vec2(1284.0, 724.0)
+    vec2 highResSize;      // vec2(2568.0, 1448.0)
 } pc;
 
-layout(location = 0) in vec2 outUV;
+layout(location = 0) in vec2 outUV; // UV de salida [0..1] para 2560x1440
 layout(location = 0) out vec4 fragColor;
+
+vec2 velocity = texture(velocityBuffer, uv2K).rg;
+vec2 prevUV = uv2K - velocity;
 
 bool isPortalMarker(float a) {
     return abs(a - 0.5) < 0.1;
 }
 
 void main() {
-    vec2 uv2K = outUV;
-    vec2 lowUv = outUV;
+    vec2 margin2K = vec2(4.0) / pc.highResSize;
+    vec2 uv2K = margin2K + outUV * (vec2(1.0) - 2.0 * margin2K);
+
+    vec2 marginLow = vec2(2.0) / pc.lowResSize;
+    vec2 lowUv = marginLow + outUV * (vec2(1.0) - 2.0 * marginLow);
 
     vec4 currSample = texture(lowResColor, lowUv);
     vec2 velocity = texture(velocityBuffer, lowUv).rg;
@@ -35,14 +43,7 @@ void main() {
     vec3 colorCurr = texture(lowResColor, nearestUv).rgb;
 
     vec2 prevUv2K = uv2K - velocity;
-    bool validHistory = pc.historyValid != 0u &&
-        all(greaterThanEqual(prevUv2K, vec2(0.0))) &&
-        all(lessThanEqual(prevUv2K, vec2(1.0)));
-    vec4 histSample = currSample;
-    if (validHistory) {
-        histSample = texture(
-            highResHistory, clamp(prevUv2K, vec2(0.0), vec2(1.0)));
-    }
+    vec4 histSample = texture(highResHistory, clamp(prevUv2K, vec2(0.0), vec2(1.0)));
 
     vec2 invLowRes = 1.0 / pc.lowResSize;
     vec3 minColor = vec3(1e9);
@@ -57,8 +58,9 @@ void main() {
     }
 
     vec3 colorHist = clamp(histSample.rgb, minColor, maxColor);
+    bool validHist = all(greaterThanEqual(prevUv2K, vec2(0.0))) && all(lessThanEqual(prevUv2K, vec2(1.0)));
     bool portalMismatch = isPortalMarker(currSample.a) != isPortalMarker(histSample.a);
-    float blend = (validHistory && !portalMismatch)
+    float blend = (validHist && !portalMismatch)
         ? clamp(sampleWeight * 0.45, 0.05, 0.5)
         : 1.0;
     vec3 mixedRgb = mix(colorHist, colorCurr, blend);

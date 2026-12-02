@@ -3,6 +3,7 @@
 #include "math/Quat.h"
 #include "physics/Vec3.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 #include <algorithm>
@@ -64,9 +65,7 @@ inline void applyJitterAndOverscan(float* projMatrix16, uint32_t frameIndex, int
     projMatrix16[9] += (2.0f * jitter.y) / static_cast<float>(renderHeight);
 }
 
-// Orientation of a camera looking along the reference forward direction of the
-// given world-up axis (yaw = 0, pitch = 0).
-inline Quat cameraReferenceRotation(const Vec3& upValue) {
+inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
     const Vec3 worldUp = cameraNormalize(upValue);
     Vec3 referenceForward(
         worldUp.x * worldUp.z,

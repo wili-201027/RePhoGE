@@ -55,6 +55,7 @@ layout(set = 0, binding = 6) uniform sampler2D cubeAlphaMask;
 
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;
+    mat4 prevMvp;
     vec4 clipPlane;
     uint clipEnabled;
     uint debugMode;
@@ -830,12 +831,15 @@ void main() {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
-    vec2 currUV = inCurrClip.w > 1e-5
-        ? inCurrClip.xy / inCurrClip.w * 0.5 + 0.5
-        : vec2(0.0);
-    outVelocity = (inCurrClip.w > 1e-5 && inPrevClip.w > 1e-5)
-        ? currUV - (inPrevClip.xy / inPrevClip.w * 0.5 + 0.5)
-        : vec2(0.0);
+    if (abs(inCurrClip.w) > 1e-6 && abs(inPrevClip.w) > 1e-6) {
+        vec2 currNdc = inCurrClip.xy / inCurrClip.w;
+        vec2 prevNdc = inPrevClip.xy / inPrevClip.w;
+        vec2 currUV = vec2(currNdc.x * 0.5 + 0.5, -currNdc.y * 0.5 + 0.5);
+        vec2 prevUV = vec2(prevNdc.x * 0.5 + 0.5, -prevNdc.y * 0.5 + 0.5);
+        outVelocity = currUV - prevUV;
+    } else {
+        outVelocity = vec2(0.0);
+    }
 
     float baseAlpha = alpha * clamp(surfaceEffects.y, 0.0, 1.0);
     float finalAlpha = (drawConstants.clipEnabled != 0u) ? 0.5 : baseAlpha;

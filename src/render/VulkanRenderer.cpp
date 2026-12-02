@@ -64,6 +64,7 @@ struct Vertex {
 
 struct PushConstants {
     float mvp[16];
+    float prevMvp[16];
     float clipPlane[4];
     std::uint32_t clipEnabled;
     std::uint32_t debugMode;
@@ -4714,9 +4715,24 @@ struct VulkanRenderer::Impl {
         }
         sceneColorTargets.resize(swapchainImages.size());
         for (ColorTarget& target : sceneColorTargets) {
-            createColorTarget(target, renderExtent, sceneColorFormat, "scene color");
-        }
-    }
+            VkImageCreateInfo imageInfo = {};
+            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+            imageInfo.imageType = VK_IMAGE_TYPE_2D;
+            imageInfo.extent.width = renderExtent.width;
+            imageInfo.extent.height = renderExtent.height;
+            imageInfo.extent.depth = 1;
+            imageInfo.mipLevels = 1;
+            imageInfo.arrayLayers = 1;
+            imageInfo.format = sceneColorFormat;
+            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+            imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            imageInfo.usage =
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+            imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            checkVk(
+                vkCreateImage(device, &imageInfo, nullptr, &target.image),
+                "vkCreateImage(FXAA scene color)");
 
     void createSceneVelocityTargets() {
         constexpr VkFormat velocityFormat = VK_FORMAT_R16G16_SFLOAT;
@@ -4903,6 +4919,7 @@ struct VulkanRenderer::Impl {
         depthReference.attachment = 2;
         depthReference.layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+
         VkSubpassDescription subpass = {};
         subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         subpass.colorAttachmentCount = 2;
@@ -5257,7 +5274,7 @@ struct VulkanRenderer::Impl {
             ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT)
             : 0;
-        
+
         const bool isSceneRenderPass =
             (targetRenderPass == VK_NULL_HANDLE || targetRenderPass == renderPass);
 
@@ -5324,10 +5341,10 @@ struct VulkanRenderer::Impl {
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
-                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             translucentPortalPipeline = createGraphicsPipeline(
                 vertex, fragment, true, false, false, true,
-                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             portalMaskPipeline = createGraphicsPipeline(
                 vertex, fragment, true, true, false, false,
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
@@ -5336,10 +5353,10 @@ struct VulkanRenderer::Impl {
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             glassPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
-                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             glassStencilPipeline = createGraphicsPipeline(
                 vertex, fragment, true, false, false, true,
-                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             overlayPostPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
                 false, false, pipelineLayout, 0, true, fxaaRenderPass, false);
@@ -5561,9 +5578,10 @@ struct VulkanRenderer::Impl {
         double clipDistance,
         bool clipEnabled,
         const Vec3& cameraPosition = Vec3(),
-        std::uint32_t passIndex = 0) const {
+        const Mat4& prevMvp = Mat4()) const {
         PushConstants constants = {};
         std::memcpy(constants.mvp, mvp.values, sizeof(constants.mvp));
+        std::memcpy(constants.prevMvp, prevMvp.values, sizeof(constants.prevMvp));
         constants.clipPlane[0] = static_cast<float>(clipNormal.x);
         constants.clipPlane[1] = static_cast<float>(clipNormal.y);
         constants.clipPlane[2] = static_cast<float>(clipNormal.z);
@@ -5809,29 +5827,6 @@ struct VulkanRenderer::Impl {
                 commandBuffer, queryPool, 0, GPU_TIMESTAMP_COUNT);
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
-        prepareTaauHistory(commandBuffer);
-        const std::uint32_t jitterSample =
-            static_cast<std::uint32_t>(taaFrameCounter % 8) + 1;
-        const std::uint32_t previousJitterSample = taaFrameCounter == 0
-            ? jitterSample
-            : static_cast<std::uint32_t>((taaFrameCounter - 1) % 8) + 1;
-        const std::uint32_t readIndex =
-            static_cast<std::uint32_t>(taaFrameCounter % taauHistory.size());
-        const std::uint32_t writeIndex = readIndex ^ 1u;
-        const float jitterX = halton(jitterSample, 2) - 0.5f;
-        const float jitterY = halton(jitterSample, 3) - 0.5f;
-        const float previousJitterX = taauHistoryValid
-            ? halton(previousJitterSample, 2) - 0.5f
-            : jitterX;
-        const float previousJitterY = taauHistoryValid
-            ? halton(previousJitterSample, 3) - 0.5f
-            : jitterY;
-        const Vec3 temporalPreviousPosition = hasPreviousCamera
-            ? previousCameraPosition
-            : scene.cameraPosition();
-        const CameraFrame temporalPreviousCamera = hasPreviousCamera
-            ? previousCameraFrame
-            : scene.cameraFrame();
 
         VkClearValue clearValues[3] = {};
         clearValues[0].color = {{0.035f, 0.045f, 0.065f, 1.0f}};
@@ -6162,9 +6157,10 @@ struct VulkanRenderer::Impl {
         endDebugLabel(commandBuffer);
         writeTimestamp(commandBuffer, currentFrame, 1);
 
-        recordTaauAccumulatePass(
-            commandBuffer, imageIndex, readIndex, writeIndex,
-            jitterX, jitterY);
+        // Paso A: Acumulación TAAU (ping-pong a 2568x1448)
+        // Lee sceneColorTargets[imageIndex], sceneVelocityTargets[imageIndex] y taauHistory[readIdx]
+        // Escribe en taauHistory[writeIdx] (donde readIdx = frameCounter % 2, writeIdx = (frameCounter + 1) % 2)
+        recordTaauAccumulatePass(commandBuffer, imageIndex, readIdx, writeIdx);
 
         writeTimestamp(commandBuffer, currentFrame, 2);
 
