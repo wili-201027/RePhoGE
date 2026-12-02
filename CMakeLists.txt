@@ -38,6 +38,11 @@ add_executable(Game3DBase
     src/Systems/Chemistry.h src/Systems/Chemistry.cpp
     src/Systems/TFFSELSystem.h src/Systems/TFFSELSystem.cpp
     src/Systems/PortalSystem.h src/Systems/PortalSystem.cpp
+    src/render/VirtualGeometry.h src/render/VirtualGeometry.cpp
+    src/math/Quat.h
+    src/core/Reflection.h
+    src/lighting/Light.h src/lighting/SkyLight.h src/lighting/Fog.h src/lighting/Environment.h
+    src/world/World.h
     src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
     src/core/Engine.h src/core/Engine.cpp
     src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
@@ -93,6 +98,39 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
     add_test(NAME PortalSystemTests COMMAND PortalSystemTests)
+
+    add_executable(QuatTests
+        tests/QuatTests.cpp
+        src/physics/RigidBody.cpp
+    )
+    target_include_directories(QuatTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME QuatTests COMMAND QuatTests)
+
+    add_executable(LightingTests tests/LightingTests.cpp)
+    target_include_directories(LightingTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME LightingTests COMMAND LightingTests)
+
+    add_executable(VirtualGeometryTests
+        tests/VirtualGeometryTests.cpp
+        src/render/VirtualGeometry.cpp
+    )
+    target_include_directories(VirtualGeometryTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    find_package(Threads REQUIRED)
+    target_link_libraries(VirtualGeometryTests PRIVATE Threads::Threads)
+    add_test(NAME VirtualGeometryTests COMMAND VirtualGeometryTests)
+
+    add_executable(MapMovementTests tests/MapMovementTests.cpp)
+    target_include_directories(MapMovementTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME MapMovementTests COMMAND MapMovementTests)
 
     add_executable(CameraMathTests tests/CameraMathTests.cpp)
     target_include_directories(CameraMathTests PRIVATE

@@ -16,6 +16,15 @@ int main() {
     });
     assert(nestedCount.load(std::memory_order_relaxed) == 128);
 
+    // Nested call below the parallel threshold must not self-deadlock.
+    std::atomic<int> smallNested{0};
+    engine::parallelFor(2, 1000, [&](std::size_t) {
+        engine::parallelFor(3, 1, [&](std::size_t) {
+            smallNested.fetch_add(1, std::memory_order_relaxed);
+        });
+    });
+    assert(smallNested.load(std::memory_order_relaxed) == 6);
+
     bool exceptionPropagated = false;
     try {
         engine::parallelFor(64, 1, [](std::size_t index) {

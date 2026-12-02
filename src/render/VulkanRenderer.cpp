@@ -5,10 +5,13 @@
 #include "VulkanRenderer.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
+#include "render/VirtualGeometry.h"
+#include "lighting/Environment.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +32,8 @@
 namespace {
 constexpr std::size_t MAX_FRAMES_IN_FLIGHT = 2;
 constexpr std::size_t MAX_RENDER_ROOMS = 10;
+constexpr std::size_t TERRAIN_ROOM = 8;
+constexpr std::size_t TERRAIN_TRIANGLE_BUDGET = 24000;
 constexpr float PI = 3.14159265358979323846f;
 constexpr float CAMERA_NEAR_PLANE = 0.08f;
 constexpr float CAMERA_FAR_PLANE = 100.0f;
@@ -69,10 +74,11 @@ static_assert(sizeof(PushConstants) == 112, "Unexpected Vulkan push constant siz
 struct alignas(16) GpuLightData {
     float positionEnergy[4];
     float colorRadius[4];
-    float parameters[4];
-    std::int32_t metadata[4];
+    float parameters[4];       // x cutoff, y role, z cosInner (spot), w cosOuter (spot)
+    std::int32_t metadata[4];  // x room, y portal index, z role, w type (0 point, 1 sun, 2 spot)
+    float direction[4];        // xyz: direction the light travels
 };
-static_assert(sizeof(GpuLightData) == 64, "Unexpected GPU light layout");
+static_assert(sizeof(GpuLightData) == 80, "Unexpected GPU light layout");
 
 struct alignas(16) GpuOccluderData {
     float minimum[4];
@@ -92,7 +98,8 @@ struct alignas(16) GpuLightingData {
     GpuLightData lights[MAX_LIGHTING_LIGHTS];
     GpuOccluderData occluders[MAX_LIGHTING_OCCLUDERS];
     GpuPortalData portals[2];
-    float fogHeightMap[64][4];
+    // Three vec4 per room (see lighting::FogGpuData). counts[2] = sky room mask.
+    float fogParams[MAX_RENDER_ROOMS * 3][4];
 };
 
 struct Mat4 {
@@ -244,28 +251,19 @@ Float3 normalize(Float3 value) {
     return scale(value, 1.0f / magnitude);
 }
 
-Float3 environmentRadiance(Float3 direction) {
-    direction = normalize(direction);
-    const float skyBlend = std::clamp(direction.y * 0.5f + 0.5f, 0.0f, 1.0f);
-    const float skyCurve = skyBlend * skyBlend * (3.0f - 2.0f * skyBlend);
-    Float3 color = {
-        0.035f + 0.28f * skyCurve,
-        0.045f + 0.36f * skyCurve,
-        0.065f + 0.52f * skyCurve
-    };
-    if (direction.y < 0.0f) {
-        const float groundBlend = std::clamp(-direction.y * 2.0f, 0.0f, 1.0f);
-        const Float3 ground = {0.075f, 0.065f, 0.05f};
-        color = add(scale(color, 1.0f - groundBlend), scale(ground, groundBlend));
-    }
+// Sky used while baking the environment cubes. nullptr = no sky light, in which
+// case the environment contributes NO light at all.
+const lighting::SkyLight* gBakeSky = nullptr;
 
-    const Float3 sunDirection = normalize({-0.35f, 0.84f, -0.41f});
-    const float sunAlignment = std::max(dot(direction, sunDirection), 0.0f);
-    const float sun = 18.0f * std::exp(-(1.0f - sunAlignment) * 420.0f);
-    color.x += sun;
-    color.y += sun * 0.82f;
-    color.z += sun * 0.56f;
-    return color;
+Float3 environmentRadiance(Float3 direction) {
+    if (!gBakeSky) return {0.0f, 0.0f, 0.0f};
+    direction = normalize(direction);
+    const Vec3 radiance = gBakeSky->radiance(
+        Vec3(direction.x, direction.y, direction.z));
+    const auto finite = [](double v) {
+        return static_cast<float>(std::min(std::max(v, 0.0), 60000.0));
+    };
+    return {finite(radiance.x), finite(radiance.y), finite(radiance.z)};
 }
 
 Float3 cubeDirection(
@@ -1222,31 +1220,8 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
         addPortalFrame(builder, mesh.room, portal, i);
     }
 
-    const auto terrainHeight = [](double x, double z) {
-        return 0.08 * std::sin(x * 0.32) * std::cos(z * 0.28);
-    };
-    for (int zCell = 0; zCell < 8; ++zCell) {
-        for (int xCell = 0; xCell < 10; ++xCell) {
-            const double x0 = 60.0 + xCell * 4.0;
-            const double x1 = x0 + 4.0;
-            const double z0 = -16.0 + zCell * 4.0;
-            const double z1 = z0 + 4.0;
-            const float variation = hashUnit(
-                static_cast<float>(xCell), static_cast<float>(zCell));
-            const std::array<float, 3> color = {
-                0.16f + variation * 0.045f,
-                0.25f + variation * 0.07f,
-                0.12f + variation * 0.035f
-            };
-            builder.quad(
-                mesh.room,
-                Vec3(x0, terrainHeight(x0, z0), z0),
-                Vec3(x1, terrainHeight(x1, z0), z0),
-                Vec3(x1, terrainHeight(x1, z1), z1),
-                Vec3(x0, terrainHeight(x0, z1), z1),
-                Vec3(0, 1, 0), color, 0.0f, false, 1.0f, false);
-        }
-    }
+    // The open-lab ground is virtualized geometry (see VirtualTerrain below):
+    // it is selected per frame by screen-space error, not baked here.
 
     const std::array<std::array<float, 3>, 3> skyColors = {{
         {0.22f, 0.37f, 0.52f},
@@ -1275,33 +1250,36 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
                 interpolatePoint(bottomRight, topRight, lower),
                 interpolatePoint(bottomRight, topRight, upper),
                 interpolatePoint(bottomLeft, topLeft, upper),
-                normal, skyColors[band], 1.0f, false, 1.0f, false);
+                normal, skyColors[band], 2.0f, false, 1.0f, false);
         }
     };
     const std::array<float, 3> fogFloor = {0.24f, 0.34f, 0.40f};
     const std::array<float, 3> fogWall = {0.20f, 0.36f, 0.44f};
+    // Lab-side face of the chamber wall: kept just inside room 8 so it receives
+    // the lab's sky/sun light instead of being a black slab.
     addXWall(
-        builder, mesh.room, 100.0, -18.0, 18.0, 0.0,
+        builder, mesh.room, 99.99, -18.0, 18.0, 0.0,
         Vec3(-1, 0, 0), fogWall, true);
     builder.quad(
         mesh.room,
-        Vec3(100, 3, -18), Vec3(100, 3, 18),
-        Vec3(100, 18, 18), Vec3(100, 18, -18),
-        Vec3(-1, 0, 0), skyColors[0], 1.0f, false, 1.0f, false);
+        Vec3(99.99, 3, -18), Vec3(99.99, 3, 18),
+        Vec3(99.99, 18, 18), Vec3(99.99, 18, -18),
+        Vec3(-1, 0, 0), skyColors[0], 2.0f, false, 1.0f, false);
+    // Sky walls reach below the lowest terrain point so no gap shows at the horizon.
     skyWall(
-        Vec3(60, 0, 18), Vec3(60, 0, -18),
+        Vec3(60, -0.6, 18), Vec3(60, -0.6, -18),
         Vec3(60, 18, -18), Vec3(60, 18, 18), Vec3(1, 0, 0));
     skyWall(
-        Vec3(60, 0, 18), Vec3(100, 0, 18),
+        Vec3(60, -0.6, 18), Vec3(100, -0.6, 18),
         Vec3(100, 18, 18), Vec3(60, 18, 18), Vec3(0, 0, -1));
     skyWall(
-        Vec3(100, 0, -18), Vec3(60, 0, -18),
+        Vec3(100, -0.6, -18), Vec3(60, -0.6, -18),
         Vec3(60, 18, -18), Vec3(100, 18, -18), Vec3(0, 0, 1));
     builder.quad(
         mesh.room,
         Vec3(60, 18, -18), Vec3(100, 18, -18),
         Vec3(100, 18, 18), Vec3(60, 18, 18),
-        Vec3(0, -1, 0), skyColors[2], 1.0f, false, 1.0f, false);
+        Vec3(0, -1, 0), skyColors[2], 2.0f, false, 1.0f, false);
 
     builder.box(mesh.room, Vec3(74, 0.9, -2), Vec3(2.0, 1.8, 2.0), {0.68f, 0.24f, 0.16f});
     builder.box(mesh.room, Vec3(78, 0.7, 3), Vec3(1.4, 1.4, 1.4), {0.16f, 0.45f, 0.72f});
@@ -1312,16 +1290,7 @@ MeshData buildSceneMesh(const PortalSystem& portals) {
     builder.box(
         mesh.room, Vec3(82, 2.0, -1), Vec3(0.28, 2.4, 0.28),
         {0.06f, 0.85f, 1.4f}, 1.0f);
-    builder.quad(
-        mesh.room,
-        Vec3(86.0, 10.0, -10.0), Vec3(88.0, 10.0, -10.0),
-        Vec3(88.0, 12.0, -10.0), Vec3(86.0, 12.0, -10.0),
-        Vec3(0, 0, 1), {3.8f, 2.6f, 0.9f}, 1.0f, false, 1.0f, false);
-    builder.quad(
-        mesh.room,
-        Vec3(87.0, 10.0, -11.0), Vec3(87.0, 10.0, -9.0),
-        Vec3(87.0, 12.0, -9.0), Vec3(87.0, 12.0, -11.0),
-        Vec3(1, 0, 0), {3.8f, 2.6f, 0.9f}, 1.0f, false, 1.0f, false);
+    // (The fake sun billboard is gone: the sun is a SunLight + sky dome disc.)
 
     addRoomShell(
         builder, mesh.room, 100.01, 109.99, -5.0, 5.0,
@@ -1767,7 +1736,7 @@ bool segmentPassesOpening(
             return false;
         }
         maxFraction = std::max(0.0, crossing - 0.01);
-    } else if (portalIndex <= -2) {
+    } else if (portalIndex <= -2 && portalIndex != TFFSEL_PORTAL_OPEN_AIR) {
         const bool xDoor = portalIndex >= -5;
         const double plane = xDoor
             ? -10.0 * portalIndex - 5.0
@@ -2232,12 +2201,8 @@ void initializeSurfaceLighting(
          0.30, 14.0, TFFSELLightRole::Fill},
         {Vec3(48.0, 2.8, 3.8), Vec3(0.68, 0.82, 1.0), 1.8, 5, -1,
          0.36, 16.0, TFFSELLightRole::Rim},
-        {Vec3(87.0, 10.5, -8.0), Vec3(1.0, 0.74, 0.42), 18.0, 8, -1,
-         0.8, 36.0, TFFSELLightRole::Key},
-        {Vec3(82.0, 2.0, -1.0), Vec3(0.08, 0.72, 1.0), 4.5, 8, -1,
-         0.22, 18.0, TFFSELLightRole::Fill},
-        {Vec3(105.0, 2.35, 0.0), Vec3(0.10, 0.72, 1.0), 3.2, 9, -1,
-         0.75, 14.0, TFFSELLightRole::Fill},
+        // Rooms 8 (open lab) and 9 (fog chamber) are lit by the
+        // lighting::Environment owned by the Scene (sun, point, spot lights).
         {lightB.position, lightB.color, 2.2, 2, -2},
         {lightC.position, lightC.color, 2.2, 1, -2},
         {lightC.position, lightC.color, 2.0, 3, -3}
@@ -2249,6 +2214,43 @@ void initializeSurfaceLighting(
         {Vec3(43.0, 2.7, 0.0), Vec3(0.002, 0.02, 1.0), 2.2, 3, -4}
     };
     mesh.room = lighting.sourceVertices;
+}
+
+TFFSELDirectLight toDirectLight(const lighting::LightRenderData& source) {
+    TFFSELDirectLight light;
+    light.color = source.color;
+    light.energy = source.energy;
+    light.targetRoom = source.room;
+    light.portalIndex = source.portalIndex;
+    light.sourceRadius = source.sourceRadius;
+    light.cutoffRadius = source.cutoffRadius;
+    light.role = static_cast<TFFSELLightRole>(source.role);
+    light.type = static_cast<int>(source.type);
+    light.direction = source.direction;
+    light.innerCos = source.innerCos;
+    light.outerCos = source.outerCos;
+    light.position = source.position;
+    if (source.type == lighting::LightType::Sun) {
+        // Far proxy position along the sun direction; the sun has no falloff.
+        const Vec3 toSun = qmath::scale(source.direction, -1.0);
+        light.position = qmath::add(
+            source.position,
+            qmath::scale(toSun, lighting::SunLight::kProxyDistance));
+        light.portalIndex = TFFSEL_PORTAL_OPEN_AIR;
+    }
+    return light;
+}
+
+double environmentMediumTransmittance(
+    const Vec3& surface, const TFFSELDirectLight& light, void* context) {
+    const auto* environment =
+        static_cast<const lighting::Environment*>(context);
+    lighting::LightRenderData data;
+    data.type = static_cast<lighting::LightType>(light.type);
+    data.position = light.position;
+    data.direction = light.direction;
+    data.room = light.targetRoom;
+    return environment->fogLightTransmittance(data, surface);
 }
 
 std::vector<TFFSELDirectLight> buildLightingSources(
@@ -2267,6 +2269,10 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lighting.context.portals->mapPosition(lightB.position, 1),
         lightB.color, 2.4, 0, 0
     });
+    for (const lighting::LightRenderData& source :
+         scene.environment(TestMap::OpenLighting).gatherLights()) {
+        lights.push_back(toDirectLight(source));
+    }
     for (const MovingTestLight& source : scene.movingLights()) {
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
@@ -2314,7 +2320,9 @@ void applySurfaceLighting(
     const std::vector<int>& activeRooms) {
     const std::vector<TFFSELAnchor>& anchors =
         lighting.system.surfaceAnchors();
-    constexpr double ambient = 0.06;
+    // No constant ambient term: ambient light exists only if the Environment
+    // has a SkyLight (applied in the shader through the baked sky cubes).
+    constexpr double ambient = 0.0;
     std::array<Vec3, MAX_RENDER_ROOMS> roomRadiance = {};
     std::array<std::size_t, MAX_RENDER_ROOMS> roomAnchorCounts = {};
     const double bounceGain = lighting.system.parameters.bounceGain;
@@ -2473,7 +2481,8 @@ std::vector<Vertex> buildOverlayMesh(
     const Scene& scene,
     int fps,
     std::uint32_t width,
-    std::uint32_t height) {
+    std::uint32_t height,
+    const std::string& extraStatus = std::string()) {
     std::vector<Vertex> vertices;
     const std::array<float, 3> panel = {0.025f, 0.035f, 0.055f};
     const std::array<float, 3> textColor = {0.92f, 0.95f, 1.0f};
@@ -2486,7 +2495,7 @@ std::vector<Vertex> buildOverlayMesh(
     appendScreenText(
         vertices,
         "FPS " + std::to_string(fps) + " | MAP " + scene.zoneName() +
-            " | VIEW " + scene.debugViewName(),
+            " | VIEW " + scene.debugViewName() + extraStatus,
         14, 12, 1.5, width, height, textColor);
     if (scene.helpVisible()) {
         appendScreenText(
@@ -2500,7 +2509,7 @@ std::vector<Vertex> buildOverlayMesh(
             "PBR: ROUGHNESS / METAL | HEIGHT / MASK / TRANSMISSION | HDR + ACES",
             14, 66, 1.5, width, height, textColor);
         appendScreenText(
-            vertices, "1 PORTALS | 2 OPEN LIGHTING | WHEEL: DEBUG VIEW",
+            vertices, "1 PORTALS | 2 OPEN LIGHTING | F FOG TYPE | WHEEL: DEBUG VIEW",
             14, 82, 1.5, width, height, textColor);
     }
     return vertices;
@@ -2514,6 +2523,18 @@ std::vector<Vertex> buildDynamicSceneMesh(
     std::vector<Vertex> vertices;
     MeshBuilder builder;
     if (!translucent) {
+        for (const lighting::LightRenderData& light :
+             scene.environment(TestMap::OpenLighting).gatherLights()) {
+            if (light.type == lighting::LightType::Sun) continue;
+            if (roomForPosition(light.position) != room) continue;
+            const std::array<float, 3> color = {
+                static_cast<float>(light.color.x),
+                static_cast<float>(light.color.y),
+                static_cast<float>(light.color.z)
+            };
+            builder.box(
+                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+        }
         for (const TFFSELDirectLight& light : lighting.staticLights) {
             if (light.portalIndex != -1) continue;
             if (roomForPosition(light.position) != room) continue;
@@ -2571,7 +2592,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
         vertex.roomId = static_cast<float>(room);
         if (vertex.emissive <= 0.5f &&
             room >= 0 && room < static_cast<int>(MAX_RENDER_ROOMS)) {
-            constexpr float ambient = 0.06f;
+            constexpr float ambient = 0.0f;  // see applySurfaceLighting
             constexpr float indirectGain = 0.25f;
             const Vec3& roomRadiance = lighting.roomIndirectRadiance[room];
             vertex.indirectColor[0] =
@@ -2675,6 +2696,19 @@ struct VulkanRenderer::Impl {
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
     SampledImage irradianceCube;
+    bool environmentBaked = false;
+    std::uint64_t environmentSkyRevision = 0;
+    // Virtual (cluster LOD) terrain of the open lab.
+    vgeo::VirtualMesh terrainMesh;
+    std::vector<Vertex> terrainSource;       // one entry per terrainMesh vertex
+    std::vector<Vertex> terrainVertices;     // expanded selection, drawn each frame
+    std::vector<std::uint32_t> terrainSelection;
+    std::vector<std::uint32_t> terrainIndices;
+    vgeo::SelectionStats terrainStats;
+    Vec3 terrainCameraPosition = Vec3(1e9, 0.0, 0.0);
+    Quat terrainCameraRotation;
+    std::uint32_t terrainExtentWidth = 0;
+    std::uint32_t terrainExtentHeight = 0;
     SampledImage prefilteredEnvironment;
     SampledImage brdfLookup;
     VkSampler surfaceMapSampler = VK_NULL_HANDLE;
@@ -3795,7 +3829,7 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    void updateLightingBuffer(std::size_t frameIndex) {
+    void updateLightingBuffer(const Scene& scene, std::size_t frameIndex) {
         const std::vector<TFFSELDirectLight>& lights =
             surfaceLighting.currentLights;
         const std::vector<LightingOccluder>& occluders =
@@ -3823,9 +3857,26 @@ struct VulkanRenderer::Impl {
             target.parameters[0] = static_cast<float>(source.cutoffRadius);
             target.parameters[1] = static_cast<float>(
                 static_cast<int>(source.role));
+            target.parameters[2] = static_cast<float>(source.innerCos);
+            target.parameters[3] = static_cast<float>(source.outerCos);
             target.metadata[0] = source.targetRoom;
             target.metadata[1] = source.portalIndex;
             target.metadata[2] = static_cast<int>(source.role);
+            target.metadata[3] = source.type;
+            target.direction[0] = static_cast<float>(source.direction.x);
+            target.direction[1] = static_cast<float>(source.direction.y);
+            target.direction[2] = static_cast<float>(source.direction.z);
+        }
+        const lighting::Environment& environment = scene.environment();
+        data.counts[2] = static_cast<std::int32_t>(environment.skyRoomMask());
+        for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
+            const lighting::FogVolume* fog =
+                environment.fogForRoom(static_cast<int>(room));
+            const lighting::FogGpuData gpu =
+                fog ? fog->toGpu() : lighting::FogGpuData();
+            std::memcpy(data.fogParams[room * 3 + 0], gpu.params0, sizeof(float) * 4);
+            std::memcpy(data.fogParams[room * 3 + 1], gpu.params1, sizeof(float) * 4);
+            std::memcpy(data.fogParams[room * 3 + 2], gpu.albedo, sizeof(float) * 4);
         }
         for (std::size_t i = 0; i < occluders.size(); ++i) {
             const LightingOccluder& source = occluders[i];
@@ -3850,18 +3901,6 @@ struct VulkanRenderer::Impl {
             target.centerYaw[3] = static_cast<float>(source.yaw);
             target.extents[0] = static_cast<float>(source.halfWidth);
             target.extents[1] = static_cast<float>(source.halfHeight);
-        }
-        for (int y = 0; y < 16; ++y) {
-            for (int x = 0; x < 16; ++x) {
-                const int cell = y * 16 + x;
-                const float worldX = (static_cast<float>(x) + 0.5f) / 16.0f;
-                const float worldZ = (static_cast<float>(y) + 0.5f) / 16.0f;
-                const float height =
-                    0.15f +
-                    0.10f * std::sin(worldX * 6.2831853f) *
-                        std::cos(worldZ * 9.424778f);
-                data.fogHeightMap[cell / 4][cell % 4] = height;
-            }
         }
 
         const Clock::time_point uploadStart = Clock::now();
@@ -3939,9 +3978,168 @@ struct VulkanRenderer::Impl {
         uploadCpuMilliseconds += elapsedMilliseconds(uploadStart);
     }
 
+
+    // ---- environment (sky light) baking -----------------------------------
+    // The irradiance / prefiltered cubes are baked from the lab Environment's
+    // SkyLight. With no sky light they are black: no ambient light at all.
+    void refreshEnvironment(const Scene& scene) {
+        const lighting::Environment& environment =
+            scene.environment(TestMap::OpenLighting);
+        const std::uint64_t revision = environment.skyRevision();
+        if (environmentBaked && environmentSkyRevision == revision) return;
+
+        checkVk(vkDeviceWaitIdle(device), "vkDeviceWaitIdle(environment)");
+        destroySampledImage(irradianceCube);
+        destroySampledImage(prefilteredEnvironment);
+        gBakeSky = environment.hasSky() ? environment.skyLight() : nullptr;
+        irradianceCube = createSampledImage(makeIrradianceCube());
+        prefilteredEnvironment = createSampledImage(makePrefilteredCube());
+        gBakeSky = nullptr;
+
+        for (std::size_t i = 0; i < lightingDescriptorSets.size(); ++i) {
+            const VkDescriptorImageInfo imageInfos[2] = {
+                {environmentMapSampler, irradianceCube.view,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {environmentMapSampler, prefilteredEnvironment.view,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+            };
+            std::array<VkWriteDescriptorSet, 2> writes = {};
+            for (std::size_t k = 0; k < 2; ++k) {
+                writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                writes[k].dstSet = lightingDescriptorSets[i];
+                writes[k].dstBinding = static_cast<std::uint32_t>(3 + k);
+                writes[k].descriptorCount = 1;
+                writes[k].descriptorType =
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                writes[k].pImageInfo = &imageInfos[k];
+            }
+            vkUpdateDescriptorSets(
+                device, static_cast<std::uint32_t>(writes.size()),
+                writes.data(), 0, nullptr);
+        }
+        environmentBaked = true;
+        environmentSkyRevision = revision;
+    }
+
+    // ---- virtual (cluster LOD) terrain ------------------------------------
+    static double terrainHeightAt(double x, double z) {
+        return 0.08 * std::sin(x * 0.32) * std::cos(z * 0.28) +
+            0.035 * std::sin(x * 2.3) * std::cos(z * 1.9) +
+            0.012 * std::sin(x * 7.1 + z * 3.3);
+    }
+
+    void buildVirtualTerrain() {
+        constexpr double minX = 60.0, maxX = 100.0;
+        constexpr double minZ = -18.0, maxZ = 18.0;
+        constexpr double spacing = 0.2;
+        const int cellsX = static_cast<int>(std::lround((maxX - minX) / spacing));
+        const int cellsZ = static_cast<int>(std::lround((maxZ - minZ) / spacing));
+        std::vector<vgeo::V3> positions;
+        positions.reserve(static_cast<std::size_t>(cellsX + 1) * (cellsZ + 1));
+        terrainSource.clear();
+        terrainSource.reserve(positions.capacity());
+        for (int iz = 0; iz <= cellsZ; ++iz) {
+            for (int ix = 0; ix <= cellsX; ++ix) {
+                const double x = minX + ix * spacing;
+                const double z = minZ + iz * spacing;
+                const double h = terrainHeightAt(x, z);
+                const double dhx =
+                    0.08 * 0.32 * std::cos(x * 0.32) * std::cos(z * 0.28) +
+                    0.035 * 2.3 * std::cos(x * 2.3) * std::cos(z * 1.9) +
+                    0.012 * 7.1 * std::cos(x * 7.1 + z * 3.3);
+                const double dhz =
+                    -0.08 * 0.28 * std::sin(x * 0.32) * std::sin(z * 0.28) -
+                    0.035 * 1.9 * std::sin(x * 2.3) * std::sin(z * 1.9) +
+                    0.012 * 3.3 * std::cos(x * 7.1 + z * 3.3);
+                const Vec3 normal = qmath::normalize(Vec3(-dhx, 1.0, -dhz));
+                const float variation = hashUnit(
+                    std::floor(static_cast<float>(x - minX) / 4.0f),
+                    std::floor(static_cast<float>(z - minZ) / 4.0f));
+                const float shade = 1.0f + 2.2f * static_cast<float>(h);
+                Vertex vertex = {};
+                vertex.position[0] = static_cast<float>(x);
+                vertex.position[1] = static_cast<float>(h);
+                vertex.position[2] = static_cast<float>(z);
+                vertex.normal[0] = static_cast<float>(normal.x);
+                vertex.normal[1] = static_cast<float>(normal.y);
+                vertex.normal[2] = static_cast<float>(normal.z);
+                vertex.color[0] = (0.16f + variation * 0.045f) * shade;
+                vertex.color[1] = (0.25f + variation * 0.07f) * shade;
+                vertex.color[2] = (0.12f + variation * 0.035f) * shade;
+                vertex.alpha = 1.0f;
+                vertex.roomId = static_cast<float>(TERRAIN_ROOM);
+                vertex.pbrProperties[0] = 0.88f;
+                vertex.pbrProperties[2] = 1.0f;
+                vertex.surfaceEffects[1] = 1.0f;
+                terrainSource.push_back(vertex);
+                positions.push_back({static_cast<float>(x),
+                                     static_cast<float>(h),
+                                     static_cast<float>(z)});
+            }
+        }
+        std::vector<std::uint32_t> indices;
+        indices.reserve(static_cast<std::size_t>(cellsX) * cellsZ * 6);
+        const std::uint32_t stride = static_cast<std::uint32_t>(cellsX + 1);
+        for (int iz = 0; iz < cellsZ; ++iz) {
+            for (int ix = 0; ix < cellsX; ++ix) {
+                const std::uint32_t v00 = iz * stride + ix, v10 = v00 + 1;
+                const std::uint32_t v01 = v00 + stride, v11 = v01 + 1;
+                indices.insert(indices.end(), {v00, v10, v11, v00, v11, v01});
+            }
+        }
+        terrainMesh.build(positions, indices);
+    }
+
+    // Selects the clusters whose projected error fits the pixel threshold and
+    // expands them into the room-8 dynamic vertex stream.
+    void updateVirtualTerrain(const Scene& scene) {
+        if (scene.map() != TestMap::OpenLighting ||
+            terrainMesh.clusters().empty()) {
+            terrainVertices.clear();
+            terrainCameraPosition = Vec3(1e9, 0.0, 0.0);
+            return;
+        }
+        const Vec3& position = scene.cameraPosition();
+        const Quat& rotation = scene.cameraRotation();
+        const double moved = qmath::length(
+            qmath::sub(position, terrainCameraPosition));
+        const double turned = Quat::angleBetween(rotation, terrainCameraRotation);
+        if (!terrainVertices.empty() && moved < 0.05 && turned < 0.008 &&
+            terrainExtentWidth == extent.width &&
+            terrainExtentHeight == extent.height) {
+            return;
+        }
+        terrainCameraPosition = position;
+        terrainCameraRotation = rotation;
+        terrainExtentWidth = extent.width;
+        terrainExtentHeight = extent.height;
+
+        vgeo::View view;
+        view.cameraPosition = {static_cast<float>(position.x),
+                               static_cast<float>(position.y),
+                               static_cast<float>(position.z)};
+        const Mat4 viewProjection = makeViewProjection(
+            position, scene.cameraFrame(), extent.width, extent.height);
+        view.frustum = vgeo::extractFrustumPlanes(viewProjection.values);
+        view.focalPixels = 0.5f * static_cast<float>(extent.height) /
+            std::tan(PI / 6.0f);
+        view.pixelErrorThreshold = 1.0f;
+        view.nearPlane = CAMERA_NEAR_PLANE;
+        terrainMesh.select(
+            view, static_cast<std::uint32_t>(TERRAIN_TRIANGLE_BUDGET),
+            terrainSelection, terrainStats);
+        terrainIndices.clear();
+        terrainMesh.appendIndices(terrainSelection, terrainIndices);
+        terrainVertices.resize(terrainIndices.size());
+        for (std::size_t i = 0; i < terrainIndices.size(); ++i) {
+            terrainVertices[i] = terrainSource[terrainIndices[i]];
+        }
+    }
+
     void createGeometryBuffers() {
         sceneMesh = buildSceneMesh(portalLayout);
         initializeSurfaceLighting(sceneMesh, portalLayout, surfaceLighting);
+        buildVirtualTerrain();
         portalBuffer = createVertexBuffer(sceneMesh.portals);
         mirrorBuffer = createVertexBuffer(sceneMesh.mirrors);
         glassBuffer = createVertexBuffer(sceneMesh.glass);
@@ -3958,7 +4156,10 @@ struct VulkanRenderer::Impl {
                             begin,
                             begin + static_cast<std::ptrdiff_t>(count)));
                 }
-                dynamicBuffers[i][room] = createDynamicVertexBuffer(4096);
+                dynamicBuffers[i][room] = createDynamicVertexBuffer(
+                    room == TERRAIN_ROOM
+                        ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3
+                        : 4096);
                 translucentBuffers[i][room] =
                     createDynamicVertexBuffer(4096);
             }
@@ -4034,6 +4235,11 @@ struct VulkanRenderer::Impl {
         updateLightingContext(surfaceLighting, scene, updateTransport);
         surfaceLighting.currentLights = buildLightingSources(
             surfaceLighting, scene);
+        surfaceLighting.system.mediumTransmittance =
+            environmentMediumTransmittance;
+        surfaceLighting.system.mediumContext =
+            const_cast<lighting::Environment*>(&scene.environment());
+        updateVirtualTerrain(scene);
         if (updateTransport) {
             const double deltaTime = lightingInitialized
                 ? std::min(now - lastLightingUpdate, 0.5)
@@ -4076,9 +4282,26 @@ struct VulkanRenderer::Impl {
                 roomBufferRevisions[frameIndex][room] =
                     roomLightingRevisions[room];
             }
-            const std::vector<Vertex> dynamicMesh =
+            std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
                     scene, surfaceLighting, static_cast<int>(room), false);
+            if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
+                const std::size_t first = dynamicMesh.size();
+                dynamicMesh.insert(
+                    dynamicMesh.end(), terrainVertices.begin(),
+                    terrainVertices.end());
+                const Vec3& bounce = surfaceLighting.roomIndirectRadiance[room];
+                constexpr float indirectGain = 0.25f;
+                for (std::size_t i = first; i < dynamicMesh.size(); ++i) {
+                    Vertex& v = dynamicMesh[i];
+                    v.indirectColor[0] = indirectGain * v.color[0] *
+                        static_cast<float>(bounce.x);
+                    v.indirectColor[1] = indirectGain * v.color[1] *
+                        static_cast<float>(bounce.y);
+                    v.indirectColor[2] = indirectGain * v.color[2] *
+                        static_cast<float>(bounce.z);
+                }
+            }
             updateVertexBuffer(
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
@@ -4093,8 +4316,18 @@ struct VulkanRenderer::Impl {
         const Scene& scene,
         int fps,
         std::size_t frameIndex) {
+        std::string extra;
+        if (scene.map() == TestMap::OpenLighting) {
+            std::string fog = lighting::fogTypeName(scene.chamberFogType());
+            for (char& c : fog) {
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            }
+            extra = " | FOG " + fog + " | VG " +
+                std::to_string(terrainStats.triangles) + "/" +
+                std::to_string(terrainStats.totalTriangles) + " TRIS";
+        }
         const std::vector<Vertex> overlay = buildOverlayMesh(
-            scene, fps, extent.width, extent.height);
+            scene, fps, extent.width, extent.height, extra);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -5461,7 +5694,8 @@ struct VulkanRenderer::Impl {
         uploadCpuMilliseconds = 0.0;
         const Clock::time_point preparationStart = Clock::now();
         updateSceneLighting(scene, currentFrame);
-        updateLightingBuffer(currentFrame);
+        refreshEnvironment(scene);
+        updateLightingBuffer(scene, currentFrame);
         updateOverlay(scene, fps, currentFrame);
         recordCommands(frame.commandBuffer, imageIndex, scene);
         framePreparationMilliseconds =

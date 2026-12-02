@@ -1,5 +1,6 @@
 #pragma once
 
+#include "math/Quat.h"
 #include "physics/Vec3.h"
 
 #include <algorithm>
@@ -37,7 +38,9 @@ inline double cameraDot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
+// Orientation of a camera looking along the reference forward direction of the
+// given world-up axis (yaw = 0, pitch = 0).
+inline Quat cameraReferenceRotation(const Vec3& upValue) {
     const Vec3 worldUp = cameraNormalize(upValue);
     Vec3 referenceForward(
         worldUp.x * worldUp.z,
@@ -50,23 +53,52 @@ inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
             -worldUp.x * worldUp.z);
     }
     referenceForward = cameraNormalize(referenceForward);
-
     const Vec3 referenceRight = cameraNormalize(
         cameraCross(referenceForward, worldUp));
-    const Vec3 horizontalForward = cameraNormalize(Vec3(
-        referenceForward.x * std::cos(yaw) - referenceRight.x * std::sin(yaw),
-        referenceForward.y * std::cos(yaw) - referenceRight.y * std::sin(yaw),
-        referenceForward.z * std::cos(yaw) - referenceRight.z * std::sin(yaw)));
-    const Vec3 right = cameraNormalize(Vec3(
-        referenceRight.x * std::cos(yaw) + referenceForward.x * std::sin(yaw),
-        referenceRight.y * std::cos(yaw) + referenceForward.y * std::sin(yaw),
-        referenceRight.z * std::cos(yaw) + referenceForward.z * std::sin(yaw)));
-    const double pitchCosine = std::cos(pitch);
-    const Vec3 forward = cameraNormalize(Vec3(
-        horizontalForward.x * pitchCosine + worldUp.x * std::sin(pitch),
-        horizontalForward.y * pitchCosine + worldUp.y * std::sin(pitch),
-        horizontalForward.z * pitchCosine + worldUp.z * std::sin(pitch)));
-    return {forward, right, cameraNormalize(cameraCross(right, forward))};
+    return Quat::fromBasis(
+        referenceRight, worldUp, qmath::scale(referenceForward, -1.0));
+}
+
+// Quaternion camera orientation: yaw about world-up, then pitch about the
+// yawed right axis. No gimbal lock, no per-frame trigonometric basis rebuild.
+inline Quat cameraOrientation(double yaw, double pitch, const Vec3& upValue) {
+    const Vec3 worldUp = cameraNormalize(upValue);
+    const Quat reference = cameraReferenceRotation(worldUp);
+    const Quat yawRotation = Quat::fromAxisAngle(worldUp, yaw);
+    const Vec3 yawedRight = yawRotation.rotate(reference.right());
+    const Quat pitchRotation = Quat::fromAxisAngle(yawedRight, pitch);
+    return (pitchRotation * yawRotation * reference).normalized();
+}
+
+inline CameraFrame cameraFrameFromRotation(const Quat& rotation) {
+    return {
+        cameraNormalize(rotation.forward()),
+        cameraNormalize(rotation.right()),
+        cameraNormalize(rotation.up())};
+}
+
+inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
+    return cameraFrameFromRotation(cameraOrientation(yaw, pitch, upValue));
+}
+
+// Applies a mouse-look increment to a quaternion orientation. Yaw turns about
+// world-up, pitch about the camera's own right axis; total pitch is clamped.
+inline Quat cameraApplyLook(
+    const Quat& rotation,
+    const Vec3& upValue,
+    double yawDelta,
+    double pitchDelta,
+    double maxPitch = 1.45) {
+    const Vec3 worldUp = cameraNormalize(upValue);
+    const Vec3 forward = rotation.forward();
+    const double currentPitch = std::asin(std::max(
+        -1.0, std::min(1.0, cameraDot(forward, worldUp))));
+    const double targetPitch = std::max(
+        -maxPitch, std::min(maxPitch, currentPitch + pitchDelta));
+    const Quat yawed =
+        (Quat::fromAxisAngle(worldUp, yawDelta) * rotation).normalized();
+    return (Quat::fromAxisAngle(yawed.right(), targetPitch - currentPitch) *
+            yawed).normalized();
 }
 
 inline std::pair<double, double> cameraAnglesFromForward(
