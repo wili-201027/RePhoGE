@@ -35,7 +35,17 @@ struct TFFSELDirectLight {
     double sourceRadius = 0.75;
     double cutoffRadius = 18.0;
     TFFSELLightRole role = TFFSELLightRole::General;
+    // 0 = point, 1 = sun (directional), 2 = spot. Added for the lighting module:
+    // a sun ignores distance falloff, a spot is shaped by a cone around `direction`
+    // (direction = where the light travels).
+    int type = 0;
+    Vec3 direction;
+    double innerCos = 1.0;
+    double outerCos = 0.0;  
 };
+
+// Open-air shadow rays (e.g. towards the sun) skip door/partition tests.
+constexpr int TFFSEL_PORTAL_OPEN_AIR = -100;
 
 struct TFFSELParameters {
     float relaxTime = 0.15f;
@@ -49,9 +59,17 @@ using TFFSELVisibilityQuery =
 using TFFSELSmoothVisibilityQuery =
     double (*)(const Vec3& surface, const Vec3& light, int portalIndex, void* context);
 
+// Optional participating-medium hook: fraction of the light that survives the
+// fog between `light` and `surface` (1 = clear air).
+using TFFSELMediumQuery = double (*)(
+    const Vec3& surface, const TFFSELDirectLight& light, void* context);
+
+
 class TFFSELSystem {
 public:
     TFFSELParameters parameters;
+    TFFSELMediumQuery mediumTransmittance = nullptr;
+    void* mediumContext = nullptr;
 
     void reset();
     void update(const std::vector<RigidBody*>& bodies, double dt);

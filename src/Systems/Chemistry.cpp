@@ -1,5 +1,6 @@
 #include "Chemistry.h"
 #include <algorithm>
+#include <cmath>
 
 void Chemistry::step(double dt) {
     if (dt <= 0.0) return;

@@ -73,24 +73,29 @@ const Portal& PortalSystem::portal(std::size_t index) const {
     return portals_[index % 2];
 }
 
+Quat PortalSystem::portalRotation(size_t entryIndex) const {
+    const Portal& entry = portal(entryIndex);
+    const Portal& exit = portal(entryIndex ^ 1u);
+    const Quat flip = Quat::fromAxisAngle(Vec3(0.0, 1.0, 0.0), PI);
+    return (exit.rotation() * flip * entry.rotation().conjugate()).normalized();
+}
+
+Quat PortalSystem::mapRotation(const Quat& orientation, size_t entryIndex) const {
+    return (portalRotation(entryIndex) * orientation).normalized();
+}
+
 Vec3 PortalSystem::mapPosition(const Vec3& position, size_t entryIndex) const {
     const Portal& entry = portal(entryIndex);
     const Portal& exit = portal(entryIndex ^ 1u);
-    const double dx = position.x - entry.center.x;
-    const double dy = position.y - entry.center.y;
-    const double dz = position.z - entry.center.z;
-
-    const double localX = std::cos(entry.yaw) * dx - std::sin(entry.yaw) * dz;
-    const double localZ = std::sin(entry.yaw) * dx + std::cos(entry.yaw) * dz;
-    const double mappedX = -localX;
-    const double mappedZ = -localZ;
-
+    const Vec3 local(
+        position.x - entry.center.x,
+        position.y - entry.center.y,
+        position.z - entry.center.z);
+    const Vec3 mapped = portalRotation(entryIndex).rotate(local);
     return Vec3(
-        exit.center.x + std::cos(exit.yaw) * mappedX +
-            std::sin(exit.yaw) * mappedZ,
-        exit.center.y + dy,
-        exit.center.z - std::sin(exit.yaw) * mappedX +
-            std::cos(exit.yaw) * mappedZ);
+        exit.center.x + mapped.x,
+        exit.center.y + mapped.y,
+        exit.center.z + mapped.z);
 }
 
 double PortalSystem::mapYaw(double yaw, size_t entryIndex) const {
@@ -102,20 +107,7 @@ double PortalSystem::mapYaw(double yaw, size_t entryIndex) const {
 }
 
 Vec3 PortalSystem::mapDirection(const Vec3& direction, size_t entryIndex) const {
-    const Portal& entry = portal(entryIndex);
-    const Portal& exit = portal(entryIndex ^ 1u);
-
-    const double localX =
-        std::cos(entry.yaw) * direction.x - std::sin(entry.yaw) * direction.z;
-    const double localZ =
-        std::sin(entry.yaw) * direction.x + std::cos(entry.yaw) * direction.z;
-    const double mappedX = -localX;
-    const double mappedZ = -localZ;
-
-    return Vec3(
-        std::cos(exit.yaw) * mappedX + std::sin(exit.yaw) * mappedZ,
-        direction.y,
-        -std::sin(exit.yaw) * mappedX + std::cos(exit.yaw) * mappedZ);
+    return portalRotation(entryIndex).rotate(direction);
 }
 
 bool PortalSystem::tryTeleport(
@@ -148,6 +140,23 @@ bool PortalSystem::tryTeleport(
 
     position = clearOfExitPlane(*this, nextPosition, entryIndex);
     forward = mapDirection(forward, entryIndex);
+    up = mapDirection(up, entryIndex);
+    return true;
+}
+
+bool PortalSystem::tryTeleport(
+    const Vec3& previousPosition,
+    const Vec3& nextPosition,
+    Vec3& position,
+    Quat& orientation,
+    Vec3& up,
+    std::size_t& entryIndex) const {
+    if (!findCrossedPortal(*this, previousPosition, nextPosition, entryIndex)) {
+        position = nextPosition;
+        return false;
+    }
+    position = clearOfExitPlane(*this, nextPosition, entryIndex);
+    orientation = mapRotation(orientation, entryIndex);
     up = mapDirection(up, entryIndex);
     return true;
 }

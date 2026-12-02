@@ -26,26 +26,19 @@ public:
         std::size_t parallelThreshold,
         Function&& function) {
         if (count == 0) return;
-        if (inWorkerThread_) {
-            for (std::size_t index = 0; index < count; ++index) {
-                function(index);
-            }
+        // Nested calls, small jobs and single-core fallbacks all run inline.
+        // The serial paths mark the thread as a worker so that a nested
+        // parallelFor() inside `function` never re-locks invocationMutex_
+        // (previously a self-deadlock on 1-CPU machines or count < threshold).
+        if (inWorkerThread_ || count < parallelThreshold) {
+            runSerial(count, function);
             return;
         }
 
         std::lock_guard<std::mutex> invocationLock(invocationMutex_);
-        if (count < parallelThreshold) {
-            for (std::size_t index = 0; index < count; ++index) {
-                function(index);
-            }
-            return;
-        }
         if (threads_.empty()) startWorkers();
         if (threads_.empty()) {
-            for (std::size_t index = 0; index < count; ++index) {
-                function(index);
-            }
-            return;
+            runSerial(count, function);
         }
 
         {
@@ -72,6 +65,18 @@ public:
 
 private:
     WorkerPool() = default;
+
+    template <typename Function>
+    static void runSerial(std::size_t count, Function& function) {
+        struct Guard {
+            bool previous;
+            Guard() : previous(inWorkerThread_) { inWorkerThread_ = true; }
+            ~Guard() { inWorkerThread_ = previous; }
+        } guard;
+        for (std::size_t index = 0; index < count; ++index) {
+            function(index);
+        }
+    }
 
     void startWorkers() {
         const unsigned int reportedWorkers =

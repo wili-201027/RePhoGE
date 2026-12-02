@@ -1,3 +1,4 @@
+// render.vert
 #version 450
 
 layout(location = 0) in vec3 inPosition;
@@ -11,6 +12,10 @@ layout(location = 7) in vec4 inPbrProperties;
 layout(location = 8) in vec4 inSurfaceEffects;
 layout(location = 9) in vec3 inTextureOrigin;
 
+layout(set = 0, binding = 0, std140) uniform LightingBlock {
+    mat4 prevMvps[8];
+} lighting;
+
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;
     vec4 clipPlane;
@@ -19,6 +24,7 @@ layout(push_constant) uniform DrawConstants {
     float depthNear;
     float depthFar;
     vec4 cameraPosition;
+    uint passIndex;
 } drawConstants;
 
 layout(location = 0) out vec3 worldPosition;
@@ -31,6 +37,8 @@ layout(location = 6) flat out int roomId;
 layout(location = 7) out vec4 pbrProperties;
 layout(location = 8) out vec4 surfaceEffects;
 layout(location = 9) out vec3 textureOrigin;
+layout(location = 10) out vec4 outCurrClip;
+layout(location = 11) out vec4 outPrevClip;
 
 void main() {
     worldPosition = inPosition;
@@ -43,5 +51,10 @@ void main() {
     pbrProperties = inPbrProperties;
     surfaceEffects = inSurfaceEffects;
     textureOrigin = inTextureOrigin;
-    gl_Position = drawConstants.mvp * vec4(inPosition, 1.0);
+    
+    vec4 pos = vec4(inPosition, 1.0);
+    gl_Position = drawConstants.mvp * pos;
+
+    outCurrClip = gl_Position;
+    outPrevClip = lighting.prevMvps[drawConstants.passIndex] * pos;
 }

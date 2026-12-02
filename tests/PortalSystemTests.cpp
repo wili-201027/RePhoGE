@@ -82,4 +82,24 @@ int main() {
     assert(!portals.tryTeleport(
         Vec3(0.0, 1.6, -5.1), backSideNext, backSidePosition, backSideYaw));
     assert(close(backSidePosition.z, backSideNext.z));
+
+    // Quaternion orientation mapping must agree with the direction mapping.
+    const Quat entryView = cameraOrientation(0.3, 0.2, Vec3(0.0, 1.0, 0.0));
+    const Quat mappedView = portals.mapRotation(entryView, 0);
+    const Vec3 expectedForward = portals.mapDirection(entryView.forward(), 0);
+    assert(close(mappedView.forward().x, expectedForward.x));
+    assert(close(mappedView.forward().y, expectedForward.y));
+    assert(close(mappedView.forward().z, expectedForward.z));
+    // Going through and back is the identity.
+    const Quat roundTrip = portals.mapRotation(mappedView, 1);
+    assert(Quat::angleBetween(roundTrip, entryView) < 1e-9);
+    // Quaternion teleport overload.
+    Quat teleportRotation = entryView;
+    Vec3 teleportPosition, teleportUp(0.0, 1.0, 0.0);
+    std::size_t teleportEntry = 99;
+    assert(portals.tryTeleport(
+        Vec3(0.0, 1.6, -4.9), Vec3(0.0, 1.6, -5.1), teleportPosition,
+        teleportRotation, teleportUp, teleportEntry));
+    assert(teleportEntry == 0);
+    assert(Quat::angleBetween(teleportRotation, mappedView) < 1e-9);
 }

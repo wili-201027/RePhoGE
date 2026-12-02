@@ -1,14 +1,21 @@
 #pragma once
 
+#include "math/Quat.h"
 #include "physics/Vec3.h"
 
 #include <cmath>
 #include <utility>
+#include <algorithm>
 
 struct CameraFrame {
     Vec3 forward;
     Vec3 right;
     Vec3 up;
+};
+
+struct Jitter2D {
+    float x;
+    float y;
 };
 
 struct CameraBasis {
@@ -36,7 +43,30 @@ inline double cameraDot(const Vec3& a, const Vec3& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z;
 }
 
-inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
+inline Jitter2D getR2Jitter(uint32_t frameIndex) {
+    // Constantes derivadas del número plástico (phi_2)
+    constexpr float a1 = 0.7548776662466927f;
+    constexpr float a2 = 0.5698402909980532f;
+
+    // Desplazamiento en rango [-0.5, +0.5] píxeles
+    float jx = std::fmod(0.5f + a1 * static_cast<float>(frameIndex), 1.0f) - 0.5f;
+    float jy = std::fmod(0.5f + a2 * static_cast<float>(frameIndex), 1.0f) - 0.5f;
+
+    return { jx, jy };
+}
+
+// renderWidth = 2564, renderHeight = 1444
+inline void applyJitterAndOverscan(float* projMatrix16, uint32_t frameIndex, int renderWidth, int renderHeight) {
+    Jitter2D jitter = getR2Jitter(frameIndex);
+
+    // En matrices column-major (Vulkan/OpenGL), [2][0] es el índice 8 y [2][1] es el índice 9
+    projMatrix16[8] += (2.0f * jitter.x) / static_cast<float>(renderWidth);
+    projMatrix16[9] += (2.0f * jitter.y) / static_cast<float>(renderHeight);
+}
+
+// Orientation of a camera looking along the reference forward direction of the
+// given world-up axis (yaw = 0, pitch = 0).
+inline Quat cameraReferenceRotation(const Vec3& upValue) {
     const Vec3 worldUp = cameraNormalize(upValue);
     Vec3 referenceForward(
         worldUp.x * worldUp.z,
@@ -49,23 +79,52 @@ inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
             -worldUp.x * worldUp.z);
     }
     referenceForward = cameraNormalize(referenceForward);
-
     const Vec3 referenceRight = cameraNormalize(
         cameraCross(referenceForward, worldUp));
-    const Vec3 horizontalForward = cameraNormalize(Vec3(
-        referenceForward.x * std::cos(yaw) - referenceRight.x * std::sin(yaw),
-        referenceForward.y * std::cos(yaw) - referenceRight.y * std::sin(yaw),
-        referenceForward.z * std::cos(yaw) - referenceRight.z * std::sin(yaw)));
-    const Vec3 right = cameraNormalize(Vec3(
-        referenceRight.x * std::cos(yaw) + referenceForward.x * std::sin(yaw),
-        referenceRight.y * std::cos(yaw) + referenceForward.y * std::sin(yaw),
-        referenceRight.z * std::cos(yaw) + referenceForward.z * std::sin(yaw)));
-    const double pitchCosine = std::cos(pitch);
-    const Vec3 forward = cameraNormalize(Vec3(
-        horizontalForward.x * pitchCosine + worldUp.x * std::sin(pitch),
-        horizontalForward.y * pitchCosine + worldUp.y * std::sin(pitch),
-        horizontalForward.z * pitchCosine + worldUp.z * std::sin(pitch)));
-    return {forward, right, cameraNormalize(cameraCross(right, forward))};
+    return Quat::fromBasis(
+        referenceRight, worldUp, qmath::scale(referenceForward, -1.0));
+}
+
+// Quaternion camera orientation: yaw about world-up, then pitch about the
+// yawed right axis. No gimbal lock, no per-frame trigonometric basis rebuild.
+inline Quat cameraOrientation(double yaw, double pitch, const Vec3& upValue) {
+    const Vec3 worldUp = cameraNormalize(upValue);
+    const Quat reference = cameraReferenceRotation(worldUp);
+    const Quat yawRotation = Quat::fromAxisAngle(worldUp, yaw);
+    const Vec3 yawedRight = yawRotation.rotate(reference.right());
+    const Quat pitchRotation = Quat::fromAxisAngle(yawedRight, pitch);
+    return (pitchRotation * yawRotation * reference).normalized();
+}
+
+inline CameraFrame cameraFrameFromRotation(const Quat& rotation) {
+    return {
+        cameraNormalize(rotation.forward()),
+        cameraNormalize(rotation.right()),
+        cameraNormalize(rotation.up())};
+}
+
+inline CameraFrame cameraFrame(double yaw, double pitch, const Vec3& upValue) {
+    return cameraFrameFromRotation(cameraOrientation(yaw, pitch, upValue));
+}
+
+// Applies a mouse-look increment to a quaternion orientation. Yaw turns about
+// world-up, pitch about the camera's own right axis; total pitch is clamped.
+inline Quat cameraApplyLook(
+    const Quat& rotation,
+    const Vec3& upValue,
+    double yawDelta,
+    double pitchDelta,
+    double maxPitch = 1.45) {
+    const Vec3 worldUp = cameraNormalize(upValue);
+    const Vec3 forward = rotation.forward();
+    const double currentPitch = std::asin(std::max(
+        -1.0, std::min(1.0, cameraDot(forward, worldUp))));
+    const double targetPitch = std::max(
+        -maxPitch, std::min(maxPitch, currentPitch + pitchDelta));
+    const Quat yawed =
+        (Quat::fromAxisAngle(worldUp, yawDelta) * rotation).normalized();
+    return (Quat::fromAxisAngle(yawed.right(), targetPitch - currentPitch) *
+            yawed).normalized();
 }
 
 inline std::pair<double, double> cameraAnglesFromForward(
