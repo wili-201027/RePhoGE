@@ -19,7 +19,8 @@ struct RigidBody {
     // Helper: set material and update mass from material density (sphere volume)
     void setMaterial(const Material& m) {
         material = m;
-        double volume = (4.0/3.0) * M_PI * radius * radius * radius;
+        constexpr double pi = 3.14159265358979323846;
+        double volume = (4.0 / 3.0) * pi * radius * radius * radius;
         mass = material.density * volume;
         if (mass <= 0) mass = 1.0;
     }

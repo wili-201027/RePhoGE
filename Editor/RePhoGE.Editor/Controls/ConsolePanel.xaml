@@ -1,0 +1,37 @@
+<UserControl x:Class="RePhoGE.Editor.Controls.ConsolePanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid Background="{StaticResource PanelBrush}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="40" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <DockPanel Grid.Row="0" Margin="14,0" LastChildFill="False">
+            <TextBlock Text="ACTIVITY LOG" Style="{StaticResource PanelTitle}" VerticalAlignment="Center" />
+            <TextBlock DockPanel.Dock="Right" Text="REAL EDITOR EVENTS"
+                       Foreground="{StaticResource TextMutedBrush}" FontSize="8"
+                       VerticalAlignment="Center" />
+        </DockPanel>
+        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+            <ItemsControl ItemsSource="{Binding Logs}" Margin="14,0,14,8">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Height="22">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="62" />
+                                <ColumnDefinition Width="74" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Text="{Binding Time}" Foreground="{StaticResource TextMutedBrush}"
+                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="1" Text="{Binding Level}" Foreground="{Binding Color}"
+                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="{Binding Message}" Foreground="{StaticResource TextSecondaryBrush}"
+                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+        </ScrollViewer>
+    </Grid>
+</UserControl>

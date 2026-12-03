@@ -340,6 +340,9 @@ void Scene::processInput(GLFWwindow* window, double dt) {
 
 const char* Scene::zoneName() const {
     if (map_ == TestMap::OpenLighting) {
+        if (editorEnvironment_) {
+            return cameraPosition_.x >= 100.0 ? "DREAMCORE FOG" : "DREAMCORE";
+        }
         return cameraPosition_.x >= 100.0
             ? "FOG CHAMBER"
             : "OPEN LIGHTING LAB";
@@ -387,6 +390,7 @@ void Scene::setMap(TestMap map) {
 }
 
 void Scene::onScroll(double yOffset) {
+    if (!cameraMouseLookEnabled_) return;
     scrollRemainder_ += yOffset;
     constexpr int viewCount = 7;
     int current = static_cast<int>(debugView_);
@@ -402,6 +406,7 @@ void Scene::onScroll(double yOffset) {
 }
 
 void Scene::onMouseMove(double x, double y) {
+    if (!cameraMouseLookEnabled_) return;
     if (firstMouseSample_) {
         lastMouseX_ = x;
         lastMouseY_ = y;

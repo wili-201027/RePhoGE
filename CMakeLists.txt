@@ -41,15 +41,27 @@ add_executable(Game3DBase
     src/render/VirtualGeometry.h src/render/VirtualGeometry.cpp
     src/math/Quat.h
     src/core/Reflection.h
+    src/core/ErrorReporter.h src/core/ErrorReporter.cpp
     src/lighting/Light.h src/lighting/SkyLight.h src/lighting/Fog.h src/lighting/Environment.h
     src/world/World.h
     src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
     src/core/Engine.h src/core/Engine.cpp
+    src/editor/EditorSession.h src/editor/EditorSession.cpp
+    src/editor/EditorInput.h src/editor/EditorInput.cpp
+    src/editor/EditorLayout.h
+    src/editor/EditorOverlay.h src/editor/EditorOverlay.cpp
     src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
+    src/render/VulkanRendererTypes.h
+    src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
+    src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
+    src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
 )
 
 add_dependencies(Game3DBase GameShaders)
 target_link_libraries(Game3DBase PRIVATE glfw Vulkan::Vulkan)
+if(WIN32)
+    target_link_libraries(Game3DBase PRIVATE user32 shell32)
+endif()
 if(MINGW)
     target_link_options(Game3DBase PRIVATE -static-libgcc -static-libstdc++)
 endif()
@@ -58,6 +70,13 @@ add_custom_command(TARGET Game3DBase POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         "$<TARGET_FILE_DIR:Game3DBase>/config/gravity.cfg"
+    VERBATIM
+)
+add_custom_command(TARGET Game3DBase POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Demo"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Demo/DREAMCORE.world"
+        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Demo/DREAMCORE.world"
     VERBATIM
 )
 target_compile_definitions(Game3DBase PRIVATE
@@ -113,7 +132,38 @@ if(BUILD_TESTING)
     target_include_directories(LightingTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_compile_definitions(LightingTests PRIVATE
+        DREAMCORE_WORLD_PATH="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Demo/DREAMCORE.world"
+    )
     add_test(NAME LightingTests COMMAND LightingTests)
+
+    add_executable(InteractionLocomotionTests tests/InteractionLocomotionTests.cpp)
+    target_include_directories(InteractionLocomotionTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME InteractionLocomotionTests COMMAND InteractionLocomotionTests)
+
+    add_executable(WorldEditorTests
+        tests/WorldEditorTests.cpp
+        src/editor/EditorSession.cpp
+        src/editor/EditorOverlay.cpp
+    )
+    target_include_directories(WorldEditorTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME WorldEditorTests COMMAND WorldEditorTests)
+
+    add_executable(ErrorReporterTests
+        tests/ErrorReporterTests.cpp
+        src/core/ErrorReporter.cpp
+    )
+    target_include_directories(ErrorReporterTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    if(WIN32)
+        target_link_libraries(ErrorReporterTests PRIVATE user32 shell32)
+    endif()
+    add_test(NAME ErrorReporterTests COMMAND ErrorReporterTests)
 
     add_executable(VirtualGeometryTests
         tests/VirtualGeometryTests.cpp

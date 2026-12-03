@@ -3,6 +3,12 @@
 #include <vulkan/vulkan.h>
 
 #include "VulkanRenderer.h"
+#include "render/VulkanRendererOverlay.h"
+#include "render/VulkanRendererMath.h"
+#include "render/VulkanRendererGeometry.h"
+#include "render/VulkanRendererTypes.h"
+#include "editor/EditorLayout.h"
+#include "editor/EditorOverlay.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
@@ -36,9 +42,6 @@ constexpr std::size_t TERRAIN_ROOM = 8;
 constexpr std::size_t TERRAIN_TRIANGLE_BUDGET = 24000;
 constexpr float PI = 3.14159265358979323846f;
 constexpr float TFF_INDIRECT_INTENSITY = 3.0f;
-constexpr float CAMERA_NEAR_PLANE = 0.08f;
-constexpr float CAMERA_FAR_PLANE = 100.0f;
-constexpr double LIGHTING_GRID_SPACING = 1.0;
 constexpr double RENDER_CHUNK_SIZE = 4.0;
 constexpr std::size_t MAX_LIGHTING_LIGHTS = 32;
 constexpr std::size_t MAX_LIGHTING_OCCLUDERS = 64;
@@ -56,18 +59,26 @@ constexpr std::uint32_t IRRADIANCE_MAP_SIZE = 16;
 constexpr std::uint32_t BRDF_LUT_SIZE = 64;
 constexpr std::uint32_t PREFILTER_MIP_LEVELS = 7;
 
-struct Vertex {
-    float position[3];
-    float normal[3];
-    float color[3];
-    float emissive;
-    float alpha;
-    float indirectColor[3];
-    float roomId;
-    float pbrProperties[4];
-    float surfaceEffects[4];
-    float textureOrigin[3];
-};
+using VulkanRendererInternal::Vertex;
+using VulkanRendererInternal::MeshData;
+using VulkanRendererInternal::MeshBuilder;
+using VulkanRendererInternal::buildSceneMesh;
+using VulkanRendererInternal::cubeRoughness;
+using VulkanRendererInternal::hashUnit;
+using VulkanRendererInternal::mirrorSurface;
+using VulkanRendererInternal::portalPoint;
+using VulkanRendererInternal::reflectPoint;
+using VulkanRendererInternal::reflectVector;
+using VulkanRendererInternal::Mat4;
+using VulkanRendererInternal::applyJitter;
+using VulkanRendererInternal::cameraMotionCompensation;
+using VulkanRendererInternal::halton;
+using VulkanRendererInternal::makeProjection;
+using VulkanRendererInternal::makeView;
+using VulkanRendererInternal::makeViewProjection;
+using VulkanRendererInternal::multiply;
+using VulkanRendererInternal::CAMERA_FAR_PLANE;
+using VulkanRendererInternal::CAMERA_NEAR_PLANE;
 
 struct PushConstants {
     float mvp[16];
@@ -94,9 +105,11 @@ struct PostProcessPushConstants {
     float exposure;
     std::uint32_t diagnosticMode;
     std::uint32_t fxaaEnabled;
+    std::uint32_t editorMode;
+    float viewportRect[4];
 };
 static_assert(
-    sizeof(PostProcessPushConstants) == 12,
+    sizeof(PostProcessPushConstants) == 32,
     "Unexpected post-process push constant size");
 
 struct alignas(16) GpuLightData {
@@ -131,186 +144,12 @@ struct alignas(16) GpuLightingData {
     float fogParams[MAX_RENDER_ROOMS * 3][4];
 };
 
-struct Mat4 {
-    float values[16] = {};
-};
-
-float halton(std::uint32_t index, std::uint32_t base) {
-    float result = 0.0f;
-    float fraction = 1.0f;
-    while (index > 0) {
-        fraction /= static_cast<float>(base);
-        result += fraction * static_cast<float>(index % base);
-        index /= base;
-    }
-    return result;
-}
-
-Mat4 applyJitter(
-    Mat4 matrix,
-    float jitterX,
-    float jitterY,
-    VkExtent2D targetExtent,
-    float cameraOffsetX = 0.0f,
-    float cameraOffsetY = 0.0f) {
-    const float clipJitterX =
-        2.0f * (jitterX + cameraOffsetX) /
-        static_cast<float>(targetExtent.width);
-    const float clipJitterY =
-        2.0f * (jitterY + cameraOffsetY) /
-        static_cast<float>(targetExtent.height);
-    for (std::size_t column = 0; column < 4; ++column) {
-        const std::size_t offset = column * 4;
-        matrix.values[offset] += clipJitterX * matrix.values[offset + 3];
-        matrix.values[offset + 1] += clipJitterY * matrix.values[offset + 3];
-    }
-    return matrix;
-}
-
-struct MeshData {
-    std::vector<Vertex> room;
-    std::vector<Vertex> portals;
-    std::vector<Vertex> mirrors;
-    std::vector<Vertex> glass;
-};
-
 void checkVk(VkResult result, const char* operation) {
     if (result != VK_SUCCESS) {
         throw std::runtime_error(
             std::string(operation) + " failed with VkResult " +
             std::to_string(static_cast<int>(result)));
     }
-}
-
-Mat4 multiply(const Mat4& left, const Mat4& right) {
-    Mat4 result;
-    for (int column = 0; column < 4; ++column) {
-        for (int row = 0; row < 4; ++row) {
-            for (int k = 0; k < 4; ++k) {
-                result.values[column * 4 + row] +=
-                    left.values[k * 4 + row] *
-                    right.values[column * 4 + k];
-            }
-        }
-    }
-    return result;
-}
-
-Mat4 makeView(const Vec3& position, const CameraFrame& camera) {
-    const float right[3] = {
-        static_cast<float>(camera.right.x),
-        static_cast<float>(camera.right.y),
-        static_cast<float>(camera.right.z)
-    };
-    const float up[3] = {
-        static_cast<float>(camera.up.x),
-        static_cast<float>(camera.up.y),
-        static_cast<float>(camera.up.z)
-    };
-    const float back[3] = {
-        static_cast<float>(-camera.forward.x),
-        static_cast<float>(-camera.forward.y),
-        static_cast<float>(-camera.forward.z)
-    };
-    Mat4 view;
-    view.values[0] = right[0];
-    view.values[4] = right[1];
-    view.values[8] = right[2];
-    view.values[12] = static_cast<float>(
-        -(right[0] * position.x + right[1] * position.y + right[2] * position.z));
-    view.values[1] = up[0];
-    view.values[5] = up[1];
-    view.values[9] = up[2];
-    view.values[13] = static_cast<float>(
-        -(up[0] * position.x + up[1] * position.y + up[2] * position.z));
-    view.values[2] = back[0];
-    view.values[6] = back[1];
-    view.values[10] = back[2];
-    view.values[14] = static_cast<float>(
-        -(back[0] * position.x + back[1] * position.y + back[2] * position.z));
-    view.values[15] = 1.0f;
-    return view;
-}
-
-Mat4 makeProjection(std::uint32_t width, std::uint32_t height) {
-    const float f = 1.0f / std::tan(PI / 6.0f);
-    const float aspect = static_cast<float>(width) / static_cast<float>(height);
-
-    Mat4 projection;
-    projection.values[0] = f / aspect;
-    projection.values[5] = -f;
-    projection.values[10] =
-        CAMERA_FAR_PLANE / (CAMERA_NEAR_PLANE - CAMERA_FAR_PLANE);
-    projection.values[11] = -1.0f;
-    projection.values[14] =
-        (CAMERA_FAR_PLANE * CAMERA_NEAR_PLANE) /
-        (CAMERA_NEAR_PLANE - CAMERA_FAR_PLANE);
-    return projection;
-}
-
-Mat4 makeViewProjection(
-    const Vec3& position,
-    const CameraFrame& camera,
-    std::uint32_t width,
-    std::uint32_t height) {
-    return multiply(makeProjection(width, height), makeView(position, camera));
-}
-
-std::array<float, 2> cameraMotionCompensation(
-    const Vec3& currentPosition,
-    const CameraFrame& currentCamera,
-    const Vec3& previousPosition,
-    const CameraFrame& previousCamera,
-    VkExtent2D renderExtent) {
-    constexpr double anchorDistance = 10.0;
-    constexpr float maxCompensationPixels = 1.5f;
-    const Vec3 anchor = qmath::add(
-        previousPosition,
-        qmath::scale(previousCamera.forward, anchorDistance));
-    const Mat4 viewProjection = makeViewProjection(
-        currentPosition, currentCamera,
-        renderExtent.width, renderExtent.height);
-    const float x =
-        static_cast<float>(anchor.x) * viewProjection.values[0] +
-        static_cast<float>(anchor.y) * viewProjection.values[4] +
-        static_cast<float>(anchor.z) * viewProjection.values[8] +
-        viewProjection.values[12];
-    const float y =
-        static_cast<float>(anchor.x) * viewProjection.values[1] +
-        static_cast<float>(anchor.y) * viewProjection.values[5] +
-        static_cast<float>(anchor.z) * viewProjection.values[9] +
-        viewProjection.values[13];
-    const float w =
-        static_cast<float>(anchor.x) * viewProjection.values[3] +
-        static_cast<float>(anchor.y) * viewProjection.values[7] +
-        static_cast<float>(anchor.z) * viewProjection.values[11] +
-        viewProjection.values[15];
-    if (w <= 1e-3f) return {0.0f, 0.0f};
-
-    const float offsetX = -(x / w) * 0.5f *
-        static_cast<float>(renderExtent.width);
-    const float offsetY = -(y / w) * 0.5f *
-        static_cast<float>(renderExtent.height);
-    return {
-        std::max(-maxCompensationPixels,
-            std::min(maxCompensationPixels, offsetX)),
-        std::max(-maxCompensationPixels,
-            std::min(maxCompensationPixels, offsetY))
-    };
-}
-
-float hashUnit(float x, float y, float z = 0.0f) {
-    const float value = std::sin(x * 127.1f + y * 311.7f + z * 74.7f) *
-        43758.5453f;
-    return value - std::floor(value);
-}
-
-float cubeRoughness(const Vec3& center) {
-    const float random = hashUnit(
-        static_cast<float>(center.x),
-        static_cast<float>(center.y),
-        static_cast<float>(center.z));
-    return 0.58f + random * 0.37f;
 }
 
 struct Float3 {
@@ -828,586 +667,6 @@ TextureUploadData makeBrdfLut() {
     appendSubresource(
         texture, 0, 0, texture.width, texture.height, pixels);
     return texture;
-}
-
-class MeshBuilder {
-public:
-    void quad(
-        std::vector<Vertex>& output,
-        const Vec3& a,
-        const Vec3& b,
-        const Vec3& c,
-        const Vec3& d,
-        const Vec3& normal,
-        const std::array<float, 3>& color,
-        float emissive = 0.0f,
-        bool subdivide = true,
-        float alpha = 1.0f,
-        bool wallMaterial = true) {
-        const double uLength = distance(a, b);
-        const double vLength = distance(a, d);
-        const int uSteps = subdivide
-            ? std::max(1, static_cast<int>(std::ceil(uLength / LIGHTING_GRID_SPACING)))
-            : 1;
-        const int vSteps = subdivide
-            ? std::max(1, static_cast<int>(std::ceil(vLength / LIGHTING_GRID_SPACING)))
-            : 1;
-        for (int v = 0; v < vSteps; ++v) {
-            for (int u = 0; u < uSteps; ++u) {
-                const double u0 = static_cast<double>(u) / uSteps;
-                const double u1 = static_cast<double>(u + 1) / uSteps;
-                const double v0 = static_cast<double>(v) / vSteps;
-                const double v1 = static_cast<double>(v + 1) / vSteps;
-                const Vec3 p00 = interpolate(
-                    interpolate(a, b, u0), interpolate(d, c, u0), v0);
-                const Vec3 p10 = interpolate(
-                    interpolate(a, b, u1), interpolate(d, c, u1), v0);
-                const Vec3 p11 = interpolate(
-                    interpolate(a, b, u1), interpolate(d, c, u1), v1);
-                const Vec3 p01 = interpolate(
-                    interpolate(a, b, u0), interpolate(d, c, u0), v1);
-                vertex(output, p00, normal, color, emissive, alpha, wallMaterial);
-                vertex(output, p10, normal, color, emissive, alpha, wallMaterial);
-                vertex(output, p11, normal, color, emissive, alpha, wallMaterial);
-                vertex(output, p00, normal, color, emissive, alpha, wallMaterial);
-                vertex(output, p11, normal, color, emissive, alpha, wallMaterial);
-                vertex(output, p01, normal, color, emissive, alpha, wallMaterial);
-            }
-        }
-    }
-
-    void box(
-        std::vector<Vertex>& output,
-        const Vec3& center,
-        const Vec3& size,
-        const std::array<float, 3>& color,
-        float emissive = 0.0f,
-        float metallic = 0.0f) {
-        const double x0 = center.x - size.x * 0.5;
-        const double x1 = center.x + size.x * 0.5;
-        const double y0 = center.y - size.y * 0.5;
-        const double y1 = center.y + size.y * 0.5;
-        const double z0 = center.z - size.z * 0.5;
-        const double z1 = center.z + size.z * 0.5;
-
-        const std::size_t firstVertex = output.size();
-        quad(output, Vec3(x0,y0,z1), Vec3(x1,y0,z1), Vec3(x1,y1,z1), Vec3(x0,y1,z1), Vec3(0,0,1), color, emissive, false, 1.0f, false);
-        quad(output, Vec3(x1,y0,z0), Vec3(x0,y0,z0), Vec3(x0,y1,z0), Vec3(x1,y1,z0), Vec3(0,0,-1), color, emissive, false, 1.0f, false);
-        quad(output, Vec3(x0,y0,z0), Vec3(x0,y0,z1), Vec3(x0,y1,z1), Vec3(x0,y1,z0), Vec3(-1,0,0), color, emissive, false, 1.0f, false);
-        quad(output, Vec3(x1,y0,z1), Vec3(x1,y0,z0), Vec3(x1,y1,z0), Vec3(x1,y1,z1), Vec3(1,0,0), color, emissive, false, 1.0f, false);
-        quad(output, Vec3(x0,y1,z1), Vec3(x1,y1,z1), Vec3(x1,y1,z0), Vec3(x0,y1,z0), Vec3(0,1,0), color, emissive, false, 1.0f, false);
-        quad(output, Vec3(x0,y0,z0), Vec3(x1,y0,z0), Vec3(x1,y0,z1), Vec3(x0,y0,z1), Vec3(0,-1,0), color, emissive, false, 1.0f, false);
-        const float roughness = cubeRoughness(center);
-        for (std::size_t i = firstVertex; i < output.size(); ++i) {
-            output[i].pbrProperties[0] = roughness;
-            output[i].pbrProperties[1] = metallic;
-            output[i].pbrProperties[3] = 2.0f;
-            output[i].surfaceEffects[0] = 0.035f;
-            output[i].surfaceEffects[1] = 1.0f;
-            output[i].textureOrigin[0] = static_cast<float>(center.x);
-            output[i].textureOrigin[1] = static_cast<float>(center.y);
-            output[i].textureOrigin[2] = static_cast<float>(center.z);
-        }
-    }
-
-private:
-    static double distance(const Vec3& a, const Vec3& b) {
-        const double x = b.x - a.x;
-        const double y = b.y - a.y;
-        const double z = b.z - a.z;
-        return std::sqrt(x * x + y * y + z * z);
-    }
-
-    static Vec3 interpolate(const Vec3& a, const Vec3& b, double alpha) {
-        return Vec3(
-            a.x + (b.x - a.x) * alpha,
-            a.y + (b.y - a.y) * alpha,
-            a.z + (b.z - a.z) * alpha);
-    }
-
-    static void vertex(
-        std::vector<Vertex>& output,
-        const Vec3& position,
-        const Vec3& normal,
-        const std::array<float, 3>& color,
-        float emissive,
-        float alpha,
-        bool wallMaterial) {
-        Vertex value = {};
-        value.position[0] = static_cast<float>(position.x);
-        value.position[1] = static_cast<float>(position.y);
-        value.position[2] = static_cast<float>(position.z);
-        value.normal[0] = static_cast<float>(normal.x);
-        value.normal[1] = static_cast<float>(normal.y);
-        value.normal[2] = static_cast<float>(normal.z);
-        value.color[0] = color[0];
-        value.color[1] = color[1];
-        value.color[2] = color[2];
-        value.emissive = emissive;
-        value.alpha = alpha;
-        value.roomId = -1.0f;
-        value.pbrProperties[0] = 0.82f;
-        value.pbrProperties[1] = 0.0f;
-        value.pbrProperties[2] = 1.0f;
-        value.pbrProperties[3] =
-            wallMaterial && std::abs(normal.y) < 0.5 ? 1.0f : 0.0f;
-        value.surfaceEffects[1] = 1.0f;
-        output.push_back(value);
-    }
-};
-
-void addXWall(
-    MeshBuilder& builder,
-    std::vector<Vertex>& output,
-    double x,
-    double zMin,
-    double zMax,
-    double doorCenter,
-    const Vec3& normal,
-    const std::array<float, 3>& color,
-    bool hasDoor) {
-    const auto panel = [&](double y0, double y1, double z0, double z1) {
-        if (z1 - z0 < 1e-4 || y1 - y0 < 1e-4) return;
-        builder.quad(
-            output,
-            Vec3(x, y0, z0), Vec3(x, y0, z1),
-            Vec3(x, y1, z1), Vec3(x, y1, z0),
-            normal, color);
-    };
-    if (!hasDoor) {
-        panel(0.0, 3.0, zMin, zMax);
-        return;
-    }
-
-    constexpr double halfWidth = 1.3;
-    const double openingMin = doorCenter - halfWidth;
-    const double openingMax = doorCenter + halfWidth;
-    panel(0.0, 3.0, zMin, openingMin);
-    panel(0.0, 3.0, openingMax, zMax);
-    panel(0.0, 0.4, openingMin, openingMax);
-    panel(2.6, 3.0, openingMin, openingMax);
-}
-
-void addZWall(
-    MeshBuilder& builder,
-    std::vector<Vertex>& output,
-    double z,
-    double xMin,
-    double xMax,
-    double doorCenter,
-    const Vec3& normal,
-    const std::array<float, 3>& color,
-    bool hasDoor) {
-    const auto panel = [&](double y0, double y1, double x0, double x1) {
-        if (x1 - x0 < 1e-4 || y1 - y0 < 1e-4) return;
-        builder.quad(
-            output,
-            Vec3(x0, y0, z), Vec3(x1, y0, z),
-            Vec3(x1, y1, z), Vec3(x0, y1, z),
-            normal, color);
-    };
-    if (!hasDoor) {
-        panel(0.0, 3.0, xMin, xMax);
-        return;
-    }
-
-    constexpr double halfWidth = 1.3;
-    const double openingMin = doorCenter - halfWidth;
-    const double openingMax = doorCenter + halfWidth;
-    panel(0.0, 3.0, xMin, openingMin);
-    panel(0.0, 3.0, openingMax, xMax);
-    panel(0.0, 0.4, openingMin, openingMax);
-    panel(2.6, 3.0, openingMin, openingMax);
-}
-
-void addRoomShell(
-    MeshBuilder& builder,
-    std::vector<Vertex>& output,
-    double xMin,
-    double xMax,
-    double zMin,
-    double zMax,
-    const std::array<float, 3>& floorColor,
-    const std::array<float, 3>& wallColor,
-    bool westDoor,
-    bool eastDoor,
-    bool northDoor,
-    bool southDoor,
-    double sideDoorCenter = 30.0,
-    double westDoorCenter = 0.0,
-    double eastDoorCenter = 0.0) {
-    const std::array<float, 3> ceiling = {0.36f, 0.38f, 0.44f};
-    builder.quad(
-        output, Vec3(xMin,0,zMin), Vec3(xMax,0,zMin),
-        Vec3(xMax,0,zMax), Vec3(xMin,0,zMax), Vec3(0,1,0), floorColor);
-    builder.quad(
-        output, Vec3(xMin,3,zMin), Vec3(xMax,3,zMin),
-        Vec3(xMax,3,zMax), Vec3(xMin,3,zMax), Vec3(0,-1,0), ceiling);
-    addXWall(
-        builder, output, xMin, zMin, zMax, westDoorCenter,
-        Vec3(1,0,0), wallColor, westDoor);
-    addXWall(
-        builder, output, xMax, zMin, zMax, eastDoorCenter,
-        Vec3(-1,0,0), wallColor, eastDoor);
-    addZWall(
-        builder, output, zMin, xMin, xMax, sideDoorCenter,
-        Vec3(0,0,1), wallColor, northDoor);
-    addZWall(
-        builder, output, zMax, xMin, xMax, sideDoorCenter,
-        Vec3(0,0,-1), wallColor, southDoor);
-}
-
-Vec3 portalPoint(const Portal& portal, double x, double y, double z) {
-    const double c = std::cos(portal.yaw);
-    const double s = std::sin(portal.yaw);
-    return Vec3(
-        portal.center.x + c * x + s * z,
-        portal.center.y + y,
-        portal.center.z - s * x + c * z);
-}
-
-Portal mirrorSurface() {
-        Portal mirror;
-        mirror.center = Vec3(40.0, 1.55, -4.98);
-        mirror.yaw = 0.0;
-        mirror.halfWidth = 0.9;
-        mirror.halfHeight = 1.05;
-        return mirror;
-}
-
-Portal glassSurface() {
-        Portal glass;
-        glass.center = Vec3(12.0, 1.5, 0.0);
-        glass.yaw = PI * 0.5;
-        glass.halfWidth = 0.9;
-        glass.halfHeight = 1.05;
-        return glass;
-}
-
-Vec3 reflectVector(const Vec3& value, const Vec3& normal) {
-        const double projection =
-            value.x * normal.x + value.y * normal.y + value.z * normal.z;
-        return Vec3(
-            value.x - 2.0 * projection * normal.x,
-            value.y - 2.0 * projection * normal.y,
-            value.z - 2.0 * projection * normal.z);
-}
-
-Vec3 reflectPoint(
-        const Vec3& point,
-        const Vec3& planePoint,
-        const Vec3& normal) {
-        const Vec3 offset(
-            point.x - planePoint.x,
-            point.y - planePoint.y,
-            point.z - planePoint.z);
-        const Vec3 reflectedOffset = reflectVector(offset, normal);
-        return Vec3(
-            planePoint.x + reflectedOffset.x,
-            planePoint.y + reflectedOffset.y,
-            planePoint.z + reflectedOffset.z);
-}
-
-void addPanelFrame(
-        MeshBuilder& builder,
-        std::vector<Vertex>& output,
-        const Portal& panel,
-        double front,
-        double frameWidth,
-        const std::array<float, 3>& color) {
-        const double outerX = panel.halfWidth + frameWidth;
-        const double outerY = panel.halfHeight + frameWidth;
-        const Vec3 normal(
-            std::sin(panel.yaw), 0.0, std::cos(panel.yaw));
-        const auto frameQuad = [&](double x0, double y0, double x1, double y1) {
-            builder.quad(
-                output,
-                portalPoint(panel, x0, y0, front),
-                portalPoint(panel, x1, y0, front),
-                portalPoint(panel, x1, y1, front),
-                portalPoint(panel, x0, y1, front),
-                normal, color, 0.0f, false, 1.0f, false);
-        };
-        frameQuad(-outerX, -outerY, -panel.halfWidth, outerY);
-        frameQuad(panel.halfWidth, -outerY, outerX, outerY);
-        frameQuad(-panel.halfWidth, panel.halfHeight, panel.halfWidth, outerY);
-        frameQuad(-panel.halfWidth, -outerY, panel.halfWidth, -panel.halfHeight);
-}
-
-void addPortalFrame(
-    MeshBuilder& builder,
-    std::vector<Vertex>& output,
-    const Portal& portal,
-    std::size_t index) {
-    const std::array<float, 3> color = index == 0
-        ? std::array<float, 3>{0.12f, 0.72f, 1.0f}
-        : std::array<float, 3>{0.18f, 0.48f, 1.0f};
-    const double outerX = portal.halfWidth + 0.09;
-    const double outerY = portal.halfHeight + 0.09;
-    const double innerX = portal.halfWidth;
-    const double innerY = portal.halfHeight;
-    const double front = 0.035;
-    const Vec3 normal(
-        std::sin(portal.yaw),
-        0.0,
-        std::cos(portal.yaw));
-
-    const auto frameQuad = [&](double x0, double y0, double x1, double y1) {
-        builder.quad(
-            output,
-            portalPoint(portal, x0, y0, front),
-            portalPoint(portal, x1, y0, front),
-            portalPoint(portal, x1, y1, front),
-            portalPoint(portal, x0, y1, front),
-            normal,
-            color,
-            1.0f,
-            true,
-            1.0f,
-            false);
-    };
-    frameQuad(-outerX, -outerY, -innerX, outerY);
-    frameQuad(innerX, -outerY, outerX, outerY);
-    frameQuad(-innerX, innerY, innerX, outerY);
-    frameQuad(-innerX, -outerY, innerX, -innerY);
-}
-
-MeshData buildSceneMesh(const PortalSystem& portals) {
-    MeshData mesh;
-    mesh.room.reserve(30000);
-    mesh.portals.reserve(12);
-    MeshBuilder builder;
-    const std::array<float, 3> roomAFloor = {0.45f, 0.42f, 0.36f};
-    const std::array<float, 3> roomAWall = {0.62f, 0.48f, 0.34f};
-    const std::array<float, 3> roomBFloor = {0.34f, 0.40f, 0.50f};
-    const std::array<float, 3> roomBWall = {0.30f, 0.45f, 0.56f};
-    const std::array<float, 3> roomCFloor = {0.39f, 0.45f, 0.35f};
-    const std::array<float, 3> roomCWall = {0.39f, 0.54f, 0.34f};
-    const std::array<float, 3> hubFloor = {0.42f, 0.40f, 0.36f};
-    const std::array<float, 3> hubWall = {0.54f, 0.42f, 0.30f};
-    const std::array<float, 3> mixFloor = {0.62f, 0.62f, 0.62f};
-    const std::array<float, 3> mixWall = {0.56f, 0.56f, 0.58f};
-    const std::array<float, 3> movingFloor = {0.38f, 0.40f, 0.46f};
-    const std::array<float, 3> movingWall = {0.32f, 0.40f, 0.54f};
-    const std::array<float, 3> routeFloor = {0.34f, 0.42f, 0.38f};
-    const std::array<float, 3> routeWall = {0.28f, 0.46f, 0.42f};
-    const std::array<float, 3> ceiling = {0.36f, 0.38f, 0.44f};
-    const Portal mirror = mirrorSurface();
-    const Portal glass = glassSurface();
-
-    builder.quad(mesh.room, Vec3(-5,0,-5), Vec3(5,0,-5), Vec3(5,0,5), Vec3(-5,0,5), Vec3(0,1,0), roomAFloor);
-    builder.quad(mesh.room, Vec3(-5,3,-5), Vec3(5,3,-5), Vec3(5,3,5), Vec3(-5,3,5), Vec3(0,-1,0), ceiling);
-    builder.quad(mesh.room, Vec3(-5,0,5), Vec3(5,0,5), Vec3(5,3,5), Vec3(-5,3,5), Vec3(0,0,-1), roomAWall);
-    builder.quad(mesh.room, Vec3(-5,0,-5), Vec3(-5,0,5), Vec3(-5,3,5), Vec3(-5,3,-5), Vec3(1,0,0), roomAWall);
-
-    // Both sides of the shared wall are offset from the same plane.
-    builder.quad(mesh.room, Vec3(-5,0,-5), Vec3(-1,0,-5), Vec3(-1,3,-5), Vec3(-5,3,-5), Vec3(0,0,1), roomAWall);
-    builder.quad(mesh.room, Vec3(1,0,-5), Vec3(5,0,-5), Vec3(5,3,-5), Vec3(1,3,-5), Vec3(0,0,1), roomAWall);
-    builder.quad(mesh.room, Vec3(-1,2.6,-5), Vec3(1,2.6,-5), Vec3(1,3,-5), Vec3(-1,3,-5), Vec3(0,0,1), roomAWall);
-    builder.quad(mesh.room, Vec3(-1,0,-5), Vec3(1,0,-5), Vec3(1,0.4,-5), Vec3(-1,0.4,-5), Vec3(0,0,1), roomAWall);
-
-    builder.quad(mesh.room, Vec3(4.99,0,-5), Vec3(4.99,0,-1), Vec3(4.99,3,-1), Vec3(4.99,3,-5), Vec3(-1,0,0), roomAWall);
-    builder.quad(mesh.room, Vec3(4.99,0,1), Vec3(4.99,0,5), Vec3(4.99,3,5), Vec3(4.99,3,1), Vec3(-1,0,0), roomAWall);
-    builder.quad(mesh.room, Vec3(4.99,2.6,-1), Vec3(4.99,2.6,1), Vec3(4.99,3,1), Vec3(4.99,3,-1), Vec3(-1,0,0), roomAWall);
-    builder.quad(mesh.room, Vec3(4.99,0,-1), Vec3(4.99,0.4,-1), Vec3(4.99,0.4,1), Vec3(4.99,0,1), Vec3(-1,0,0), roomAWall);
-
-    builder.quad(mesh.room, Vec3(5,0,-5), Vec3(15,0,-5), Vec3(15,0,5), Vec3(5,0,5), Vec3(0,1,0), roomBFloor);
-    builder.quad(mesh.room, Vec3(5,3,-5), Vec3(15,3,-5), Vec3(15,3,5), Vec3(5,3,5), Vec3(0,-1,0), ceiling);
-    builder.quad(mesh.room, Vec3(5,0,-5), Vec3(15,0,-5), Vec3(15,3,-5), Vec3(5,3,-5), Vec3(0,0,1), roomBWall);
-    builder.quad(mesh.room, Vec3(5,0,5), Vec3(15,0,5), Vec3(15,3,5), Vec3(5,3,5), Vec3(0,0,-1), roomBWall);
-
-    builder.quad(mesh.room, Vec3(5.01,0,-5), Vec3(5.01,0,-1), Vec3(5.01,3,-1), Vec3(5.01,3,-5), Vec3(1,0,0), roomBWall);
-    builder.quad(mesh.room, Vec3(5.01,0,1), Vec3(5.01,0,5), Vec3(5.01,3,5), Vec3(5.01,3,1), Vec3(1,0,0), roomBWall);
-    builder.quad(mesh.room, Vec3(5.01,2.6,-1), Vec3(5.01,2.6,1), Vec3(5.01,3,1), Vec3(5.01,3,-1), Vec3(1,0,0), roomBWall);
-    builder.quad(mesh.room, Vec3(5.01,0,-1), Vec3(5.01,0.4,-1), Vec3(5.01,0.4,1), Vec3(5.01,0,1), Vec3(1,0,0), roomBWall);
-
-    addXWall(
-        builder, mesh.room, 14.99, -5.0, 5.0, 2.0,
-        Vec3(-1,0,0), roomBWall, true);
-
-    builder.quad(mesh.room, Vec3(15,0,-5), Vec3(25,0,-5), Vec3(25,0,5), Vec3(15,0,5), Vec3(0,1,0), roomCFloor);
-    builder.quad(mesh.room, Vec3(15,3,-5), Vec3(25,3,-5), Vec3(25,3,5), Vec3(15,3,5), Vec3(0,-1,0), ceiling);
-    builder.quad(mesh.room, Vec3(15,0,-5), Vec3(25,0,-5), Vec3(25,3,-5), Vec3(15,3,-5), Vec3(0,0,1), roomCWall);
-    builder.quad(mesh.room, Vec3(15,0,5), Vec3(25,0,5), Vec3(25,3,5), Vec3(15,3,5), Vec3(0,0,-1), roomCWall);
-    addXWall(
-        builder, mesh.room, 24.99, -5.0, 5.0, -2.0,
-        Vec3(-1,0,0), roomCWall, true);
-
-    addXWall(
-        builder, mesh.room, 9.99, -5.0, 5.0, 2.0,
-        Vec3(-1,0,0), roomBWall, true);
-    addXWall(
-        builder, mesh.room, 10.01, -5.0, 5.0, 2.0,
-        Vec3(1,0,0), roomBWall, true);
-    addXWall(
-        builder, mesh.room, 19.99, -5.0, 5.0, -2.0,
-        Vec3(-1,0,0), roomCWall, true);
-    addXWall(
-        builder, mesh.room, 20.01, -5.0, 5.0, -2.0,
-        Vec3(1,0,0), roomCWall, true);
-    addRoomShell(
-        builder, mesh.room, 25.01, 34.99, -5.0, 5.0,
-        hubFloor, hubWall, true, true, true, true, 30.0, -2.0, 2.0);
-    addRoomShell(
-        builder, mesh.room, 35.01, 44.99, -5.0, 5.0,
-        mixFloor, mixWall, true, true, false, false, 30.0, 2.0, -2.0);
-    addRoomShell(
-        builder, mesh.room, 45.01, 54.99, -5.0, 5.0,
-        movingFloor, movingWall, true, false, false, false, 30.0, -2.0);
-    addRoomShell(
-        builder, mesh.room, 25.01, 34.99, -14.99, -5.01,
-        routeFloor, routeWall, false, false, false, true);
-    addRoomShell(
-        builder, mesh.room, 25.01, 34.99, 5.01, 14.99,
-        routeFloor, routeWall, false, false, true, false);
-
-    addXWall(
-        builder, mesh.room, 15.01, -5.0, 5.0, 2.0,
-        Vec3(1,0,0), roomCWall, true);
-
-    builder.box(mesh.room, Vec3(-2.2,0.8,-1.2), Vec3(1.0,1.6,1.0), {0.78f,0.32f,0.18f});
-    builder.box(mesh.room, Vec3(12.0,0.45,2.2), Vec3(0.9,0.9,0.9), {0.72f,0.62f,0.20f});
-    builder.box(mesh.room, Vec3(7.5,0.35,2.0), Vec3(2.4,0.7,0.7), {0.42f,0.32f,0.22f});
-    builder.box(mesh.room, Vec3(18.0,1.5,-3.0), Vec3(0.65,3.0,0.65), {0.36f,0.48f,0.30f});
-    builder.box(mesh.room, Vec3(22.0,1.5,-3.0), Vec3(0.65,3.0,0.65), {0.36f,0.48f,0.30f});
-    builder.box(mesh.room, Vec3(18.0,1.5,3.0), Vec3(0.65,3.0,0.65), {0.36f,0.48f,0.30f});
-    builder.box(mesh.room, Vec3(22.0,1.5,3.0), Vec3(0.65,3.0,0.65), {0.36f,0.48f,0.30f});
-    builder.box(mesh.room, Vec3(20.0,0.55,0.0), Vec3(2.8,1.1,1.7), {0.48f,0.42f,0.28f});
-    builder.box(mesh.room, Vec3(20.0,1.65,0.0), Vec3(1.6,1.1,0.9), {0.30f,0.42f,0.26f});
-    builder.box(mesh.room, Vec3(27.5,1.5,-3.0), Vec3(0.6,3.0,0.6), {0.52f,0.38f,0.24f});
-    builder.box(mesh.room, Vec3(32.5,1.5,-3.0), Vec3(0.6,3.0,0.6), {0.52f,0.38f,0.24f});
-    builder.box(mesh.room, Vec3(27.5,1.5,3.0), Vec3(0.6,3.0,0.6), {0.52f,0.38f,0.24f});
-    builder.box(mesh.room, Vec3(32.5,1.5,3.0), Vec3(0.6,3.0,0.6), {0.52f,0.38f,0.24f});
-    builder.box(mesh.room, Vec3(29.0,0.6,0.0), Vec3(1.2,1.2,1.2), {0.62f,0.40f,0.20f});
-    builder.box(mesh.room, Vec3(31.0,0.6,0.0), Vec3(1.2,1.2,1.2), {0.20f,0.42f,0.70f});
-    builder.box(mesh.room, Vec3(30.0,1.1,-10.0), Vec3(1.4,2.2,1.0), {0.52f,0.24f,0.64f});
-    builder.box(mesh.room, Vec3(30.0,0.8,10.0), Vec3(1.4,1.6,1.0), {0.24f,0.62f,0.36f});
-    builder.box(mesh.room, Vec3(48.0,0.7,-2.0), Vec3(2.2,1.4,1.0), {0.72f,0.34f,0.20f});
-    builder.box(mesh.room, Vec3(52.0,1.1,2.0), Vec3(1.0,2.2,1.0), {0.28f,0.48f,0.72f});
-
-    addPanelFrame(
-        builder, mesh.room, mirror, 0.07, 0.09, {0.10f,0.13f,0.17f});
-    builder.quad(
-        mesh.mirrors,
-        portalPoint(mirror, -mirror.halfWidth, -mirror.halfHeight, 0.035),
-        portalPoint(mirror, mirror.halfWidth, -mirror.halfHeight, 0.035),
-        portalPoint(mirror, mirror.halfWidth, mirror.halfHeight, 0.035),
-        portalPoint(mirror, -mirror.halfWidth, mirror.halfHeight, 0.035),
-        Vec3(0,0,1), {0.08f,0.10f,0.13f},
-        0.0f, false, 1.0f, false);
-
-    addPanelFrame(
-        builder, mesh.room, glass, 0.07, 0.09, {0.12f,0.20f,0.24f});
-    builder.quad(
-        mesh.glass,
-        portalPoint(glass, -glass.halfWidth, -glass.halfHeight, 0.035),
-        portalPoint(glass, glass.halfWidth, -glass.halfHeight, 0.035),
-        portalPoint(glass, glass.halfWidth, glass.halfHeight, 0.035),
-        portalPoint(glass, -glass.halfWidth, glass.halfHeight, 0.035),
-        Vec3(1,0,0), {0.30f,0.72f,0.88f},
-        0.0f, false, 0.28f, false);
-
-    for (std::size_t i = 0; i < 2; ++i) {
-        const Portal& portal = portals.portal(i);
-        const Vec3 normal(std::sin(portal.yaw), 0.0, std::cos(portal.yaw));
-        const Vec3 a = portalPoint(portal, -portal.halfWidth, -portal.halfHeight, 0.0);
-        const Vec3 b = portalPoint(portal, portal.halfWidth, -portal.halfHeight, 0.0);
-        const Vec3 c = portalPoint(portal, portal.halfWidth, portal.halfHeight, 0.0);
-        const Vec3 d = portalPoint(portal, -portal.halfWidth, portal.halfHeight, 0.0);
-        const std::size_t firstVertex = mesh.portals.size();
-        builder.quad(
-            mesh.portals, a, b, c, d, normal,
-            {1.0f,1.0f,1.0f}, 0.0f, false, 1.0f, false);
-        if (firstVertex != i * 6) {
-            throw std::runtime_error("Portal mask vertex layout is inconsistent");
-        }
-        addPortalFrame(builder, mesh.room, portal, i);
-    }
-
-    // The open-lab ground is virtualized geometry (see VirtualTerrain below):
-    // it is selected per frame by screen-space error, not baked here.
-
-    const std::array<std::array<float, 3>, 3> skyColors = {{
-        {0.22f, 0.37f, 0.52f},
-        {0.11f, 0.28f, 0.48f},
-        {0.055f, 0.14f, 0.31f}
-    }};
-    const auto skyWall = [&](const Vec3& bottomLeft,
-                             const Vec3& bottomRight,
-                             const Vec3& topRight,
-                             const Vec3& topLeft,
-                             const Vec3& normal) {
-        for (int band = 0; band < 3; ++band) {
-            const double lower = static_cast<double>(band) / 3.0;
-            const double upper = static_cast<double>(band + 1) / 3.0;
-            const auto interpolatePoint = [](const Vec3& a,
-                                             const Vec3& b,
-                                             double t) {
-                return Vec3(
-                    a.x + (b.x - a.x) * t,
-                    a.y + (b.y - a.y) * t,
-                    a.z + (b.z - a.z) * t);
-            };
-            builder.quad(
-                mesh.room,
-                interpolatePoint(bottomLeft, topLeft, lower),
-                interpolatePoint(bottomRight, topRight, lower),
-                interpolatePoint(bottomRight, topRight, upper),
-                interpolatePoint(bottomLeft, topLeft, upper),
-                normal, skyColors[band], 2.0f, false, 1.0f, false);
-        }
-    };
-    const std::array<float, 3> fogFloor = {0.24f, 0.34f, 0.40f};
-    const std::array<float, 3> fogWall = {0.20f, 0.36f, 0.44f};
-    addXWall(
-        builder, mesh.room, 99.99, -18.0, 18.0, 0.0,
-        Vec3(-1, 0, 0), fogWall, true);
-    builder.quad(
-        mesh.room,
-        Vec3(99.99, 3, -18), Vec3(99.99, 3, 18),
-        Vec3(99.99, 18, 18), Vec3(99.99, 18, -18),
-        Vec3(-1, 0, 0), skyColors[0], 2.0f, false, 1.0f, false);
-    // Sky walls reach below the lowest terrain point so no gap shows at the horizon.
-    skyWall(
-        Vec3(60, -0.6, 18), Vec3(60, -0.6, -18),
-        Vec3(60, 18, -18), Vec3(60, 18, 18), Vec3(1, 0, 0));
-    skyWall(
-        Vec3(60, -0.6, 18), Vec3(100, -0.6, 18),
-        Vec3(100, 18, 18), Vec3(60, 18, 18), Vec3(0, 0, -1));
-    skyWall(
-        Vec3(100, -0.6, -18), Vec3(60, -0.6, -18),
-        Vec3(60, 18, -18), Vec3(100, 18, -18), Vec3(0, 0, 1));
-    builder.quad(
-        mesh.room,
-        Vec3(60, 18, -18), Vec3(100, 18, -18),
-        Vec3(100, 18, 18), Vec3(60, 18, 18),
-        Vec3(0, -1, 0), skyColors[2], 2.0f, false, 1.0f, false);
-
-    builder.box(mesh.room, Vec3(74, 0.9, -2), Vec3(2.0, 1.8, 2.0), {0.68f, 0.24f, 0.16f});
-    builder.box(mesh.room, Vec3(78, 0.7, 3), Vec3(1.4, 1.4, 1.4), {0.16f, 0.45f, 0.72f});
-    builder.box(
-        mesh.room, Vec3(87, 1.2, 1), Vec3(2.2, 2.4, 2.2),
-        {0.62f, 0.58f, 0.42f}, 0.0f, 0.82f);
-    builder.box(mesh.room, Vec3(93, 0.65, -4), Vec3(1.3, 1.3, 1.3), {0.42f, 0.66f, 0.28f});
-    builder.box(
-        mesh.room, Vec3(82, 2.0, -1), Vec3(0.28, 2.4, 0.28),
-        {0.06f, 0.85f, 1.4f}, 1.0f);
-    // (The fake sun billboard is gone: the sun is a SunLight + sky dome disc.)
-
-    addRoomShell(
-        builder, mesh.room, 100.01, 109.99, -5.0, 5.0,
-        fogFloor, fogWall, true, false, false, false, 0.0, 0.0);
-    builder.box(
-        mesh.room, Vec3(103.2, 0.75, -1.6), Vec3(1.2, 1.5, 1.2),
-        {0.48f, 0.30f, 0.18f});
-    builder.box(
-        mesh.room, Vec3(107.0, 1.0, 1.6), Vec3(1.2, 2.0, 1.2),
-        {0.18f, 0.42f, 0.58f});
-    builder.box(
-        mesh.room, Vec3(108.4, 2.65, 0.0), Vec3(0.10, 0.08, 3.2),
-        {0.10f, 0.90f, 1.5f}, 1.0f);
-
-    return mesh;
 }
 
 struct LightingOccluder {
@@ -2473,154 +1732,6 @@ void applySurfaceLighting(
     }
 }
 
-std::array<std::uint8_t, 7> glyphPattern(char character) {
-    switch (character) {
-    case 'A': return {14,17,17,31,17,17,17};
-    case 'B': return {30,17,17,30,17,17,30};
-    case 'C': return {14,17,16,16,16,17,14};
-    case 'D': return {30,17,17,17,17,17,30};
-    case 'E': return {31,16,16,30,16,16,31};
-    case 'F': return {31,16,16,30,16,16,16};
-    case 'G': return {14,17,16,23,17,17,15};
-    case 'H': return {17,17,17,31,17,17,17};
-    case 'I': return {14,4,4,4,4,4,14};
-    case 'J': return {7,2,2,2,18,18,12};
-    case 'K': return {17,18,20,24,20,18,17};
-    case 'L': return {16,16,16,16,16,16,31};
-    case 'M': return {17,27,21,21,17,17,17};
-    case 'N': return {17,25,21,19,17,17,17};
-    case 'O': return {14,17,17,17,17,17,14};
-    case 'P': return {30,17,17,30,16,16,16};
-    case 'Q': return {14,17,17,17,21,18,13};
-    case 'R': return {30,17,17,30,20,18,17};
-    case 'S': return {15,16,16,14,1,1,30};
-    case 'T': return {31,4,4,4,4,4,4};
-    case 'U': return {17,17,17,17,17,17,14};
-    case 'V': return {17,17,17,17,17,10,4};
-    case 'W': return {17,17,17,21,21,21,10};
-    case 'X': return {17,17,10,4,10,17,17};
-    case 'Y': return {17,17,10,4,4,4,4};
-    case 'Z': return {31,1,2,4,8,16,31};
-    case '0': return {14,17,19,21,25,17,14};
-    case '1': return {4,12,4,4,4,4,14};
-    case '2': return {14,17,1,2,4,8,31};
-    case '3': return {30,1,1,14,1,1,30};
-    case '4': return {2,6,10,18,31,2,2};
-    case '5': return {31,16,16,30,1,1,30};
-    case '6': return {14,16,16,30,17,17,14};
-    case '7': return {31,1,2,4,8,8,8};
-    case '8': return {14,17,17,14,17,17,14};
-    case '9': return {14,17,17,15,1,1,14};
-    case ':': return {0,4,4,0,4,4,0};
-    case '+': return {0,4,4,31,4,4,0};
-    case '|': return {4,4,4,4,4,4,4};
-    case '-': return {0,0,0,31,0,0,0};
-    default: return {0,0,0,0,0,0,0};
-    }
-}
-
-void appendScreenQuad(
-    std::vector<Vertex>& output,
-    double x0,
-    double y0,
-    double x1,
-    double y1,
-    std::uint32_t width,
-    std::uint32_t height,
-    const std::array<float, 3>& color) {
-    const float left = static_cast<float>(2.0 * x0 / width - 1.0);
-    const float right = static_cast<float>(2.0 * x1 / width - 1.0);
-    const float top = static_cast<float>(2.0 * y0 / height - 1.0);
-    const float bottom = static_cast<float>(2.0 * y1 / height - 1.0);
-    const auto vertex = [&](float x, float y) {
-        Vertex result = {};
-        result.position[0] = x;
-        result.position[1] = y;
-        result.position[2] = 0.0f;
-        result.normal[1] = 1.0f;
-        result.color[0] = color[0];
-        result.color[1] = color[1];
-        result.color[2] = color[2];
-        result.emissive = 1.0f;
-        result.alpha = 1.0f;
-        result.roomId = -1.0f;
-        output.push_back(result);
-    };
-    vertex(left, top);
-    vertex(right, top);
-    vertex(right, bottom);
-    vertex(left, top);
-    vertex(right, bottom);
-    vertex(left, bottom);
-}
-
-void appendScreenText(
-    std::vector<Vertex>& output,
-    const std::string& text,
-    double x,
-    double y,
-    double pixelSize,
-    std::uint32_t width,
-    std::uint32_t height,
-    const std::array<float, 3>& color) {
-    double cursor = x;
-    for (char character : text) {
-        const auto pattern = glyphPattern(character);
-        for (int row = 0; row < 7; ++row) {
-            for (int column = 0; column < 5; ++column) {
-                if ((pattern[row] & (1u << (4 - column))) == 0) continue;
-                const double left = cursor + column * pixelSize;
-                const double top = y + row * pixelSize;
-                appendScreenQuad(
-                    output, left, top, left + pixelSize, top + pixelSize,
-                    width, height, color);
-            }
-        }
-        cursor += pixelSize * 6.0;
-    }
-}
-
-std::vector<Vertex> buildOverlayMesh(
-    const Scene& scene,
-    int fps,
-    std::uint32_t width,
-    std::uint32_t height,
-    const std::string& extraStatus = std::string()) {
-    std::vector<Vertex> vertices;
-    const std::array<float, 3> panel = {0.025f, 0.035f, 0.055f};
-    const std::array<float, 3> textColor = {0.92f, 0.95f, 1.0f};
-    const std::uint32_t panelWidth = std::min<std::uint32_t>(width - 16, 1040);
-    const std::uint32_t panelHeight = scene.helpVisible() ? 110 : 25;
-    appendScreenQuad(
-        vertices, 8, 8, 8 + panelWidth, 8 + panelHeight,
-        width, height, panel);
-
-    appendScreenText(
-        vertices,
-        "FPS " + std::to_string(fps) + " | MAP " + scene.zoneName() +
-            " | VIEW " + scene.debugViewName() + extraStatus,
-        14, 12, 1.5, width, height, textColor);
-    if (scene.helpVisible()) {
-        appendScreenText(
-            vertices, "F1 HIDE | WASD MOVE | MOUSE LOOK",
-            14, 34, 1.5, width, height, textColor);
-        appendScreenText(
-            vertices, "SPACE UP | CTRL DOWN | BRACKETS EXPOSURE | ESC EXIT",
-            14, 50, 1.5, width, height, textColor);
-        appendScreenText(
-            vertices,
-            "PBR: ROUGHNESS / METAL | HEIGHT / MASK / TRANSMISSION | HDR + ACES",
-            14, 66, 1.5, width, height, textColor);
-        appendScreenText(
-            vertices, "1 PORTALS | 2 OPEN | F FOG | F7 TAAU VIEW | F8 FXAA | R RES | WHEEL VIEW",
-            14, 82, 1.5, width, height, textColor);
-        appendScreenText(
-            vertices, "TAAU SPLIT: INPUT LEFT | RESOLVED RIGHT | MOTION MAGENTA = INVALID",
-            14, 98, 1.5, width, height, textColor);
-    }
-    return vertices;
-}
-
 std::vector<Vertex> buildDynamicSceneMesh(
     const Scene& scene,
     const SurfaceLightingState& lighting,
@@ -2795,6 +1906,7 @@ struct VulkanRenderer::Impl {
     bool fxaaToggleKeyWasDown = false;
     std::uint32_t taauDebugMode = 0;
     bool fxaaEnabled = false;
+    bool editorViewportEnabled = false;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
@@ -4246,6 +3358,22 @@ struct VulkanRenderer::Impl {
         terrainMesh.build(positions, indices);
     }
 
+    VkExtent2D cameraProjectionExtent() const {
+        if (!editorViewportEnabled || extent.width == 0 || extent.height == 0) {
+            return renderExtent;
+        }
+        const EditorLayout layout = EditorLayout::compute(
+            static_cast<int>(extent.width), static_cast<int>(extent.height));
+        const float scaleX = static_cast<float>(renderExtent.width) / extent.width;
+        const float scaleY = static_cast<float>(renderExtent.height) / extent.height;
+        return {
+            std::max(1u, static_cast<std::uint32_t>(
+                std::lround(layout.viewport.width * scaleX))),
+            std::max(1u, static_cast<std::uint32_t>(
+                std::lround(layout.viewport.height * scaleY)))
+        };
+    }
+
     // Selects the clusters whose projected error fits the pixel threshold and
     // expands them into the room-8 dynamic vertex stream.
     void updateVirtualTerrain(const Scene& scene) {
@@ -4257,28 +3385,28 @@ struct VulkanRenderer::Impl {
         }
         const Vec3& position = scene.cameraPosition();
         const Quat& rotation = scene.cameraRotation();
+        const VkExtent2D projection = cameraProjectionExtent();
         const double moved = qmath::length(
             qmath::sub(position, terrainCameraPosition));
         const double turned = Quat::angleBetween(rotation, terrainCameraRotation);
         if (!terrainVertices.empty() && moved < 0.05 && turned < 0.008 &&
-            terrainExtentWidth == extent.width &&
-            terrainExtentHeight == extent.height) {
+            terrainExtentWidth == projection.width &&
+            terrainExtentHeight == projection.height) {
             return;
         }
         terrainCameraPosition = position;
         terrainCameraRotation = rotation;
-        terrainExtentWidth = extent.width;
-        terrainExtentHeight = extent.height;
+        terrainExtentWidth = projection.width;
+        terrainExtentHeight = projection.height;
 
         vgeo::View view;
         view.cameraPosition = {static_cast<float>(position.x),
                                static_cast<float>(position.y),
                                static_cast<float>(position.z)};
         const Mat4 viewProjection = makeViewProjection(
-            position, scene.cameraFrame(),
-            renderExtent.width, renderExtent.height);
+            position, scene.cameraFrame(), projection.width, projection.height);
         view.frustum = vgeo::extractFrustumPlanes(viewProjection.values);
-        view.focalPixels = 0.5f * static_cast<float>(renderExtent.height) /
+        view.focalPixels = 0.5f * static_cast<float>(projection.height) /
             std::tan(PI / 6.0f);
         view.pixelErrorThreshold = 1.0f;
         view.nearPlane = CAMERA_NEAR_PLANE;
@@ -4390,9 +3518,10 @@ struct VulkanRenderer::Impl {
         if (scene.map() == TestMap::OpenLighting) return {8, 9};
         std::array<bool, MAX_RENDER_ROOMS> visible = {};
         const CameraFrame camera = scene.cameraFrame();
-        const Mat4 mainViewProjection = makeViewProjection(
-            scene.cameraPosition(), camera,
-            renderExtent.width, renderExtent.height);
+        const VkExtent2D projection = cameraProjectionExtent();
+        const Mat4 mainViewProjection =
+            makeViewProjection(scene.cameraPosition(), camera,
+                               projection.width, projection.height);
         const auto markFrustumRooms = [&](const Mat4& viewProjection) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 if (roomIntersectsFrustum(
@@ -4416,7 +3545,7 @@ struct VulkanRenderer::Impl {
             };
             markFrustumRooms(makeViewProjection(
                 reflectedPosition, reflectedCamera,
-                renderExtent.width, renderExtent.height));
+                projection.width, projection.height));
         }
 
         for (std::size_t i = 0; i < 2; ++i) {
@@ -4431,7 +3560,7 @@ struct VulkanRenderer::Impl {
             };
             markFrustumRooms(makeViewProjection(
                 remotePosition, remoteCamera,
-                renderExtent.width, renderExtent.height));
+                projection.width, projection.height));
         }
 
         const int currentRoom = roomForPosition(scene.cameraPosition());
@@ -4537,7 +3666,8 @@ struct VulkanRenderer::Impl {
     void updateOverlay(
         const Scene& scene,
         int fps,
-        std::size_t frameIndex) {
+        std::size_t frameIndex,
+        const EditorOverlayModel* editorOverlay) {
         std::string extra = " | RES " +
             std::string(INTERNAL_RENDER_SCALE_LABELS[internalRenderScaleIndex]) +
             " R | TAAU ";
@@ -4557,8 +3687,8 @@ struct VulkanRenderer::Impl {
                 std::to_string(terrainStats.triangles) + "/" +
                 std::to_string(terrainStats.totalTriangles) + " TRIS";
         }
-        const std::vector<Vertex> overlay = buildOverlayMesh(
-            scene, fps, extent.width, extent.height, extra);
+        const std::vector<Vertex> overlay = VulkanRendererInternal::buildOverlayMesh(
+            scene, fps, extent.width, extent.height, extra, editorOverlay);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -5921,6 +5051,7 @@ struct VulkanRenderer::Impl {
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
         const Scene& scene) {
+        const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx =
             static_cast<std::uint32_t>(taaFrameCounter % taauHistory.size());
         const std::uint32_t writeIdx = 1u - readIdx;
@@ -5948,7 +5079,7 @@ struct VulkanRenderer::Impl {
             ? cameraMotionCompensation(
                 scene.cameraPosition(), scene.cameraFrame(),
                 temporalPreviousPosition, temporalPreviousCamera,
-                renderExtent)
+                renderExtent, projection)
             : std::array<float, 2>{0.0f, 0.0f};
         pendingCameraCompensationX = currentCameraCompensation[0];
         pendingCameraCompensationY = currentCameraCompensation[1];
@@ -6004,12 +5135,12 @@ struct VulkanRenderer::Impl {
 
         const Mat4 mainViewProjection = applyJitter(makeViewProjection(
             scene.cameraPosition(), scene.cameraFrame(),
-            renderExtent.width, renderExtent.height),
+            projection.width, projection.height),
             jitterX, jitterY, renderExtent,
             currentCameraCompensation[0], currentCameraCompensation[1]);
         const Mat4 previousMainViewProjection = applyJitter(makeViewProjection(
             temporalPreviousPosition, temporalPreviousCamera,
-            renderExtent.width, renderExtent.height),
+            projection.width, projection.height),
             previousJitterX, previousJitterY, renderExtent,
             previousCameraCompensationX, previousCameraCompensationY);
         std::array<Mat4, MAX_PREV_MVP_PASSES> framePrevMvps = {};
@@ -6127,7 +5258,7 @@ struct VulkanRenderer::Impl {
             const Mat4 mirrorViewProjection = applyJitter(
                 makeViewProjection(
                     reflectedPosition, reflectedCamera,
-                    renderExtent.width, renderExtent.height),
+                    projection.width, projection.height),
                 jitterX, jitterY, renderExtent,
                 currentCameraCompensation[0], currentCameraCompensation[1]);
             const Vec3 previousReflectedPosition =
@@ -6140,7 +5271,7 @@ struct VulkanRenderer::Impl {
             const Mat4 previousMirrorViewProjection = applyJitter(
                 makeViewProjection(
                     previousReflectedPosition, previousReflectedCamera,
-                    renderExtent.width, renderExtent.height),
+                    projection.width, projection.height),
                 previousJitterX, previousJitterY, renderExtent,
                 previousCameraCompensationX, previousCameraCompensationY);
             framePrevMvps[1] = previousMirrorViewProjection;
@@ -6217,7 +5348,7 @@ struct VulkanRenderer::Impl {
             };
             const Mat4 remoteViewProjection = applyJitter(makeViewProjection(
                 remotePosition, remoteCamera,
-                renderExtent.width, renderExtent.height),
+                projection.width, projection.height),
                 jitterX, jitterY, renderExtent,
                 currentCameraCompensation[0], currentCameraCompensation[1]);
             const Vec3 previousRemotePosition =
@@ -6230,7 +5361,7 @@ struct VulkanRenderer::Impl {
             const Mat4 previousRemoteViewProjection = applyJitter(
                 makeViewProjection(
                     previousRemotePosition, previousRemoteCamera,
-                    renderExtent.width, renderExtent.height),
+                    projection.width, projection.height),
                 previousJitterX, previousJitterY, renderExtent,
                 previousCameraCompensationX, previousCameraCompensationY);
             const std::uint32_t portalPassIndex =
@@ -6333,10 +5464,27 @@ struct VulkanRenderer::Impl {
             &fxaaDescriptorSets[writeIdx],
             0,
             nullptr);
+        const EditorLayout editorLayout = EditorLayout::compute(
+            static_cast<int>(extent.width), static_cast<int>(extent.height));
+        const EditorRect viewportRect = editorViewportEnabled
+            ? editorLayout.viewport
+            : EditorRect{0, 0, static_cast<int>(extent.width),
+                        static_cast<int>(extent.height)};
         const PostProcessPushConstants postProcessConstants = {
             static_cast<float>(scene.exposure()),
             taauDebugMode,
-            fxaaEnabled ? 1u : 0u
+            fxaaEnabled ? 1u : 0u,
+            editorViewportEnabled ? 1u : 0u,
+            {
+                static_cast<float>(viewportRect.x) /
+                    static_cast<float>(extent.width),
+                static_cast<float>(viewportRect.y) /
+                    static_cast<float>(extent.height),
+                static_cast<float>(viewportRect.width) /
+                    static_cast<float>(extent.width),
+                static_cast<float>(viewportRect.height) /
+                    static_cast<float>(extent.height)
+            }
         };
         vkCmdPushConstants(
             commandBuffer,
@@ -6397,8 +5545,10 @@ struct VulkanRenderer::Impl {
         const Scene& scene,
         int framebufferWidth,
         int framebufferHeight,
-        int fps) {
+        int fps,
+        const EditorOverlayModel* editorOverlay) {
         if (!initialized || framebufferWidth <= 0 || framebufferHeight <= 0) return;
+        editorViewportEnabled = editorOverlay && editorOverlay->visible;
 
         const bool resolutionKeyDown =
             glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
@@ -6470,7 +5620,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(scene, currentFrame);
         refreshEnvironment(scene);
         updateLightingBuffer(scene, currentFrame);
-        updateOverlay(scene, fps, currentFrame);
+        updateOverlay(scene, fps, currentFrame, editorOverlay);
         recordCommands(frame.commandBuffer, imageIndex, scene);
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
@@ -6533,6 +5683,7 @@ void VulkanRenderer::draw(
     const Scene& scene,
     int framebufferWidth,
     int framebufferHeight,
-    int fps) {
-    impl_->draw(scene, framebufferWidth, framebufferHeight, fps);
+    int fps,
+    const EditorOverlayModel* editorOverlay) {
+    impl_->draw(scene, framebufferWidth, framebufferHeight, fps, editorOverlay);
 }

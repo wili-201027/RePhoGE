@@ -42,7 +42,7 @@ CameraFrame legacyFrame(double yaw, double pitch, const Vec3& upValue) {
 
 int main() {
     // Basic algebra.
-    const Quat q = Quat::fromAxisAngle(Vec3(0, 1, 0), M_PI / 2);
+    const Quat q = Quat::fromAxisAngle(Vec3(0, 1, 0), std::acos(-1.0) / 2);
     assert(closeV(q.rotate(Vec3(1, 0, 0)), Vec3(0, 0, -1)));
     assert(close(q.lengthSquared(), 1.0));
     assert(closeV((q * q.inverse()).rotate(Vec3(1, 2, 3)), Vec3(1, 2, 3)));

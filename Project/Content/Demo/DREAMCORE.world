@@ -1,0 +1,77 @@
+RePhoGE-World 1
+[World]
+name=DREAMCORE
+skyRoomMask=511
+
+[SunLight]
+name=DreamcoreSun
+enabled=true
+castShadows=true
+color=1 0.88 0.72
+intensity=3
+room=0
+role=1
+position=0 25 0
+rotation=0.7071067812 0.7071067812 0 0
+angularDiameterDeg=1.2
+autoColorFromElevation=false
+
+[PointLight]
+name=ImpactLaneLight
+enabled=true
+castShadows=true
+color=0.2 0.55 1
+intensity=12
+room=8
+role=2
+position=82 2 0
+rotation=1 0 0 0
+radius=16
+sourceRadius=0.75
+
+[SpotLight]
+name=InteractionLaneLight
+enabled=true
+castShadows=true
+color=1 0.3 0.12
+intensity=10
+room=8
+role=3
+position=90 4 0
+rotation=0.9238795325 0.3826834324 0 0
+radius=20
+sourceRadius=0.25
+innerAngleDeg=18
+outerAngleDeg=32
+
+[SkyDomeLight]
+name=DreamcoreSky
+enabled=true
+intensity=1
+sunDirection=0.3 0.8 -0.5
+sunColor=1 0.92 0.78
+sunDiscIntensity=18
+sunAngularDiameterDeg=1.6
+showSunDisc=true
+autoFromSun=true
+zenithColor=0.1 0.26 0.62
+horizonColor=0.55 0.7 0.9
+groundColor=0.08 0.07 0.055
+horizonSharpness=0.45
+mieStrength=0.12
+
+[FogVolume]
+name=ImpactLaneFog
+enabled=true
+room=8
+type=Height
+density=0.2
+heightFalloff=0.8
+baseHeight=0
+start=2
+end=30
+thickness=1.5
+albedo=0.62 0.74 0.82
+absorption=0
+anisotropy=0.35
+ambientScatter=1

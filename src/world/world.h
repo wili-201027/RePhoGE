@@ -9,6 +9,7 @@
 
 #include "lighting/Environment.h"
 
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <map>
@@ -31,8 +32,8 @@ public:
 
     // ---- creation / removal -----------------------------------------------
     bool addObject(const std::string& className, const std::string& objectName) {
+        if (!validObjectName(objectName) || hasObjectName(objectName)) return false;
         if (auto light = lighting::createLight(className)) {
-            if (environment.findLight(objectName)) return false;
             light->name = objectName;
             environment.addLight(std::move(light));
             return touch();
@@ -78,9 +79,13 @@ public:
         Reflectable* o = find(objectName);
         return o ? o->properties() : std::vector<Property>();
     }
-    bool setObjectProperty(const std::string& objectName, const std::string& property, const std::string& value) {
+    bool setObjectProperty(const std::string& objectName, const std::string& property,
+                           const std::string& value,
+                           MutationContext context = MutationContext::Editor) {
+        if (context != MutationContext::Editor && context != MutationContext::Runtime)
+            return false;
         Reflectable* o = find(objectName);
-        if (!o || !o->setProperty(property, value)) return false;
+        if (!o || !o->setProperty(property, value, context)) return false;
         const lighting::SkyLight* sky = environment.skyLight();
         if (static_cast<const Reflectable*>(sky) == o) {
             environment.markSkyDirty();            // re-bake environment maps
@@ -115,7 +120,7 @@ public:
     // Returns false (leaving the world untouched) if the file is malformed.
     bool deserialize(std::istream& in) {
         std::string line;
-        if (!std::getline(in, line) || line.rfind("RePhoGE-World", 0) != 0) return false;
+        if (!std::getline(in, line) || line != "RePhoGE-World 1") return false;
         lighting::Environment loaded;
         std::string worldName = name;
         std::uint32_t mask = 0xFFFFFFFFu;
@@ -132,6 +137,7 @@ public:
                 if (auto light = lighting::createLight(section)) {
                     current = loaded.addLight(std::move(light));
                 } else if (auto sky = lighting::createSkyLight(section)) {
+                    if (pendingSky) return false;
                     pendingSky = std::move(sky);
                     current = pendingSky.get();
                 } else if (section == "FogVolume") {
@@ -146,12 +152,24 @@ public:
             const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
             if (section == "World") {
                 if (key == "name") worldName = value;
-                else if (key == "skyRoomMask") mask = static_cast<std::uint32_t>(std::strtoul(value.c_str(), nullptr, 10));
+                else if (key == "skyRoomMask") {
+                    std::istringstream parser(value);
+                    std::uint64_t parsed = 0;
+                    if (!(parser >> parsed) || parsed > 0xFFFFFFFFu) return false;
+                    parser >> std::ws;
+                    if (!parser.eof()) return false;
+                    mask = static_cast<std::uint32_t>(parsed);
+                } else {
+                    return false;
+                }
             } else if (current) {
-                current->setProperty(key, value);  // unknown/invalid keys are ignored
+                if (!current->setLoadedProperty(key, value)) return false;
+            } else {
+                return false;
             }
         }
         if (pendingSky) loaded.setSkyLight(std::move(pendingSky), mask);
+        if (!validObjectName(worldName) || hasDuplicateNames(loaded)) return false;
         environment = std::move(loaded);
         name = worldName;
         touch();
@@ -165,6 +183,29 @@ public:
 private:
     std::uint64_t revision_ = 1;
     bool touch() { ++revision_; return true; }
+    static bool validObjectName(const std::string& objectName) {
+        return !objectName.empty() &&
+            std::none_of(objectName.begin(), objectName.end(), [](unsigned char c) {
+                return c < 0x20 || c == 0x7f;
+            });
+    }
+    bool hasObjectName(const std::string& objectName) const {
+        for (const ObjectInfo& object : objects()) if (object.name == objectName) return true;
+        return false;
+    }
+    static bool hasDuplicateNames(const lighting::Environment& candidate) {
+        std::vector<std::string> names;
+        const auto addName = [&names](const std::string& candidateName) {
+            if (!validObjectName(candidateName)) return false;
+            for (const std::string& name : names) if (name == candidateName) return false;
+            names.push_back(candidateName);
+            return true;
+        };
+        for (const auto& light : candidate.lights()) if (!addName(light->name)) return true;
+        if (candidate.skyLight() && !addName(candidate.skyLight()->name)) return true;
+        for (const auto& fog : candidate.fogVolumes()) if (!addName(fog->name)) return true;
+        return false;
+    }
     std::uint32_t skyMaskOrAll() const {
         return environment.skyRoomMask() ? environment.skyRoomMask() : 0xFFFFFFFFu;
     }
