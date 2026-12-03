@@ -2,8 +2,23 @@ MD/*
 Build/*
 build-shadowfix/*
 
+Editor/**/bin/
+Editor/**/obj/
+Editor/.vs/
+
 src/TFFSEL/Binaries/*
 src/TFFSEL/Config/*
 src/TFFSEL/Intermediate/*
 src/TFFSEL/TFFSEL.uplugin
 src/TFFSEL/Source/TFFSELRuntime/TFFSELRuntime.Build.cs
+
+Project/Content/*
+!Project/Content/Demo/
+!Project/Content/Demo/**
+
+Project/Bins/*
+!Project/Bins/.gitkeep
+Project/Saved/*
+!Project/Saved/.gitkeep
+Project/Temp/*
+!Project/Temp/.gitkeep

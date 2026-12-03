@@ -161,7 +161,7 @@ public:
 
     void collectProperties(std::vector<Property>& out) override {
         using namespace reflect;
-        out.push_back(stringProp("name", &name, "Fog"));
+        out.push_back(identityProp("name", &name, "Fog"));
         out.push_back(boolProp("enabled", &enabled, "Fog"));
         out.push_back(intProp("room", &room, 0, 63, "Fog"));
         out.push_back(enumProp("type",

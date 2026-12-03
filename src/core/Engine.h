@@ -15,6 +15,8 @@ using EntityID = std::size_t;
 struct GLFWwindow;
 class Scene;
 class VulkanRenderer;
+class EditorSession;
+class EditorInput;
 
 class Engine {
 public:
@@ -65,6 +67,8 @@ private:
     EntityID m_nextEntityID = 0;
     GLFWwindow* window_ = nullptr;
     std::unique_ptr<Scene> scene_;
+    std::unique_ptr<EditorSession> editorSession_;
+    std::unique_ptr<EditorInput> editorInput_;
     std::unique_ptr<VulkanRenderer> renderer_;
     double fixedStepAccumulator_ = 0.0;
     double fpsLastUpdate_ = 0.0;

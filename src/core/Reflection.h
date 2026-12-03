@@ -7,6 +7,7 @@
 
 #include "math/Quat.h"
 
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <sstream>
@@ -14,6 +15,7 @@
 #include <vector>
 
 enum class PropertyType { Bool, Int, Float, String, Vec3, Color, Quat, Enum };
+enum class MutationContext { Editor, Runtime, Load };
 
 struct Property {
     std::string name;
@@ -23,6 +25,9 @@ struct Property {
     double maximum = 0.0;
     std::vector<std::string> options;  // Enum
     bool derived = false;              // computed from another property (skip when saving)
+    bool editorWritable = true;
+    bool runtimeWritable = true;
+    std::string readOnlyReason;
     std::function<std::string()> get;
     std::function<bool(const std::string&)> set;
 };
@@ -38,7 +43,9 @@ inline std::string fmt(double v) {
 inline bool parseDouble(const std::string& s, double& out) {
     char* end = nullptr;
     const double v = std::strtod(s.c_str(), &end);
-    if (end == s.c_str()) return false;
+    if (end == s.c_str() || !std::isfinite(v)) return false;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') ++end;
+    if (*end != '\0') return false;
     out = v;
     return true;
 }
@@ -49,7 +56,8 @@ inline bool parseList(const std::string& s, double* out, int count) {
         if (!(in >> token)) return false;
         if (!parseDouble(token, out[i])) return false;
     }
-    return true;
+    std::string extra;
+    return !(in >> extra);
 }
 inline std::string fmtVec3(const Vec3& v) {
     return fmt(v.x) + " " + fmt(v.y) + " " + fmt(v.z);
@@ -87,6 +95,8 @@ inline Property intProp(const std::string& name, int* ref, int lo, int hi,
     p.get = [ref] { return std::to_string(*ref); };
     p.set = [ref, lo, hi](const std::string& s) {
         double v; if (!parseDouble(s, v)) return false;
+        if (std::floor(v) != v) return false;
+        v = v < lo ? lo : (v > hi ? hi : v);
         const int i = static_cast<int>(v);
         *ref = i < lo ? lo : (i > hi ? hi : i);
         return true;
@@ -97,6 +107,14 @@ inline Property stringProp(const std::string& name, std::string* ref, const std:
     Property p; p.name = name; p.type = PropertyType::String; p.category = cat;
     p.get = [ref] { return *ref; };
     p.set = [ref](const std::string& s) { *ref = s; return true; };
+    return p;
+}
+inline Property identityProp(const std::string& name, std::string* ref,
+                             const std::string& cat = "") {
+    Property p = stringProp(name, ref, cat);
+    p.editorWritable = false;
+    p.runtimeWritable = false;
+    p.readOnlyReason = "Object identity is managed by the content system";
     return p;
 }
 inline Property vec3Prop(const std::string& name, Vec3* ref, const std::string& cat = "",
@@ -171,15 +189,30 @@ public:
         collectProperties(out);
         return out;
     }
-    bool setProperty(const std::string& name, const std::string& value) {
+    bool setProperty(const std::string& name, const std::string& value,
+                     MutationContext context = MutationContext::Editor) {
+        if (context != MutationContext::Editor && context != MutationContext::Runtime)
+            return false;
         for (Property& p : properties()) {
-            if (p.name == name) return p.set(value);
+            if (p.name != name) continue;
+            if (context == MutationContext::Editor && !p.editorWritable) return false;
+            if (context == MutationContext::Runtime && !p.runtimeWritable) return false;
+            return p.set(value);
         }
         return false;
     }
     bool getProperty(const std::string& name, std::string& value) {
         for (Property& p : properties()) {
             if (p.name == name) { value = p.get(); return true; }
+        }
+        return false;
+    }
+
+private:
+    friend class World;
+    bool setLoadedProperty(const std::string& name, const std::string& value) {
+        for (Property& p : properties()) {
+            if (p.name == name) return p.set(value);
         }
         return false;
     }

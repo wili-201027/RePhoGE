@@ -4,6 +4,7 @@
 
 struct GLFWwindow;
 class Scene;
+struct EditorOverlayModel;
 
 class VulkanRenderer {
 public:
@@ -18,7 +19,8 @@ public:
         const Scene& scene,
         int framebufferWidth,
         int framebufferHeight,
-        int fps);
+        int fps,
+        const EditorOverlayModel* editorOverlay = nullptr);
 
 private:
     struct Impl;

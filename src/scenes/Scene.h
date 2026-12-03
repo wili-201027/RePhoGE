@@ -63,7 +63,19 @@ public:
     void processInput(GLFWwindow* window, double dt);
     void onMouseMove(double x, double y);
     void onScroll(double yOffset);
+    void setCameraMouseLookEnabled(bool enabled) {
+        cameraMouseLookEnabled_ = enabled;
+        pendingMouseDeltaX_ = 0.0;
+        pendingMouseDeltaY_ = 0.0;
+        firstMouseSample_ = true;
+    }
     void setMap(TestMap map);
+    void setEditorEnvironment(lighting::Environment* environment) {
+        editorEnvironment_ = environment;
+        pendingMouseDeltaX_ = 0.0;
+        pendingMouseDeltaY_ = 0.0;
+        firstMouseSample_ = true;
+    }
 
     const Vec3& cameraPosition() const { return cameraPosition_; }
     const Quat& cameraRotation() const { return cameraRotation_; }
@@ -86,14 +98,22 @@ public:
         return environment(map_);
     }
     const lighting::Environment& environment(TestMap map) const {
+        if (map == TestMap::OpenLighting && editorEnvironment_)
+            return *editorEnvironment_;
         return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
     }
     lighting::Environment& editableEnvironment(TestMap map) {
+        if (map == TestMap::OpenLighting && editorEnvironment_)
+            return *editorEnvironment_;
         return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
     }
     // Cycles the fog density model of the fog chamber (key F).
     void cycleChamberFog();
     lighting::FogDensityType chamberFogType() const {
+        if (editorEnvironment_) {
+            const lighting::FogVolume* fog = editorEnvironment_->fogForRoom(8);
+            return fog ? fog->type : lighting::FogDensityType::None;
+        }
         return chamberFog_ ? chamberFog_->type : lighting::FogDensityType::None;
     }
     const char* zoneName() const;
@@ -112,6 +132,7 @@ private:
     double lastMouseX_ = 0.0;
     double lastMouseY_ = 0.0;
     bool firstMouseSample_ = true;
+    bool cameraMouseLookEnabled_ = true;
     double pendingMouseDeltaX_ = 0.0;
     double pendingMouseDeltaY_ = 0.0;
     double exposure_ = 1.0;
@@ -130,6 +151,7 @@ private:
     void buildEnvironments();
     lighting::Environment portalEnvironment_;  // no sky light: lit only by its lights
     lighting::Environment labEnvironment_;     // sun + sky dome + fog chamber
+    lighting::Environment* editorEnvironment_ = nullptr;
     lighting::FogVolume* chamberFog_ = nullptr;
     lighting::SpotLight* chamberSweep_ = nullptr;
     Quat chamberSweepBase_;

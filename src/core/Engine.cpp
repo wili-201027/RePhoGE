@@ -1,14 +1,24 @@
 #include "Engine.h"
 
+#include "core/ErrorReporter.h"
+#include "editor/EditorInput.h"
+#include "editor/EditorOverlay.h"
+#include "editor/EditorSession.h"
 #include "scenes/Scene.h"
 #include "render/VulkanRenderer.h"
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
-#include <iostream>
 #include <stdexcept>
+#include <string>
 
 namespace {
+void handleGlfwError(int code, const char* description) {
+    ErrorReporter::logInfo(
+        "GLFW error " + std::to_string(code) + ": " +
+        (description ? description : "no description"));
+}
+
 void handleMouseMove(GLFWwindow* window, double x, double y) {
     Scene* scene = static_cast<Scene*>(glfwGetWindowUserPointer(window));
     if (scene) {
@@ -36,35 +46,36 @@ Engine::~Engine() {
 }
 
 bool Engine::init() {
+    glfwSetErrorCallback(handleGlfwError);
     if (!glfwInit()) {
-        std::cerr << "Could not initialize GLFW.\n";
-        return false;
+        throw std::runtime_error("GLFW could not initialize.");
     }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+    glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     window_ = glfwCreateWindow(
-        1280, 720, "TFFSEL Portal Lab | Esc to exit", nullptr, nullptr);
+        1600, 900, "RePhoGE | DREAMCORE Editor", nullptr, nullptr);
     if (!window_) {
-        std::cerr << "Could not create a Vulkan window.\n";
-        glfwTerminate();
-        return false;
+        throw std::runtime_error("GLFW could not create the editor window.");
     }
+    ErrorReporter::logInfo("Editor window created");
     scene_ = std::make_unique<Scene>();
+    editorSession_ = std::make_unique<EditorSession>();
+    editorInput_ = std::make_unique<EditorInput>();
+    scene_->setCameraMouseLookEnabled(false);
     glfwSetWindowUserPointer(window_, scene_.get());
     glfwSetCursorPosCallback(window_, handleMouseMove);
     glfwSetScrollCallback(window_, handleMouseScroll);
-    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-    if (glfwRawMouseMotionSupported()) {
-        glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
-    }
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
     renderer_ = std::make_unique<VulkanRenderer>();
     try {
         renderer_->initialize(window_);
     } catch (const std::exception& error) {
-        std::cerr << "Vulkan initialization failed: " << error.what() << '\n';
-        renderer_.reset();
-        return false;
+        throw std::runtime_error(
+            std::string("Vulkan renderer initialization failed: ") +
+            error.what());
     }
+    ErrorReporter::logInfo("Vulkan renderer initialized");
     fpsLastUpdate_ = glfwGetTime();
     return true;
 }
@@ -74,6 +85,10 @@ void Engine::processInput(double dt) {
     glfwPollEvents();
     if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         stop();
+    }
+    if (editorInput_ && editorSession_ &&
+        editorInput_->process(window_, *scene_, *editorSession_)) {
+        return;
     }
     scene_->processInput(window_, dt);
 }
@@ -104,21 +119,21 @@ void Engine::render() {
     int width = 0;
     int height = 0;
     glfwGetFramebufferSize(window_, &width, &height);
-    try {
-        const double now = glfwGetTime();
-        ++fpsFrameCount_;
-        const double elapsed = now - fpsLastUpdate_;
-        if (elapsed >= 0.25) {
-            displayedFps_ = static_cast<int>(
-                static_cast<double>(fpsFrameCount_) / elapsed + 0.5);
-            fpsFrameCount_ = 0;
-            fpsLastUpdate_ = now;
-        }
-        renderer_->draw(*scene_, width, height, displayedFps_);
-    } catch (const std::exception& error) {
-        std::cerr << "Vulkan rendering failed: " << error.what() << '\n';
-        stop();
+    const double now = glfwGetTime();
+    ++fpsFrameCount_;
+    const double elapsed = now - fpsLastUpdate_;
+    if (elapsed >= 0.25) {
+        displayedFps_ = static_cast<int>(
+            static_cast<double>(fpsFrameCount_) / elapsed + 0.5);
+        fpsFrameCount_ = 0;
+        fpsLastUpdate_ = now;
     }
+    const EditorOverlayModel editorOverlay =
+        editorSession_ && editorInput_
+            ? EditorOverlay::build(*editorSession_, editorInput_->active())
+            : EditorOverlayModel();
+    renderer_->draw(
+        *scene_, width, height, displayedFps_, &editorOverlay);
 }
 
 bool Engine::isRunning() const {

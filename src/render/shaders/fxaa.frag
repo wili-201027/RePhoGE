@@ -8,6 +8,8 @@ layout(push_constant) uniform PostProcessConstants {
     float exposure;
     uint diagnosticMode;
     uint fxaaEnabled;
+    uint editorMode;
+    vec4 viewportRect;
 } postProcess;
 
 vec3 toneMap(vec3 hdrColor) {
@@ -36,7 +38,19 @@ float luminance(vec3 color) {
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
     vec2 margin = vec2(4.0) * texel;
-    vec2 uv = margin + textureCoordinates * (vec2(1.0) - 2.0 * margin);
+    vec2 sourceCoordinates = textureCoordinates;
+    if (postProcess.editorMode != 0u) {
+        vec2 viewportMinimum = postProcess.viewportRect.xy;
+        vec2 viewportMaximum = viewportMinimum + postProcess.viewportRect.zw;
+        if (any(lessThan(textureCoordinates, viewportMinimum)) ||
+            any(greaterThanEqual(textureCoordinates, viewportMaximum))) {
+            outColor = vec4(0.025, 0.034, 0.047, 1.0);
+            return;
+        }
+        sourceCoordinates =
+            (textureCoordinates - viewportMinimum) / postProcess.viewportRect.zw;
+    }
+    vec2 uv = margin + sourceCoordinates * (vec2(1.0) - 2.0 * margin);
     vec3 inputColor = texture(sceneColor, uv).rgb;
     if (postProcess.diagnosticMode == 2u) {
         outColor = vec4(inputColor, 1.0);

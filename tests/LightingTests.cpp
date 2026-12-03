@@ -1,4 +1,4 @@
-#include "world/World.h"
+#include "world/world.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -179,15 +179,26 @@ int main() {
     assert(world.addObject("FogVolume", "Mist"));
     assert(!world.addObject("Nope", "x"));
     assert(!world.addObject("PointLight", "Torch"));  // duplicate name
+    assert(!world.addObject("PointLight", "Sky"));    // names are unique across all kinds
+    assert(!world.addObject("PointLight", ""));
+    assert(!world.addObject("PointLight", "bad\nname"));
     assert(world.objects().size() == 4);
     const std::uint64_t before = world.revision();
     assert(world.setObjectProperty("Torch", "intensity", "7.5"));
+    assert(!world.setObjectProperty("Torch", "name", "Renamed"));
+    assert(!world.setObjectProperty("Torch", "name", "Renamed", MutationContext::Runtime));
+    assert(!world.setObjectProperty(
+        "Torch", "intensity", "2", static_cast<MutationContext>(99)));
+    assert(world.setObjectProperty("Torch", "role", "2"));
+    assert(!world.setObjectProperty("Torch", "role", "1", MutationContext::Runtime));
     assert(world.revision() > before);
     assert(world.setObjectProperty("Torch", "rotationEulerDeg", "-90 0 0"));
     assert(close(static_cast<SpotLight*>(world.find("Torch"))->direction().y, -1.0, 1e-9));
     assert(world.setObjectProperty("Mist", "type", "Height"));
     assert(!world.setObjectProperty("Mist", "type", "Soup"));
     assert(!world.setObjectProperty("Mist", "density", "abc"));
+    assert(!world.setObjectProperty("Mist", "density", "5garbage"));
+    assert(!world.setObjectProperty("Mist", "albedo", "1 0 nan"));
     assert(world.setObjectProperty("Mist", "density", "9999"));   // clamped by range
     std::string value;
     assert(world.find("Mist")->getProperty("density", value) && close(std::stod(value), 10.0));
@@ -212,5 +223,15 @@ int main() {
     std::stringstream garbage("not a world file");
     assert(!copy.deserialize(garbage));
     assert(copy.objects().size() == 4);                    // untouched on failure
+    std::stringstream malformed(
+        "RePhoGE-World 1\n[World]\nname=bad\n[PointLight]\nname=Torch\nintensity=NaN\n");
+    assert(!copy.deserialize(malformed));
+    assert(copy.objects().size() == 4);
     assert(world.removeObject("Torch") && world.objects().size() == 3);
+
+    World dreamcore;
+    assert(dreamcore.load(DREAMCORE_WORLD_PATH));
+    assert(dreamcore.name == "DREAMCORE");
+    assert(dreamcore.objects().size() == 5);
+    assert(dreamcore.find("ImpactLaneLight") != nullptr);
 }

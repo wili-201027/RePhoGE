@@ -38,6 +38,45 @@ Para ejecutar los tests unitarios:
 ctest --test-dir build --output-on-failure
 ```
 
+## Editor visual independiente (C#)
+
+`Editor/RePhoGE.Editor/` contiene una aplicación WPF independiente para
+Windows, con paneles modulares, jerarquía, inspector, navegador de contenido y
+consola. Arranca en una pantalla de bienvenida si no hay ningún proyecto
+abierto. El editor solo abre manifiestos `*.proj.rephoge`: valida su cabecera,
+el nombre y las carpetas obligatorias antes de cargar el contenido real. El
+viewport 3D y la ejecución del juego aún no están conectados. El runtime y el
+renderer permanecen separados en C++/Vulkan.
+
+La estructura requerida para un proyecto es:
+
+```text
+<ProjectName>/
+  <ProjectName>.proj.rephoge
+  Content/
+  Config/
+  Bins/
+  Saved/
+  Temp/
+```
+
+El manifiesto empieza con `RePhoGE-Project 1` y debe declarar
+`name=<ProjectName>`, coincidiendo con el nombre del archivo. En Windows, los
+nombres de las carpetas requeridas se validan sin distinguir mayúsculas.
+El manifiesto de ejemplo está en `Project/RePhoGE.proj.rephoge`.
+
+Con el SDK de .NET 9 instalado, se puede compilar y abrir desde la raíz:
+
+```powershell
+dotnet build Editor\RePhoGE.Editor.sln -c Release
+dotnet run --project Editor\RePhoGE.Editor\RePhoGE.Editor.csproj
+```
+
+Los cambios del inspector se guardan en el archivo `.world` cargado. No se
+añaden objetos o assets ficticios; el resto de formatos solo aparece si existe
+bajo la carpeta `Content` del proyecto. La integración con el renderer C++ se
+realizará más adelante.
+
 ---
 
 ## Controles
@@ -49,13 +88,31 @@ ctest --test-dir build --output-on-failure
 - `1` / `2`: Cambiar entre el mapa de salas con portales y el laboratorio de iluminación abierta
 - `[` / `]`: Bajar / subir exposición
 - `F1`: Mostrar/ocultar ayuda
+- `F2`: Alternar entre el editor visual de `DREAMCORE` y la vista de juego
+- En el editor: `↑` / `↓` seleccionar, `A` añadir luz puntual, `X` eliminar,
+  `←` / `→` ajustar intensidad/densidad, `Ctrl+S` guardar.
 - `Esc`: Salir
+
+El editor se abre por defecto. La jerarquía, el inspector, la barra de
+herramientas y el estado rodean un viewport integrado dentro de la ventana;
+`F2` alterna a la vista de juego y vuelve al editor. La geometría de prueba
+sigue siendo la del mapa existente; `Project/Content/Demo/DREAMCORE.world`
+aporta el entorno y las luces editables.
+
+En el editor el cursor permanece visible: puedes seleccionar elementos de la
+jerarquía y usar los botones `ADD LIGHT`, `DELETE` y `SAVE`; los atajos de
+teclado siguen disponibles. La ventana se maximiza y la interfaz escala según
+la resolución del framebuffer. En Windows, los errores fatales muestran un
+diálogo con opciones para reiniciar, abrir el informe o cerrar. Los registros
+y reportes se guardan en `%LOCALAPPDATA%\RePhoGE\Logs`.
 
 ---
 
 ## Estructura del proyecto
 
 - `src/core/`: Ciclo de vida del motor, ECS básico y `WorkerPool`.
+- `src/editor/`: Sesión de edición, controles de teclado y modelo del panel
+  visual del editor.
 - `src/scenes/`: Controles de cámara y definición de mapas de prueba.
 - `src/physics/`: Vectores, materiales, cuerpos rígidos y motor de física.
 - `src/Systems/`: `TFFSELSystem`, `PortalSystem`, `CameraMath`, `GravityConfig` y `Chemistry`.

@@ -63,7 +63,7 @@ public:
     }
 
     void collectProperties(std::vector<Property>& out) override {
-        out.push_back(reflect::stringProp("name", &name, "Sky"));
+        out.push_back(reflect::identityProp("name", &name, "Sky"));
         out.push_back(reflect::boolProp("enabled", &enabled, "Sky"));
         out.push_back(reflect::floatProp("intensity", &intensity, 0.0, 1000.0, "Sky"));
     }

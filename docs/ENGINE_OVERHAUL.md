@@ -86,3 +86,56 @@ the same access to the live scene.
   parallel threshold (serial paths re-locked `invocationMutex_`).
 * **Collisions** were only resolved along X; now full 3D normal impulse, and
   separating bodies are left alone.
+
+## 7. Mutation policy and runtime helpers
+
+`Property` carries editor/runtime write permissions and a read-only reason.
+Object names are stable content identities and can only be assigned on create
+or during trusted world loading; renderer classification (`Light::role`) is
+editor-writable but not runtime-writable. `World::setObjectProperty` defaults
+to editor context and accepts an explicit runtime context. World loading is
+transactional, rejects unknown/invalid property data and duplicate names, and
+uses the private loader path to restore read-only identities.
+
+`src/animation/ProceduralFootPlacement.h` provides a per-foot, waist-height
+downward ray query and exponentially smoothed ground/normal target. It is
+renderer- and skeleton-independent so character rigs can consume the result.
+`src/physics/InteractionSystem.h` provides typed door/window/weapon state
+transitions and reports collision impulse and stability for the character
+controller to apply.
+
+`Project/Content/Demo/DREAMCORE.world` is the loadable lighting fixture used
+by `LightingTests`. General scene, material, script, automation, and rig import
+pipelines remain future work; the current Vulkan renderer still has its test
+geometry authored in C++.
+
+## 8. Modular visual world editor
+
+The application starts in the DREAMCORE editor and loads the demo world into
+its integrated viewport. The toolbar, hierarchy, inspector, and status footer
+are separate regions around that viewport. Use `Up`/`Down` to select, `A` to
+add a point light, `X` to remove, `Left`/`Right` to adjust the selected light
+intensity or fog density, and `Ctrl+S` to save. `F2` toggles between the editor
+and the game view. The hierarchy is selectable with the visible mouse cursor;
+toolbar buttons also add, delete, and save.
+
+The editor code is divided into `src/editor/EditorSession.*` (world operations
+and serialization), `EditorInput.*` (keyboard actions), `EditorLayout.h`
+(shared panel and viewport geometry), and `EditorOverlay.*` (view model).
+The Vulkan implementation is split by responsibility: `VulkanRenderer.cpp`
+owns device/frame orchestration, `VulkanRendererGeometry.*` builds test meshes,
+`VulkanRendererMath.*` contains camera/matrix helpers, and
+`VulkanRendererOverlay.*` composes the editor HUD. The shared GPU vertex/matrix
+types are in `VulkanRendererTypes.h`. `Scene` routes the loaded environment to
+the viewport. The editor is not yet a free-form docking UI. The cursor is
+visible in editor mode and hidden for game-view camera control. Layout and text
+scale with framebuffer resolution. The viewport uses the existing lab
+geometry; DREAMCORE does not yet provide general mesh, material, script, or
+automation importers.
+
+## 9. Runtime error reports
+
+The application logs startup/GLFW diagnostics and uncaught C++ failures. On
+Windows a fatal error opens a native dialog offering restart, opening the
+diagnostic report, or exiting. Reports and the persistent log are written under
+`%LOCALAPPDATA%/RePhoGE/Logs`.

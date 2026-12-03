@@ -83,13 +83,16 @@ public:
 
     void collectProperties(std::vector<Property>& out) override {
         using namespace reflect;
-        out.push_back(stringProp("name", &name, "Light"));
+        out.push_back(identityProp("name", &name, "Light"));
         out.push_back(boolProp("enabled", &enabled, "Light"));
         out.push_back(boolProp("castShadows", &castShadows, "Light"));
         out.push_back(colorProp("color", &color, "Light"));
         out.push_back(floatProp("intensity", &intensity, 0.0, 1.0e5, "Light"));
         out.push_back(intProp("room", &room, 0, 63, "Light"));
-        out.push_back(intProp("role", &role, 0, 3, "Light"));
+        Property roleProperty = intProp("role", &role, 0, 3, "Light");
+        roleProperty.runtimeWritable = false;
+        roleProperty.readOnlyReason = "Lighting roles are editor-managed classifications";
+        out.push_back(roleProperty);
         out.push_back(vec3Prop("position", &position, "Transform"));
         out.push_back(quatProp("rotation", &rotation, "Transform"));
         out.push_back(eulerDegProp("rotationEulerDeg", &rotation, "Transform"));
