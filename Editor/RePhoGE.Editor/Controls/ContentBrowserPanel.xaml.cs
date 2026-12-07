@@ -13,19 +13,13 @@ public partial class ContentBrowserPanel : UserControl
         InitializeComponent();
     }
 
-    private void ContentGrid_OnMouseDoubleClick(object sender, MouseButtonEventArgs e)
+    private void ProjectTree_OnMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is not DependencyObject source ||
-            ItemsControl.ContainerFromElement(ContentGrid, source) is not ListBoxItem item ||
-            item.DataContext is not AssetEntry asset ||
-            DataContext is not MainWindowViewModel viewModel)
+        if (DataContext is MainWindowViewModel viewModel &&
+            ProjectTree.SelectedItem is ProjectTreeEntry entry)
         {
-            return;
-        }
-
-        if (viewModel.OpenContentItemCommand.CanExecute(asset))
-        {
-            viewModel.OpenContentItemCommand.Execute(asset);
+            viewModel.OpenProjectTreeItemCommand.Execute(entry);
+            e.Handled = true;
         }
     }
 }

@@ -22,13 +22,18 @@ vec3 toneMap(vec3 hdrColor) {
 }
 
 vec3 sampleDisplayColor(vec2 uv) {
-    vec2 margin = vec2(4.0) / vec2(textureSize(sceneColor, 0));
+    bool displayInput = (postProcess.editorMode & 2u) != 0u;
+    vec2 margin = displayInput
+        ? vec2(0.0)
+        : vec2(4.0) / vec2(textureSize(sceneColor, 0));
     uv = clamp(uv, margin, vec2(1.0) - margin);
     vec3 hdrColor = texture(sceneColor, uv).rgb;
     if (any(isnan(hdrColor)) || any(isinf(hdrColor))) {
         return vec3(1.0, 0.0, 1.0);
     }
-    return toneMap(hdrColor);
+    return displayInput
+        ? clamp(hdrColor, vec3(0.0), vec3(1.0))
+        : toneMap(hdrColor);
 }
 
 float luminance(vec3 color) {
@@ -37,9 +42,10 @@ float luminance(vec3 color) {
 
 void main() {
     vec2 texel = 1.0 / vec2(textureSize(sceneColor, 0));
-    vec2 margin = vec2(4.0) * texel;
+    bool displayInput = (postProcess.editorMode & 2u) != 0u;
+    vec2 margin = displayInput ? vec2(0.0) : vec2(4.0) * texel;
     vec2 sourceCoordinates = textureCoordinates;
-    if (postProcess.editorMode != 0u) {
+    if ((postProcess.editorMode & 1u) != 0u) {
         vec2 viewportMinimum = postProcess.viewportRect.xy;
         vec2 viewportMaximum = viewportMinimum + postProcess.viewportRect.zw;
         if (any(lessThan(textureCoordinates, viewportMinimum)) ||

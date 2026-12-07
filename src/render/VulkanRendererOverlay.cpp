@@ -218,7 +218,7 @@ std::vector<Vertex> buildOverlayMesh(
             drawButton(layout.saveButton, "SAVE");
         }
         appendScreenText(
-            vertices, "F2 GAME VIEW | ESC EXIT",
+            vertices, "ESC EXIT",
             std::max(8.0 * scale,
                      layout.toolbar.width - 228.0 * scale),
             11.0 * scale, 1.5 * scale, width, height, textColor,
@@ -340,7 +340,7 @@ std::vector<Vertex> buildOverlayMesh(
             "PBR: ROUGHNESS / METAL | HEIGHT / MASK / TRANSMISSION | HDR + ACES",
             14, 66, 1.5, width, height, textColor);
         appendScreenText(
-            vertices, "1 PORTALS | 2 OPEN | F FOG | F2 EDITOR | F7 TAAU | F8 FXAA",
+            vertices, "1 PORTALS | 2 OPEN | F FOG | F7 TAAU | F8 FXAA",
             14, 82, 1.5, width, height, textColor);
         appendScreenText(
             vertices, "TAAU SPLIT: INPUT LEFT | RESOLVED RIGHT | MOTION MAGENTA = INVALID",

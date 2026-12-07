@@ -1,18 +1,69 @@
 #include "Engine.h"
 
 #include "core/ErrorReporter.h"
-#include "editor/EditorInput.h"
-#include "editor/EditorOverlay.h"
-#include "editor/EditorSession.h"
 #include "scenes/Scene.h"
 #include "render/VulkanRenderer.h"
+#ifdef REPHOGE_BUILD_MODULES
+#include "modules/host/ModuleHost.h"
+#endif
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
+#ifdef REPHOGE_BUILD_MODULES
+void logModuleMessage(int level, const char* message) {
+    ErrorReporter::logInfo(
+        "Module [" + std::to_string(level) + "]: " +
+        (message ? message : "no message"));
+}
+
+void loadRuntimeModules(rpge::ModuleHost& host) {
+    const std::filesystem::path moduleDirectory(REPHOGE_MODULE_DIR);
+    std::error_code error;
+    if (!std::filesystem::is_directory(moduleDirectory, error)) {
+        ErrorReporter::logInfo(
+            error
+                ? "Could not inspect module directory: " + error.message()
+                : "Module directory does not exist: " +
+                    moduleDirectory.string());
+        return;
+    }
+
+    std::vector<std::filesystem::path> libraries;
+    std::filesystem::directory_iterator entry(moduleDirectory, error);
+    const std::filesystem::directory_iterator end;
+    while (!error && entry != end) {
+        const std::filesystem::path path = entry->path();
+        const std::string filename = path.filename().string();
+        if (filename.rfind("rephoge_", 0) == 0 &&
+            std::filesystem::is_regular_file(path, error)) {
+            libraries.push_back(path);
+        }
+        if (error) break;
+        entry.increment(error);
+    }
+    if (error) {
+        ErrorReporter::logInfo(
+            "Could not enumerate module directory: " + error.message());
+        return;
+    }
+
+    std::sort(libraries.begin(), libraries.end());
+    for (const std::filesystem::path& library : libraries) {
+        if (host.load(library).empty()) {
+            ErrorReporter::logInfo(
+                "Could not load module " + library.string() + ": " +
+                host.lastError());
+        }
+    }
+}
+#endif
+
 void handleGlfwError(int code, const char* description) {
     ErrorReporter::logInfo(
         "GLFW error " + std::to_string(code) + ": " +
@@ -37,6 +88,9 @@ void handleMouseScroll(GLFWwindow* window, double, double yOffset) {
 Engine::Engine() = default;
 
 Engine::~Engine() {
+#ifdef REPHOGE_BUILD_MODULES
+    moduleHost_.reset();
+#endif
     renderer_.reset();
     scene_.reset();
     if (window_) {
@@ -54,19 +108,25 @@ bool Engine::init() {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     window_ = glfwCreateWindow(
-        1600, 900, "RePhoGE | DREAMCORE Editor", nullptr, nullptr);
+        1600, 900, "RePhoGE | Runtime", nullptr, nullptr);
     if (!window_) {
-        throw std::runtime_error("GLFW could not create the editor window.");
+        throw std::runtime_error("GLFW could not create the runtime window.");
     }
-    ErrorReporter::logInfo("Editor window created");
+    ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
-    editorSession_ = std::make_unique<EditorSession>();
-    editorInput_ = std::make_unique<EditorInput>();
-    scene_->setCameraMouseLookEnabled(false);
+    scene_->setCameraMouseLookEnabled(true);
     glfwSetWindowUserPointer(window_, scene_.get());
     glfwSetCursorPosCallback(window_, handleMouseMove);
     glfwSetScrollCallback(window_, handleMouseScroll);
-    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (glfwRawMouseMotionSupported()) {
+        glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+    }
+#ifdef REPHOGE_BUILD_MODULES
+    moduleHost_ = std::make_unique<rpge::ModuleHost>();
+    moduleHost_->setLogSink(logModuleMessage);
+    loadRuntimeModules(*moduleHost_);
+#endif
     renderer_ = std::make_unique<VulkanRenderer>();
     try {
         renderer_->initialize(window_);
@@ -86,15 +146,18 @@ void Engine::processInput(double dt) {
     if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         stop();
     }
-    if (editorInput_ && editorSession_ &&
-        editorInput_->process(window_, *scene_, *editorSession_)) {
-        return;
-    }
     scene_->processInput(window_, dt);
 }
 
 void Engine::update(double dt) {
     if (!scene_ || !std::isfinite(dt) || dt <= 0.0) return;
+
+#ifdef REPHOGE_BUILD_MODULES
+    if (moduleHost_) {
+        moduleHost_->pollReload();
+        moduleHost_->update(dt);
+    }
+#endif
 
     constexpr double fixedStep = 1.0 / 60.0;
     constexpr double maxFrameDelta = 0.25;
@@ -128,16 +191,25 @@ void Engine::render() {
         fpsFrameCount_ = 0;
         fpsLastUpdate_ = now;
     }
-    const EditorOverlayModel editorOverlay =
-        editorSession_ && editorInput_
-            ? EditorOverlay::build(*editorSession_, editorInput_->active())
-            : EditorOverlayModel();
     renderer_->draw(
-        *scene_, width, height, displayedFps_, &editorOverlay);
+        *scene_, width, height, displayedFps_);
 }
 
 bool Engine::isRunning() const {
     return m_running && window_ && !glfwWindowShouldClose(window_);
+}
+
+void* Engine::queryModuleService(
+    const std::string& name, std::uint32_t minimumVersion) const {
+#ifdef REPHOGE_BUILD_MODULES
+    return moduleHost_
+        ? moduleHost_->queryService(name, minimumVersion)
+        : nullptr;
+#else
+    (void)name;
+    (void)minimumVersion;
+    return nullptr;
+#endif
 }
 
 EntityID Engine::createEntity() {

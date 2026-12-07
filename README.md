@@ -65,6 +65,12 @@ El manifiesto empieza con `RePhoGE-Project 1` y debe declarar
 nombres de las carpetas requeridas se validan sin distinguir mayúsculas.
 El manifiesto de ejemplo está en `Project/RePhoGE.proj.rephoge`.
 
+El navegador muestra el manifiesto como archivo de proyecto y los `.world`
+como escenas, dentro de un árbol de carpetas. `Content/` es editable; `Config/`,
+`Bins/`, `Saved/`, `Temp/` y el manifiesto se abren en modo de solo lectura.
+La creación de proyectos valida el nombre y bloquea ubicaciones dentro de otro
+proyecto, un árbol Git o carpetas protegidas del sistema.
+
 Con el SDK de .NET 9 instalado, se puede compilar y abrir desde la raíz:
 
 ```powershell
@@ -72,10 +78,18 @@ dotnet build Editor\RePhoGE.Editor.sln -c Release
 dotnet run --project Editor\RePhoGE.Editor\RePhoGE.Editor.csproj
 ```
 
-Los cambios del inspector se guardan en el archivo `.world` cargado. No se
-añaden objetos o assets ficticios; el resto de formatos solo aparece si existe
-bajo la carpeta `Content` del proyecto. La integración con el renderer C++ se
-realizará más adelante.
+Los cambios del inspector se guardan en el archivo `.world` cargado. Los assets
+de texto compatibles (`.cs`, etapas GLSL, `.json`, `.anim`, `.txt` y `.md`) se
+pueden editar en pestañas o abrir en una ventana aparte. Los `.mat` usan JSON versionado: los materiales antiguos (v1) se migran a un
+grafo editable y los nuevos (v2) guardan nodos y conexiones. El grafo incluye
+parámetros e inputs, UV, tiempo, normal por píxel, panner, noise, operaciones
+matemáticas, reroutes y un nodo de salida obligatorio. El menú contextual
+permite buscar y añadir nodos; sus pines muestran el tipo y la dimensión, y los
+valores predeterminados se editan desde el panel de selección. La vista previa
+evalúa el grafo y muestra en WPF una esfera, cubo, cilindro, cono o STL
+ASCII/binario; aproxima las propiedades de superficie, pero todavía no genera
+el material compilado del renderer Vulkan. La edición tipada de animaciones,
+la depuración de scripts y la integración del viewport con C++ quedan pendientes.
 
 ---
 
@@ -88,31 +102,21 @@ realizará más adelante.
 - `1` / `2`: Cambiar entre el mapa de salas con portales y el laboratorio de iluminación abierta
 - `[` / `]`: Bajar / subir exposición
 - `F1`: Mostrar/ocultar ayuda
-- `F2`: Alternar entre el editor visual de `DREAMCORE` y la vista de juego
-- En el editor: `↑` / `↓` seleccionar, `A` añadir luz puntual, `X` eliminar,
-  `←` / `→` ajustar intensidad/densidad, `Ctrl+S` guardar.
 - `Esc`: Salir
 
-El editor se abre por defecto. La jerarquía, el inspector, la barra de
-herramientas y el estado rodean un viewport integrado dentro de la ventana;
-`F2` alterna a la vista de juego y vuelve al editor. La geometría de prueba
-sigue siendo la del mapa existente; `Project/Content/Demo/DREAMCORE.world`
-aporta el entorno y las luces editables.
-
-En el editor el cursor permanece visible: puedes seleccionar elementos de la
-jerarquía y usar los botones `ADD LIGHT`, `DELETE` y `SAVE`; los atajos de
-teclado siguen disponibles. La ventana se maximiza y la interfaz escala según
-la resolución del framebuffer. En Windows, los errores fatales muestran un
-diálogo con opciones para reiniciar, abrir el informe o cerrar. Los registros
-y reportes se guardan en `%LOCALAPPDATA%\RePhoGE\Logs`.
+El ejecutable C++ inicia directamente el runtime, con el cursor capturado para
+controlar la cámara. El editor WPF de C# es una aplicación independiente; su
+viewport todavía no está conectado al renderer. En Windows, los errores fatales
+muestran un diálogo con opciones para reiniciar, abrir el informe o cerrar. Los
+registros y reportes se guardan en `%LOCALAPPDATA%\RePhoGE\Logs`.
 
 ---
 
 ## Estructura del proyecto
 
 - `src/core/`: Ciclo de vida del motor, ECS básico y `WorkerPool`.
-- `src/editor/`: Sesión de edición, controles de teclado y modelo del panel
-  visual del editor.
+- `src/editor/`: Código heredado del editor C++ usado por sus tests; no forma
+  parte del runtime. El editor de usuario está en `Editor/RePhoGE.Editor/`.
 - `src/scenes/`: Controles de cámara y definición de mapas de prueba.
 - `src/physics/`: Vectores, materiales, cuerpos rígidos y motor de física.
 - `src/Systems/`: `TFFSELSystem`, `PortalSystem`, `CameraMath`, `GravityConfig` y `Chemistry`.

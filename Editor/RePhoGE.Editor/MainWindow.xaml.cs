@@ -1,5 +1,7 @@
-using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.IO;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows;
 using System.Windows.Input;
 using Microsoft.Win32;
@@ -12,14 +14,23 @@ namespace RePhoGE.Editor;
 
 public partial class MainWindow : Window
 {
-    private readonly Dictionary<string, Window> _assetWindows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<AssetDocument, TabItem> _documentTabs = [];
 
     public MainWindow()
     {
         InitializeComponent();
+        var workArea = SystemParameters.WorkArea;
+        MaxWidth = workArea.Width;
+        MaxHeight = workArea.Height;
+        Width = Math.Min(Width, workArea.Width);
+        Height = Math.Min(Height, workArea.Height);
+        MinWidth = Math.Min(MinWidth, Width);
+        MinHeight = Math.Min(MinHeight, Height);
         var viewModel = new MainWindowViewModel();
-        viewModel.AssetOpenRequested += OpenAssetWindow;
         DataContext = viewModel;
+        viewModel.OpenDocuments.CollectionChanged += OpenDocuments_OnCollectionChanged;
+        viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
+        WorkspaceTabs.SelectionChanged += WorkspaceTabs_OnSelectionChanged;
     }
 
     public void OpenProjectFile()
@@ -50,22 +61,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void TitleBar_OnMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        if (e.ClickCount == 2)
-        {
-            WindowState = WindowState == WindowState.Maximized
-                ? WindowState.Normal
-                : WindowState.Maximized;
-            return;
-        }
-
-        if (e.ButtonState == MouseButtonState.Pressed)
-        {
-            DragMove();
-        }
-    }
-
     private void Window_OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (DataContext is MainWindowViewModel viewModel &&
@@ -81,55 +76,245 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OpenDocuments_OnCollectionChanged(
+        object? sender,
+        NotifyCollectionChangedEventArgs e)
+    {
+        if (e.OldItems is not null)
+        {
+            foreach (AssetDocument document in e.OldItems)
+            {
+                if (_documentTabs.Remove(document, out var tab))
+                {
+                    WorkspaceTabs.Items.Remove(tab);
+                }
+            }
+        }
+
+        if (e.NewItems is not null)
+        {
+            foreach (AssetDocument document in e.NewItems)
+            {
+                var tab = CreateDocumentTab(document);
+                _documentTabs.Add(document, tab);
+                WorkspaceTabs.Items.Add(tab);
+                WorkspaceTabs.SelectedItem = tab;
+            }
+        }
+    }
+
+    private TabItem CreateDocumentTab(AssetDocument document)
+    {
+        var title = new TextBlock();
+        title.SetBinding(TextBlock.TextProperty, new Binding(nameof(AssetDocument.TabTitle)));
+        var closeButton = new Button
+        {
+            Content = "×",
+            Padding = new Thickness(5, 0, 5, 0),
+            Margin = new Thickness(8, 0, 0, 0),
+            Tag = document,
+            ToolTip = "Close document"
+        };
+        closeButton.Click += (_, _) =>
+        {
+            RequestCloseDocument(document);
+        };
+        var header = new StackPanel
+        {
+            Orientation = Orientation.Horizontal
+        };
+        header.Children.Add(title);
+        header.Children.Add(closeButton);
+
+        var tab = new TabItem
+        {
+            DataContext = document,
+            Header = header,
+            Content = CreateDocumentEditor(document)
+        };
+        var openWindow = new MenuItem { Header = "Open in separate window" };
+        openWindow.Click += (_, _) => OpenDocumentWindow(document);
+        var closeTab = new MenuItem { Header = "Close tab" };
+        closeTab.Click += (_, _) =>
+        {
+            RequestCloseDocument(document);
+        };
+        tab.ContextMenu = new ContextMenu();
+        tab.ContextMenu.Items.Add(openWindow);
+        tab.ContextMenu.Items.Add(closeTab);
+        return tab;
+    }
+
+    private static FrameworkElement CreateDocumentEditor(AssetDocument document)
+    {
+        if (document.Material is not null)
+        {
+            return new MaterialEditorControl { DataContext = document };
+        }
+
+        var editor = new TextBox
+        {
+            AcceptsReturn = true,
+            AcceptsTab = true,
+            IsReadOnly = document.IsReadOnly,
+            FontFamily = new System.Windows.Media.FontFamily("Consolas"),
+            FontSize = 12,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            TextWrapping = TextWrapping.NoWrap
+        };
+        editor.SetBinding(
+            TextBox.TextProperty,
+            new Binding(nameof(AssetDocument.Text))
+            {
+                Mode = BindingMode.TwoWay,
+                UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+        editor.DataContext = document;
+        return editor;
+    }
+
+    private void OpenDocumentWindow(AssetDocument document)
+    {
+        var window = new Window
+        {
+            Title = document.Title,
+            Width = 900,
+            Height = 650,
+            Owner = this,
+            Content = CreateDocumentEditor(document)
+        };
+        window.PreviewKeyDown += (_, e) =>
+        {
+            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.S &&
+                DataContext is MainWindowViewModel viewModel)
+            {
+                viewModel.SaveAssetDocumentCommand.Execute(document);
+                e.Handled = true;
+            }
+        };
+        window.Show();
+    }
+
+    private void RequestCloseDocument(AssetDocument document)
+    {
+        if (DataContext is not MainWindowViewModel viewModel)
+        {
+            return;
+        }
+
+        if (document.IsDirty)
+        {
+            var result = MessageBox.Show(
+                this,
+                $"Save changes to {document.Title} before closing?",
+                "Unsaved asset",
+                MessageBoxButton.YesNoCancel,
+                MessageBoxImage.Warning);
+            if (result == MessageBoxResult.Cancel)
+            {
+                return;
+            }
+
+            if (result == MessageBoxResult.Yes)
+            {
+                viewModel.SaveAssetDocumentCommand.Execute(document);
+                if (document.IsDirty)
+                {
+                    return;
+                }
+            }
+        }
+
+        viewModel.CloseDocumentCommand.Execute(document);
+    }
+
+    private void WorkspaceTabs_OnSelectionChanged(
+        object sender,
+        SelectionChangedEventArgs e)
+    {
+        if (!ReferenceEquals(e.Source, WorkspaceTabs) ||
+            DataContext is not MainWindowViewModel viewModel)
+        {
+            return;
+        }
+
+        viewModel.SelectedDocument =
+            (WorkspaceTabs.SelectedItem as TabItem)?.DataContext as AssetDocument;
+    }
+
+    private void ViewModel_OnPropertyChanged(
+        object? sender,
+        System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(MainWindowViewModel.SelectedDocument) &&
+            sender is MainWindowViewModel viewModel)
+        {
+            if (viewModel.SelectedDocument is null)
+            {
+                WorkspaceTabs.SelectedIndex = 0;
+            }
+            else if (_documentTabs.TryGetValue(viewModel.SelectedDocument, out var tab))
+            {
+                WorkspaceTabs.SelectedItem = tab;
+            }
+        }
+    }
+
     private void OpenProject_OnClick(object sender, RoutedEventArgs e) => OpenProjectFile();
 
-    private void OpenAssetWindow(AssetEntry asset)
+    public void CreateProject()
     {
-        if (_assetWindows.TryGetValue(asset.FullPath, out var existing))
+        if (DataContext is not MainWindowViewModel viewModel)
         {
-            existing.Activate();
+            return;
+        }
+
+        if (viewModel.HasPendingEdits)
+        {
+            MessageBox.Show(
+                this,
+                "Save or close unsaved documents before creating and opening another project.",
+                "Unsaved changes",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
+        var dialog = new CreateProjectDialog { Owner = this };
+        if (dialog.ShowDialog() != true)
+        {
             return;
         }
 
         try
         {
-            var extension = Path.GetExtension(asset.FullPath).ToLowerInvariant();
-            Window? window = extension switch
+            var project = new ProjectFileService().CreateProject(
+                dialog.ParentDirectory,
+                dialog.ProjectName);
+            if (!viewModel.OpenProject(project.ManifestPath))
             {
-                ".mp3" => new AudioPreviewWindow(asset.FullPath),
-                ".character" or ".enum" or ".struct" or ".vfx" or ".widget" =>
-                    new TypedAssetEditorWindow(asset.FullPath),
-                ".md" or ".txt" or ".json" or ".cs" or ".glsl" or ".vert" or ".frag" or
-                    ".comp" or ".mat" or ".anim" => new TextAssetEditorWindow(asset.FullPath),
-                _ => null
-            };
-
-            if (window is null)
-            {
-                if (DataContext is MainWindowViewModel viewModel)
-                {
-                    viewModel.AddLog("INFO", $"No editor is available for {asset.Kind}.", "#59D7E8");
-                }
-
-                return;
+                MessageBox.Show(
+                    this,
+                    viewModel.Status,
+                    "Could not open the new project",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
             }
-
-            window.Owner = this;
-            _assetWindows.Add(asset.FullPath, window);
-            window.Closed += (_, _) => _assetWindows.Remove(asset.FullPath);
-            window.Show();
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+            exception is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
         {
             MessageBox.Show(
                 this,
-                $"Could not open {asset.Name}: {exception.Message}",
-                "Asset open failed",
+                exception.Message,
+                "Could not create project",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
     }
+
+    private void CreateProject_OnClick(object sender, RoutedEventArgs e) => CreateProject();
 
     private void Minimize_OnClick(object sender, RoutedEventArgs e) =>
         WindowState = WindowState.Minimized;

@@ -17,4 +17,12 @@ public partial class WelcomePanel : UserControl
             mainWindow.OpenProjectFile();
         }
     }
+
+    private void CreateProject_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (Window.GetWindow(this) is MainWindow mainWindow)
+        {
+            mainWindow.CreateProject();
+        }
+    }
 }

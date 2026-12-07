@@ -21,6 +21,12 @@ y `RpgeModuleDesc` (abi, nombre, versión, `onLoad/onUpdate/onSave/onUnload`). C
 2. Llama `onSave` del módulo antiguo → descarga → carga el nuevo → `onLoad(estado)`.
 3. Si el binario nuevo falla (símbolo ausente, ABI distinta, `onLoad != 0`), **vuelve al anterior**.
 
+`Engine` carga al iniciar las bibliotecas `rephoge_*` de `build/modules/`, ejecuta
+`onUpdate` y comprueba cambios de fecha para recargar. El código de motor puede
+consultar un servicio con `Engine::queryModuleService(nombre, versiónMínima)`;
+los punteros obtenidos pueden dejar de ser válidos durante una recarga y deben
+volver a consultarse después.
+
 ## Escribir un módulo
 ```cmake
 # src/modules/mimodulo/CMakeLists.txt
@@ -48,10 +54,17 @@ Añade el directorio en `src/modules/CMakeLists.txt`. El módulo publica sus ser
 | `scripting` | Scripts visuales en grafo con hot-reload conservando variables (`IScriptHost` para un host C#) |
 
 ## Estado y límites (honestos)
-- La lógica de cada módulo está probada con CTest (`ctest`), **pero los shaders nuevos (postproceso,
-  partículas, TAAU, render) no se han compilado con glslc** en el entorno donde se escribieron: valídalos.
-- Los módulos **no están conectados** a `VulkanRenderer.cpp`: el renderer debe consumir
-  `postprocess::buildPassList()`, `ParticleSystem`, etc. (siguiente paso de integración).
+- La lógica de los módulos está probada con CTest (`ctest`). Los shaders de postproceso,
+  partículas, TAAU y escena se compilan en `GameShaders`; conviene validarlos con `spirv-val`
+  después de modificarlos.
+- `Engine` carga, actualiza y recarga los módulos. `VulkanRenderer` ejecuta la lista de pasadas
+  de `postprocess::PostProcessStack` con objetivos por nombre y escala, y encadena FXAA/HUD
+  después de la composición. La exposición sigue `Scene::exposure()`; los controles del servicio
+  dinámico `postprocess` aún no se propagan a la pila usada por el renderer.
+- El camino GPU de `ParticleSystem` todavía no está conectado al renderer; solo se compilan sus
+  shaders de cómputo y se prueba su implementación de referencia CPU.
+- La validación de TAAU por ahora es de compilación/layout; el movimiento, los portales y el
+  jitter requieren comprobación visual en una ejecución Vulkan.
 - Implementaciones simplificadas: SPH/vehículo/navegación son bases correctas, no sustituyen a PhysX/Recast.
 - Scripting: el puente a C# es solo una interfaz.
 

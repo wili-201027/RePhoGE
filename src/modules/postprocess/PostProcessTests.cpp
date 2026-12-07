@@ -55,6 +55,14 @@ int main() {
     stack.settings.bloom.mips = 5;
     auto passes = stack.buildPassList(3);
     assert(passes.front().name == "ssao" && passes.back().name == "composite");
+    const auto bloomUp2 = std::find_if(
+        passes.begin(), passes.end(),
+        [](const PassDesc& pass) { return pass.name == "bloom_up2"; });
+    const auto bloomUp1 = std::find_if(
+        passes.begin(), passes.end(),
+        [](const PassDesc& pass) { return pass.name == "bloom_up1"; });
+    assert(bloomUp2 != passes.end() && bloomUp1 != passes.end());
+    assert(bloomUp1->inputs[0] == bloomUp2->output);
     int ups = 0, downs = 0;
     for (const PassDesc& p : passes) { ups += p.name.rfind("bloom_up", 0) == 0; downs += p.name.rfind("bloom_down", 0) == 0; }
     assert(downs == 4 && ups == 4);                          // 5 mips => 4 bajadas y 4 subidas
