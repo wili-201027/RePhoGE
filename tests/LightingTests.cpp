@@ -229,6 +229,27 @@ int main() {
     assert(copy.objects().size() == 4);
     assert(world.removeObject("Torch") && world.objects().size() == 3);
 
+    World geometryWorld;
+    assert(geometryWorld.addObject("Cube", "Crate"));
+    assert(geometryWorld.setObjectProperty("Crate", "position", "2 1 -3"));
+    assert(geometryWorld.setObjectProperty("Crate", "size", "1.5 2 0.75"));
+    assert(geometryWorld.setObjectProperty(
+        "Crate", "material", "Materials/Metal.rephoge.mat"));
+    assert(geometryWorld.setObjectProperty("Crate", "room", "4"));
+    assert(geometryWorld.addObject("Mirror", "MirrorSurface"));
+    assert(geometryWorld.setObjectProperty(
+        "MirrorSurface", "position", "40 1.5 -5"));
+    std::stringstream geometryStream;
+    geometryWorld.serialize(geometryStream);
+    World geometryCopy;
+    assert(geometryCopy.deserialize(geometryStream));
+    const auto& crate = geometryCopy.geometryObjects().front();
+    assert(crate->type == "Cube");
+    assert(crate->room == 4);
+    assert(crate->material == "Materials/Metal.rephoge.mat");
+    assert(close(crate->size.x, 1.5));
+    assert(geometryCopy.find("MirrorSurface") != nullptr);
+
     World dreamcore;
     assert(dreamcore.load(DREAMCORE_WORLD_PATH));
     assert(dreamcore.name == "DREAMCORE");

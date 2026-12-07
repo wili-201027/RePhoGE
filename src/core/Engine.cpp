@@ -129,7 +129,7 @@ bool Engine::init() {
 #endif
     renderer_ = std::make_unique<VulkanRenderer>();
     try {
-        renderer_->initialize(window_);
+        renderer_->initialize(window_, *scene_);
     } catch (const std::exception& error) {
         throw std::runtime_error(
             std::string("Vulkan renderer initialization failed: ") +

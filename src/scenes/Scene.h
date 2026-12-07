@@ -10,6 +10,7 @@
 #include "Systems/GravityConfig.h"
 #include "Systems/CameraMath.h"
 #include "lighting/Environment.h"
+#include "world/world.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -34,17 +35,28 @@ enum class RenderDebugView : std::uint32_t {
 
 struct MovingTestProp {
     Vec3 center;
+    Vec3 baseCenter;
     Vec3 size;
     std::array<float, 3> color;
     int room = 0;
     SurfaceMaterial surfaceMaterial;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
+    std::string material;
 };
 
 struct MovingTestLight {
     Vec3 position;
+    Vec3 basePosition;
     Vec3 color;
     double energy = 1.0;
     int room = 0;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
 };
 
 class Scene {
@@ -100,13 +112,20 @@ public:
     const lighting::Environment& environment(TestMap map) const {
         if (map == TestMap::OpenLighting && editorEnvironment_)
             return *editorEnvironment_;
-        return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
+        return map == TestMap::OpenLighting
+            ? lightingWorld_.environment
+            : portalWorld_.environment;
     }
     lighting::Environment& editableEnvironment(TestMap map) {
         if (map == TestMap::OpenLighting && editorEnvironment_)
             return *editorEnvironment_;
-        return map == TestMap::OpenLighting ? labEnvironment_ : portalEnvironment_;
+        return map == TestMap::OpenLighting
+            ? lightingWorld_.environment
+            : portalWorld_.environment;
     }
+    const World& portalWorld() const { return portalWorld_; }
+    const World& lightingWorld() const { return lightingWorld_; }
+    Portal mirrorSurface() const;
     // Cycles the fog density model of the fog chamber (key F).
     void cycleChamberFog();
     lighting::FogDensityType chamberFogType() const {
@@ -149,11 +168,9 @@ private:
     std::vector<MovingTestLight> movingLights_;
 
     void buildEnvironments();
-    lighting::Environment portalEnvironment_;  // no sky light: lit only by its lights
-    lighting::Environment labEnvironment_;     // sun + sky dome + fog chamber
+    World portalWorld_;
+    World lightingWorld_;
     lighting::Environment* editorEnvironment_ = nullptr;
     lighting::FogVolume* chamberFog_ = nullptr;
-    lighting::SpotLight* chamberSweep_ = nullptr;
-    Quat chamberSweepBase_;
     bool fogKeyWasDown_ = false;
 };

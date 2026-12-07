@@ -130,6 +130,46 @@
                                 IsEnabled="{Binding CanEdit}" />
                     </Grid>
 
+                    <Grid Margin="0,0,0,14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="OPACITY" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Material.Opacity, StringFormat={}{0:F2}}"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="9" />
+                        <Slider Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                Minimum="0" Maximum="1" TickFrequency="0.01"
+                                Value="{Binding Material.Opacity, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanEdit}" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,17">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="TRANSMISSION" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Material.Transmission, StringFormat={}{0:F2}}"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="9" />
+                        <Slider Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                Minimum="0" Maximum="1" TickFrequency="0.01"
+                                Value="{Binding Material.Transmission, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanEdit}" />
+                    </Grid>
+
                     <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,0,0,15" />
                     <TextBlock Text="SELECTED NODE" Foreground="{StaticResource AccentBrush}"
                                FontSize="9" FontWeight="Bold" />

@@ -3,6 +3,7 @@
 #include "Systems/PortalSystem.h"
 #include "physics/Vec3.h"
 #include "render/VulkanRendererTypes.h"
+#include "world/world.h"
 
 #include <array>
 #include <cmath>
@@ -15,8 +16,6 @@ inline constexpr double LIGHTING_GRID_SPACING = 1.0;
 float hashUnit(float x, float y, float z = 0.0f);
 float cubeRoughness(const Vec3& center);
 Vec3 portalPoint(const Portal& portal, double x, double y, double z);
-Portal mirrorSurface();
-Portal glassSurface();
 Vec3 reflectVector(const Vec3& value, const Vec3& normal);
 Vec3 reflectPoint(
     const Vec3& point,
@@ -82,7 +81,9 @@ public:
         const Vec3& size,
         const std::array<float, 3>& color,
         float emissive = 0.0f,
-        float metallic = 0.0f) {
+        float metallic = 0.0f,
+        double yaw = 0.0) {
+        const std::size_t firstVertex = output.size();
         const double x0 = center.x - size.x * 0.5;
         const double x1 = center.x + size.x * 0.5;
         const double y0 = center.y - size.y * 0.5;
@@ -90,7 +91,6 @@ public:
         const double z0 = center.z - size.z * 0.5;
         const double z1 = center.z + size.z * 0.5;
 
-        const std::size_t firstVertex = output.size();
         quad(output, Vec3(x0,y0,z1), Vec3(x1,y0,z1), Vec3(x1,y1,z1), Vec3(x0,y1,z1), Vec3(0,0,1), color, emissive, false, 1.0f, false);
         quad(output, Vec3(x1,y0,z0), Vec3(x0,y0,z0), Vec3(x0,y1,z0), Vec3(x1,y1,z0), Vec3(0,0,-1), color, emissive, false, 1.0f, false);
         quad(output, Vec3(x0,y0,z0), Vec3(x0,y0,z1), Vec3(x0,y1,z1), Vec3(x0,y1,z0), Vec3(-1,0,0), color, emissive, false, 1.0f, false);
@@ -99,6 +99,18 @@ public:
         quad(output, Vec3(x0,y0,z0), Vec3(x1,y0,z0), Vec3(x1,y0,z1), Vec3(x0,y0,z1), Vec3(0,-1,0), color, emissive, false, 1.0f, false);
         const float roughness = cubeRoughness(center);
         for (std::size_t i = firstVertex; i < output.size(); ++i) {
+            const double x = output[i].position[0] - center.x;
+            const double z = output[i].position[2] - center.z;
+            output[i].position[0] = static_cast<float>(
+                center.x + std::cos(yaw) * x + std::sin(yaw) * z);
+            output[i].position[2] = static_cast<float>(
+                center.z - std::sin(yaw) * x + std::cos(yaw) * z);
+            const double nx = output[i].normal[0];
+            const double nz = output[i].normal[2];
+            output[i].normal[0] = static_cast<float>(
+                std::cos(yaw) * nx + std::sin(yaw) * nz);
+            output[i].normal[2] = static_cast<float>(
+                -std::sin(yaw) * nx + std::cos(yaw) * nz);
             output[i].pbrProperties[0] = roughness;
             output[i].pbrProperties[1] = metallic;
             output[i].pbrProperties[3] = 2.0f;
@@ -156,6 +168,9 @@ private:
     }
 };
 
-MeshData buildSceneMesh(const PortalSystem& portals);
+MeshData buildWorldSceneMesh(
+    const PortalSystem& portals,
+    const World& portalWorld,
+    const World& lightingWorld);
 
 } // namespace VulkanRendererInternal

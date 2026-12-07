@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "Mirror",
+  "baseColor": "#B8C2CE",
+  "metallic": 1.0,
+  "roughness": 0.03,
+  "previewShape": "Cube",
+  "stlPath": ""
+}

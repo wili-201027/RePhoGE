@@ -15,7 +15,9 @@ public readonly record struct MaterialGraphValue(
 public sealed record MaterialPreviewResult(
     Color BaseColor,
     double Metallic,
-    double Roughness);
+    double Roughness,
+    double Opacity,
+    double Transmission);
 
 public static class MaterialGraphEvaluator
 {
@@ -35,10 +37,15 @@ public static class MaterialGraphEvaluator
             Parse(MaterialValueType.Vector3, material.BaseColor));
         var metallic = context.EvaluateInput(output, "Metallic", Scalar(material.Metallic));
         var roughness = context.EvaluateInput(output, "Roughness", Scalar(material.Roughness));
+        var opacity = context.EvaluateInput(output, "Opacity", Scalar(material.Opacity));
+        var transmission = context.EvaluateInput(
+            output, "Transmission", Scalar(material.Transmission));
         return new MaterialPreviewResult(
             Color.FromRgb(ToByte(baseColor.X), ToByte(baseColor.Y), ToByte(baseColor.Z)),
             Math.Clamp(metallic.X, 0, 1),
-            Math.Clamp(roughness.X, 0, 1));
+            Math.Clamp(roughness.X, 0, 1),
+            Math.Clamp(opacity.X, 0, 1),
+            Math.Clamp(transmission.X, 0, 1));
     }
 
     private static MaterialGraphValue Scalar(double value) => new(MaterialValueType.Scalar, value);
@@ -174,6 +181,8 @@ public static class MaterialGraphEvaluator
                 case "VectorParameter":
                 case "VectorConstant":
                     return Parse(MaterialValueType.Vector3, node.Value);
+                case "Vector2Constant":
+                    return Parse(MaterialValueType.Vector2, node.Value);
                 case "TextureCoordinate":
                     return Vector2(0, 0);
                 case "Time":
@@ -207,6 +216,49 @@ public static class MaterialGraphEvaluator
                     var a = EvaluateInput(node, "A", Parse(type, node.GetInputDefault("A", ZeroFor(type))));
                     var b = EvaluateInput(node, "B", Parse(type, node.GetInputDefault("B", ZeroFor(type))));
                     return ApplyBinary(node.Type, a, b);
+                }
+                case "Lerp":
+                {
+                    var type = MaterialGraph.ParseValueType(node.ValueType);
+                    var a = EvaluateInput(node, "A", Parse(type, ZeroFor(type)));
+                    var b = EvaluateInput(node, "B", Parse(type, ZeroFor(type)));
+                    var alpha = EvaluateInput(node, "Alpha", Scalar(0.5));
+                    return Combine(a, b, (left, right) =>
+                        left + (right - left) * alpha.X);
+                }
+                case "Clamp":
+                {
+                    var type = MaterialGraph.ParseValueType(node.ValueType);
+                    var value = EvaluateInput(node, "Value", Parse(type, ZeroFor(type)));
+                    var minimum = EvaluateInput(node, "Min", Parse(type, ZeroFor(type)));
+                    var maximum = EvaluateInput(
+                        node, "Max", Parse(type, OneFor(type)));
+                    return ClampComponents(value, minimum, maximum);
+                }
+                case "Fresnel":
+                {
+                    var normal = EvaluateInput(node, "Normal", Vector3(0, 0, 1));
+                    var view = EvaluateInput(node, "View Direction", Vector3(0, 0, 1));
+                    var exponent = EvaluateInput(node, "Exponent", Scalar(5));
+                    var baseValue = EvaluateInput(node, "Base", Scalar(0));
+                    var normalLength = Math.Sqrt(
+                        normal.X * normal.X + normal.Y * normal.Y + normal.Z * normal.Z);
+                    var viewLength = Math.Sqrt(
+                        view.X * view.X + view.Y * view.Y + view.Z * view.Z);
+                    if (normalLength <= 1e-8 || viewLength <= 1e-8)
+                    {
+                        throw new InvalidDataException(
+                            "Fresnel normal and view direction must be non-zero vectors.");
+                    }
+
+                    var dot = Math.Clamp(
+                        Math.Abs(
+                            (normal.X * view.X + normal.Y * view.Y + normal.Z * view.Z) /
+                            (normalLength * viewLength)),
+                        0,
+                        1);
+                    var edge = Math.Pow(1 - dot, Math.Max(0, exponent.X));
+                    return Scalar(baseValue.X + (1 - baseValue.X) * edge);
                 }
                 case "OneMinus":
                 {
@@ -266,6 +318,69 @@ public static class MaterialGraphEvaluator
                 _ => throw new InvalidDataException($"Unsupported value dimension '{value.Type}'.")
             };
 
+        private static MaterialGraphValue Combine(
+            MaterialGraphValue a,
+            MaterialGraphValue b,
+            Func<double, double, double> combine)
+        {
+            if (a.Type != b.Type)
+            {
+                throw new InvalidDataException(
+                    "Component-wise material inputs must have matching dimensions.");
+            }
+
+            return a.Type switch
+            {
+                MaterialValueType.Scalar => Scalar(combine(a.X, b.X)),
+                MaterialValueType.Vector2 =>
+                    Vector2(combine(a.X, b.X), combine(a.Y, b.Y)),
+                MaterialValueType.Vector3 => Vector3(
+                    combine(a.X, b.X), combine(a.Y, b.Y), combine(a.Z, b.Z)),
+                MaterialValueType.Vector4 => Vector4(
+                    combine(a.X, b.X), combine(a.Y, b.Y),
+                    combine(a.Z, b.Z), combine(a.W, b.W)),
+                _ => throw new InvalidDataException(
+                    $"Unsupported value dimension '{a.Type}'.")
+            };
+        }
+
+        private static MaterialGraphValue ClampComponents(
+            MaterialGraphValue value,
+            MaterialGraphValue minimum,
+            MaterialGraphValue maximum)
+        {
+            static double ClampComponent(double component, double min, double max)
+            {
+                if (min > max)
+                {
+                    throw new InvalidDataException(
+                        "Clamp minimum cannot exceed its maximum.");
+                }
+
+                return Math.Clamp(component, min, max);
+            }
+
+            return value.Type switch
+            {
+                MaterialValueType.Scalar => Scalar(
+                    ClampComponent(value.X, minimum.X, maximum.X)),
+                MaterialValueType.Vector2 => Vector2(
+                    ClampComponent(value.X, minimum.X, maximum.X),
+                    ClampComponent(value.Y, minimum.Y, maximum.Y)),
+                MaterialValueType.Vector3 => Vector3(
+                    ClampComponent(value.X, minimum.X, maximum.X),
+                    ClampComponent(value.Y, minimum.Y, maximum.Y),
+                    ClampComponent(value.Z, minimum.Z, maximum.Z)),
+                MaterialValueType.Vector4 => Vector4(
+                    ClampComponent(value.X, minimum.X, maximum.X),
+                    ClampComponent(value.Y, minimum.Y, maximum.Y),
+                    ClampComponent(value.Z, minimum.Z, maximum.Z),
+                    ClampComponent(value.W, minimum.W, maximum.W)),
+                _ => throw new InvalidDataException(
+                    $"Unsupported value dimension '{value.Type}'.")
+            };
+        }
+
         private static MaterialGraphValue Convert(MaterialGraphValue value, MaterialValueType target) =>
             value.Type == target
                 ? value
@@ -287,6 +402,16 @@ public static class MaterialGraphEvaluator
                 MaterialValueType.Vector3 => "0, 0, 0",
                 MaterialValueType.Vector4 => "0, 0, 0, 0",
                 _ => "0"
+            };
+
+        private static string OneFor(MaterialValueType type) =>
+            type switch
+            {
+                MaterialValueType.Scalar => "1",
+                MaterialValueType.Vector2 => "1, 1",
+                MaterialValueType.Vector3 => "1, 1, 1",
+                MaterialValueType.Vector4 => "1, 1, 1, 1",
+                _ => "1"
             };
     }
 

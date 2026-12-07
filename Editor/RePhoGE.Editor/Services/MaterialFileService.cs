@@ -30,6 +30,10 @@ public sealed class MaterialFileService
             material.Metallic is < 0 or > 1 ||
             !double.IsFinite(material.Roughness) ||
             material.Roughness is < 0 or > 1 ||
+            !double.IsFinite(material.Opacity) ||
+            material.Opacity is < 0 or > 1 ||
+            !double.IsFinite(material.Transmission) ||
+            material.Transmission is < 0 or > 1 ||
             string.IsNullOrWhiteSpace(material.PreviewShape) ||
             !PreviewShapes.Contains(material.PreviewShape))
         {
@@ -38,7 +42,9 @@ public sealed class MaterialFileService
         }
 
         var graph = material.Version == 1
-            ? MaterialGraph.CreateDefault(material.BaseColor, material.Metallic, material.Roughness)
+            ? MaterialGraph.CreateDefault(
+                material.BaseColor, material.Metallic, material.Roughness,
+                material.Opacity, material.Transmission)
             : LoadGraph(material.Graph);
         return new MaterialDefinition(
             material.Name,
@@ -48,7 +54,9 @@ public sealed class MaterialFileService
             NormalizeShape(material.PreviewShape),
             material.StlPath ?? string.Empty,
             isReadOnly,
-            graph);
+            graph,
+            material.Opacity,
+            material.Transmission);
     }
 
     public void Save(string path, MaterialDefinition material)
@@ -65,6 +73,8 @@ public sealed class MaterialFileService
             BaseColor = material.BaseColor.Trim().ToUpperInvariant(),
             Metallic = material.Metallic,
             Roughness = material.Roughness,
+            Opacity = material.Opacity,
+            Transmission = material.Transmission,
             PreviewShape = NormalizeShape(material.PreviewShape),
             StlPath = material.StlPath.Trim(),
             Graph = SaveGraph(material.Graph)
@@ -124,10 +134,11 @@ public sealed class MaterialFileService
                 nodeData.Y,
                 nodeData.ParameterName ?? defaults.ParameterName,
                 nodeData.Value ?? defaults.Value,
-                valueType,
+                defaults.ValueType,
                 nodeData.InputDefaults ?? defaults.InputDefaults);
             try
             {
+                node.ValueType = valueType;
                 _ = MaterialGraph.Describe(node);
             }
             catch (ArgumentException exception)
@@ -249,6 +260,8 @@ public sealed class MaterialFileService
         public string BaseColor { get; set; } = string.Empty;
         public double Metallic { get; set; }
         public double Roughness { get; set; }
+        public double Opacity { get; set; } = 1.0;
+        public double Transmission { get; set; }
         public string PreviewShape { get; set; } = string.Empty;
         public string? StlPath { get; set; }
         public MaterialGraphData? Graph { get; set; }
