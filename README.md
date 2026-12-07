@@ -10,9 +10,10 @@ Motor gráfico experimental en **C++17 y Vulkan** enfocado en pruebas de ilumina
 
 - **Renderer Vulkan propio (`src/render/`):**
   - Pipeline PBR con mapas de normales, AO, parallax, IBL prefiltrado (irradiancia + entorno + BRDF LUT) y niebla dependiente de la altura.
+  - Generación de irradiancia, prefiltrado de entorno y BRDF LUT mediante Vulkan Compute, con fallback CPU cuando faltan formatos de almacenamiento.
   - Renderizado de espejo y un par de portales mediante stencil buffer, limpieza selectiva de profundidad y plano de recorte en shader.
   - Postprocesado HDR con tone mapping ACES y FXAA.
-  - Consultas de timestamps GPU y métricas de rendimiento en CPU (`[Perf]`).
+  - Métricas CPU y timestamps GPU separados para IBL, escena, TAAU y postproceso (`[Perf]`).
 - **Iluminación híbrida TFF + SEL (`src/Systems/TFFSELSystem.*`):**
   - Transporte indirecto por anclas de superficie en CPU con caché SoA, `WorkerPool` persistente y ruta SIMD AVX2/FMA (con fallback escalar).
   - Corrección selectiva de sombras directas mediante oráculo de visibilidad.

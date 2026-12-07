@@ -13,7 +13,9 @@ find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_OUTPUTS)
-foreach(SHADER render.vert render.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag)
+foreach(SHADER
+    render.vert render.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag
+    irradiance_cube.comp prefilter_env.comp brdf_lut.comp)
     set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${SHADER}")
     set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER}.spv")
     add_custom_command(

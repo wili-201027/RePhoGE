@@ -185,6 +185,7 @@ public:
 
     int faceSize() const { return size_; }
     bool valid() const { return size_ > 0; }
+    const std::array<std::vector<float>, 6>& faces() const { return faces_; }
 
     void setFace(int face, int size, std::vector<float> rgb) {
         if (face < 0 || face > 5 || size <= 0 || rgb.size() != std::size_t(size) * size * 3) return;
