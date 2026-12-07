@@ -82,15 +82,15 @@ std::vector<PassDesc> PostProcessStack::buildPassList(std::uint32_t frameIndex) 
             d.inputs = {"bloom" + std::to_string(i - 1)}; d.output = "bloom" + std::to_string(i);
             d.resolutionScale = 0.5f / static_cast<float>(1 << i); passes.push_back(d);
         }
-        for (int i = mips - 2; i >= 0; --i) {   // tent upsample, acumulando sobre el nivel superior
+        std::string bloomAccumulation = "bloom" + std::to_string(mips - 1);
+        for (int i = mips - 2; i >= 0; --i) {
             PassDesc u; u.name = "bloom_up" + std::to_string(i); u.shader = "bloom_up.frag";
-            u.inputs = {"bloom" + std::to_string(i + 1), "bloom" + std::to_string(i)};
+            u.inputs = {bloomAccumulation, "bloom" + std::to_string(i)};
             u.output = "bloomUp" + std::to_string(i); u.resolutionScale = 0.5f / static_cast<float>(1 << i);
             u.push = {1.0f}; u.pushCount = 1; passes.push_back(u);
-            // el siguiente nivel lee el resultado acumulado
-            if (i > 0) for (PassDesc& n : passes) if (n.name == "bloom_up" + std::to_string(i - 1)) {}
+            bloomAccumulation = u.output;
         }
-        bloomTop = "bloomUp0";
+        bloomTop = bloomAccumulation;
     }
     PassDesc c; c.name = "composite"; c.shader = "composite.frag";
     c.inputs = {color}; if (!bloomTop.empty()) c.inputs.push_back(bloomTop); if (s.ssao.enabled) c.inputs.push_back("ao");

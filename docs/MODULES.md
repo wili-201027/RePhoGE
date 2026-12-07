@@ -21,6 +21,12 @@ y `RpgeModuleDesc` (abi, nombre, versión, `onLoad/onUpdate/onSave/onUnload`). C
 2. Llama `onSave` del módulo antiguo → descarga → carga el nuevo → `onLoad(estado)`.
 3. Si el binario nuevo falla (símbolo ausente, ABI distinta, `onLoad != 0`), **vuelve al anterior**.
 
+`Engine` carga al iniciar las bibliotecas `rephoge_*` de `build/modules/`, ejecuta
+`onUpdate` y comprueba cambios de fecha para recargar. El código de motor puede
+consultar un servicio con `Engine::queryModuleService(nombre, versiónMínima)`;
+los punteros obtenidos pueden dejar de ser válidos durante una recarga y deben
+volver a consultarse después.
+
 ## Escribir un módulo
 ```cmake
 # src/modules/mimodulo/CMakeLists.txt
@@ -49,9 +55,13 @@ Añade el directorio en `src/modules/CMakeLists.txt`. El módulo publica sus ser
 
 ## Estado y límites (honestos)
 - La lógica de cada módulo está probada con CTest (`ctest`), **pero los shaders nuevos (postproceso,
-  partículas, TAAU, render) no se han compilado con glslc** en el entorno donde se escribieron: valídalos.
-- Los módulos **no están conectados** a `VulkanRenderer.cpp`: el renderer debe consumir
-  `postprocess::buildPassList()`, `ParticleSystem`, etc. (siguiente paso de integración).
+  partículas, TAAU, render) debe compilarse con `glslc` y validarse con `spirv-val` al cambiarse;
+  `GameShaders` incluye los shaders de postproceso y partículas.
+- El host de módulos sí está conectado al ciclo de vida de `Engine`, pero
+  `VulkanRenderer.cpp` aún no consume `postprocess::buildPassList()` ni el camino GPU de
+  `ParticleSystem`; continúan pendientes el ejecutor de pasadas y el render GPU de partículas.
+- La validación de TAAU por ahora es de compilación/layout; el movimiento, los portales y el
+  jitter requieren comprobación visual en una ejecución Vulkan.
 - Implementaciones simplificadas: SPH/vehículo/navegación son bases correctas, no sustituyen a PhysX/Recast.
 - Scripting: el puente a C# es solo una interfaz.
 
