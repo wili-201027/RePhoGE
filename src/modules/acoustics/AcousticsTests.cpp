@@ -79,9 +79,9 @@ int main() {
     buf[0] = 1.0f;
     rev.process(buf.data(), buf.size());
     double early = 0.0, mid = 0.0, late = 0.0;
-    for (int i = 2000; i < 6000; ++i) early += buf[i] * buf[i];
-    for (int i = 48000; i < 52000; ++i) mid += buf[i] * buf[i];
-    for (int i = 140000; i < 144000; ++i) late += buf[i] * buf[i];
+    for (int i = 2000; i < 6000; ++i) early += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
+    for (int i = 48000; i < 52000; ++i) mid += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
+    for (int i = 140000; i < 144000; ++i) late += static_cast<double>(buf[i]) * static_cast<double>(buf[i]);
     assert(early > 0.0 && mid > 0.0);
     assert(late < mid && mid < early);
     for (float v : buf) assert(std::isfinite(v));
