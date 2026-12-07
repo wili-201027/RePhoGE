@@ -1,4 +1,7 @@
 #include "modules/streaming/Streaming.h"
+#include "modules/navigation/NavAgent.h"
+#include "modules/navigation/NavMesh.h"
+#include "Systems/PortalSystem.h"
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -109,7 +112,146 @@ static void testPrefab() {
     assert(!Prefab::parse("nonsense", bad, err));
 }
 
+static void testNavigationStreamerIntegration() {
+    auto quadRoom = [](std::vector<nav::Triangle>& triangles,
+                       float x0, float z0, float x1, float z1) {
+        triangles.push_back({{x0, 0, z0}, {x0, 0, z1}, {x1, 0, z0}});
+        triangles.push_back({{x1, 0, z0}, {x0, 0, z1}, {x1, 0, z1}});
+    };
+
+    // Dos salas separadas, enlazadas por el par de portales existente.
+    std::vector<nav::Triangle> roomATriangles;
+    quadRoom(roomATriangles, -5.0f, -10.0f, 5.0f, -4.0f);
+    nav::NavMesh roomA;
+    assert(roomA.build(roomATriangles.data(), roomATriangles.size(), nav::Params()));
+
+    std::vector<nav::Triangle> roomBTriangles;
+    quadRoom(roomBTriangles, 5.0f, -5.0f, 15.0f, 5.0f);
+    nav::NavMesh roomB;
+    assert(roomB.build(roomBTriangles.data(), roomBTriangles.size(), nav::Params()));
+
+    nav::NavCrowd crowdRoomA;
+    nav::NavCrowd crowdRoomB;
+    nav::NavAgent agentToPortal;
+    nav::NavAgent agentRoomB1;
+    nav::NavAgent agentRoomB2;
+
+    agentToPortal.position = {-3.0f, 0.0f, -8.0f};
+    agentRoomB1.position = {12.0f, 0.0f, 2.0f};
+    agentRoomB2.position = {8.0f, 0.0f, -2.0f};
+
+    std::vector<nav::Vec> path;
+    assert(roomA.findPath(agentToPortal.position, {0.0f, 0.0f, -5.1f}, path));
+    agentToPortal.setPath(path);
+    crowdRoomA.add(&agentToPortal);
+
+    assert(roomB.findPath(agentRoomB1.position, {7.0f, 0.0f, 2.0f}, path));
+    agentRoomB1.setPath(path);
+    assert(roomB.findPath(agentRoomB2.position, {12.0f, 0.0f, -2.0f}, path));
+    agentRoomB2.setPath(path);
+    crowdRoomB.add(&agentRoomB1);
+    crowdRoomB.add(&agentRoomB2);
+
+    LevelStreamer streamer(2);
+    streamer.loadRadius = 10.0;
+    streamer.unloadRadius = 12.0;
+    streamer.maxInFlight = 4;
+    std::set<int> loaded;
+    std::atomic<int> loadCalls{0};
+    streamer.setCallbacks(
+        [&](int id) {
+            ++loadCalls;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return std::make_shared<int>(id);
+        },
+        [&](int id, std::shared_ptr<void> payload) {
+            assert(*static_cast<int*>(payload.get()) == id);
+            loaded.insert(id);
+        },
+        [&](int id) { loaded.erase(id); });
+
+    streamer.addChunk(0, Vec3(0.0, 0.0, -7.0));   // Centro de Sala A
+    streamer.addChunk(1, Vec3(1.0, 0.0, -5.0));   // Portal / transición
+    streamer.addChunk(2, Vec3(10.0, 0.0, 0.0));   // Sala B
+
+    auto updateStreamingForAgents = [&]() {
+        const Vec3 midpoint(
+            (agentToPortal.position.x + agentRoomB1.position.x + agentRoomB2.position.x) / 3.0,
+            (agentToPortal.position.y + agentRoomB1.position.y + agentRoomB2.position.y) / 3.0,
+            (agentToPortal.position.z + agentRoomB1.position.z + agentRoomB2.position.z) / 3.0);
+        streamer.update(midpoint);
+    };
+
+    updateStreamingForAgents();
+    assert(streamer.waitIdle(2.0));
+    for (int frame = 0; frame < 100 &&
+         !(loaded.count(0) && loaded.count(2)); ++frame) {
+        updateStreamingForAgents();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    assert(loaded.count(0) && loaded.count(2));
+    const bool roomALoadedInitially = loaded.count(0) != 0;
+    const bool roomBLoadedInitially = loaded.count(2) != 0;
+
+    PortalSystem portals;
+    int portalCrossings = 0;
+    for (int frame = 0; frame < 1500; ++frame) {
+        crowdRoomA.update(1.0f / 60.0f, roomA);
+        if (agentToPortal.position.z <= -4.95f &&
+            std::abs(agentToPortal.position.x) <= 1.0f &&
+            portalCrossings == 0) {
+            const Vec3 previous(agentToPortal.position.x, 1.5, -4.94);
+            const Vec3 next(agentToPortal.position.x, 1.5, -5.06);
+            Vec3 mapped;
+            double yaw = 0.0;
+            assert(portals.tryTeleport(previous, next, mapped, yaw));
+            const nav::Vec mappedNavPosition = {
+                static_cast<float>(mapped.x),
+                static_cast<float>(mapped.y),
+                static_cast<float>(mapped.z)};
+            nav::Vec projectedNavPosition;
+            assert(roomB.project(mappedNavPosition, projectedNavPosition));
+            agentToPortal.position = projectedNavPosition;
+            crowdRoomA.remove(&agentToPortal);
+            assert(roomB.findPath(agentToPortal.position,
+                                  {12.0f, 0.0f, 0.0f}, path));
+            agentToPortal.setPath(path);
+            crowdRoomB.add(&agentToPortal);
+            ++portalCrossings;
+        }
+        crowdRoomB.update(1.0f / 60.0f, roomB);
+
+        updateStreamingForAgents();
+        if ((frame + 1) % 20 == 0)
+            streamer.waitIdle(0.05);
+
+        if (portalCrossings == 1 &&
+            agentToPortal.hasArrived() &&
+            agentRoomB1.hasArrived() &&
+            agentRoomB2.hasArrived())
+            break;
+    }
+
+    assert(portalCrossings == 1);
+    assert(agentToPortal.hasArrived());
+    assert(agentRoomB1.hasArrived());
+    assert(agentRoomB2.hasArrived());
+    assert(std::abs(agentToPortal.position.x - 12.0f) < 0.6f);
+    assert(std::abs(agentRoomB1.position.x - 7.0f) < 0.6f);
+    assert(std::abs(agentRoomB2.position.x - 12.0f) < 0.6f);
+
+    assert(roomALoadedInitially && roomBLoadedInitially);
+    assert(streamer.waitIdle(2.0));
+    updateStreamingForAgents();
+    assert(streamer.waitIdle(2.0));
+    updateStreamingForAgents();
+
+    assert(streamer.state(0) == ChunkState::Unloaded);
+    assert(streamer.state(2) == ChunkState::Loaded);
+    assert(loadCalls.load() >= 3);
+}
+
 int main() {
-    testStreamer(); testCommitBudget(); testPrefab();
+    testStreamer(); testCommitBudget(); testPrefab(); testNavigationStreamerIntegration();
     std::cout << "StreamingTests OK\n";
 }

@@ -93,25 +93,28 @@ bool ScriptRuntime::load(const std::filesystem::path& file) {
 }
 
 bool ScriptRuntime::reloadIfChanged() {
-    if (file_.empty()) return false;
+    if (file_.empty()) { error_.clear(); return false; }
     std::error_code ec;
     const auto now = std::filesystem::last_write_time(file_, ec);
-    if (ec || now == stamp_) return false;
+    if (ec || now == stamp_) { error_.clear(); return false; }
     return load(file_);   // si el archivo nuevo es inválido, se conserva el programa anterior
 }
 
 void ScriptRuntime::update(double dt) {
     reloadIfChanged();
+    const std::string reloadError = error_;
     vars_["deltaTime"] = dt;
     fireEvent("OnUpdate");
+    if (error_.empty()) error_ = reloadError;
 }
 
 void ScriptRuntime::fireEvent(const std::string& name) {
+    error_.clear();
     for (auto& kv : program_.nodes)
         if (kv.second.type == "Event" && kv.second.arg == name) {
             steps_ = 0;
             const int first = kv.second.execOut.empty() ? 0 : kv.second.execOut[0];
-            if (first) run(first);
+            if (first && !run(first)) return;
         }
 }
 

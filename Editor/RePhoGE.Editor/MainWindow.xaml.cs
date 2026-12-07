@@ -263,6 +263,9 @@ public partial class MainWindow : Window
 
     private void OpenProject_OnClick(object sender, RoutedEventArgs e) => OpenProjectFile();
 
+    private void OpenScriptingBridge_OnClick(object sender, RoutedEventArgs e) =>
+        new ScriptingBridgeWindow { Owner = this }.Show();
+
     public void CreateProject()
     {
         if (DataContext is not MainWindowViewModel viewModel)

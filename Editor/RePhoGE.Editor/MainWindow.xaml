@@ -113,6 +113,8 @@
                             Click="OpenProject_OnClick" />
                     <Button Content="OPEN DREAMCORE SAMPLE" Style="{StaticResource QuietButton}"
                             Command="{Binding OpenDemoCommand}" />
+                    <Button Content="SCRIPT BRIDGE" Style="{StaticResource QuietButton}"
+                            Click="OpenScriptingBridge_OnClick" />
                     <Border Width="1" Height="20" Background="{StaticResource LineBrush}" Margin="7,0" />
                     <TextBlock Text="INSPECTOR EDITS THE LOADED .WORLD FILE"
                                Foreground="{StaticResource TextMutedBrush}" FontSize="8"

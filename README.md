@@ -13,11 +13,37 @@ Motor gráfico experimental en **C++17 y Vulkan** enfocado en pruebas de ilumina
   - Generación de irradiancia, prefiltrado de entorno y BRDF LUT mediante Vulkan Compute, con fallback CPU cuando faltan formatos de almacenamiento.
   - Renderizado de espejo y un par de portales mediante stencil buffer, limpieza selectiva de profundidad y plano de recorte en shader.
   - Postprocesado HDR con tone mapping ACES y FXAA.
-  - Métricas CPU y timestamps GPU separados para IBL, escena, TAAU y postproceso (`[Perf]`).
+  - Métricas CPU y timestamps GPU por pasada para IBL, escena, TAAU y postproceso (`[Perf]`).
+  - Reutilización de targets de postproceso cuando sus vidas no se solapan y tienen la misma resolución.
+  - El ejecutor de postproceso se separó en `VulkanPostFxExecutor`; swapchain, TAAU y recursos generales siguen en `VulkanRenderer.cpp`.
 - **Iluminación híbrida TFF + SEL (`src/Systems/TFFSELSystem.*`):**
   - Transporte indirecto por anclas de superficie en CPU con caché SoA, `WorkerPool` persistente y ruta SIMD AVX2/FMA (con fallback escalar).
   - Corrección selectiva de sombras directas mediante oráculo de visibilidad.
 - **Subsistemas base:** ECS ligero (`src/core/`), física con broad-phase sweep-and-prune (`src/physics/`), configuración de gravedad (`config/gravity.cfg`) y tests unitarios con CTest (`tests/`).
+
+---
+
+## Riesgos y trabajo pendiente
+
+### CI y validación
+
+- `.github/workflows/ci.yml` ejecuta builds GCC con ASan/UBSan y Clang en Linux, build y tests en Windows, compila los shaders con `glslc -O` y valida SPIR-V. En Linux habilita `VK_LAYER_KHRONOS_validation` y arranca el renderer en un smoke test bajo Xvfb.
+- Para habilitar la validación en una compilación local, configurar con `-DREPHOGE_ENABLE_VULKAN_VALIDATION=ON` y ejecutar `Game3DBase --smoke-test` en un entorno gráfico.
+- La carga de texturas espera ahora su fence individual. La recreación de swapchain espera los fences de frames y la cola de presentación; `vkDeviceWaitIdle` queda reservado para teardown, no para el bucle normal.
+- Corregidos los dos inicializadores parciales que generaban `-Wmissing-field-initializers` en `TFFSELSystemTests`.
+
+### Renderer y postproceso
+
+- El postproceso y el pase TAAU están extraídos; swapchain y gestión general de recursos siguen en `src/render/VulkanRenderer.cpp`.
+- Bloom en compute queda pendiente hasta que las mediciones GPU indiquen que compensa.
+
+### Sistemas y funcionalidades
+
+- **Partículas:** la escena alimenta la ruta Vulkan compute de almacenamiento, dibujo indirecto y fade dependiente de profundidad. No hay una ruta CPU de billboards integrada en el renderer.
+- **Módulos:** `StreamingTests` integra agentes de navegación, cruce de portales y carga/descarga de chunks; faltan mapas de producción y más cargas de agentes.
+- **Scripting:** existe un ABI nativo consumible desde C#, un servicio .NET, una ventana WPF y un smoke test de ida y vuelta. El build completo del editor sigue bloqueado por declaraciones duplicadas preexistentes en `MainWindowViewModel`.
+- **Física:** cloth XPBD, fractura y vehículo se actualizan desde `ModuleHost`; el servicio `physicsx.runtime` permite conducir, fracturar y consultar tiempos/estado. Falta integrar sus resultados visuales con la escena del renderer.
+- **Animación:** el renderer dibuja un mesh esquelético de demostración con skinning compute y motion vectors; si compute no está disponible, usa el skinning CPU. La gestión genérica de assets/esqueletos sigue pendiente.
 
 ---
 
@@ -102,6 +128,7 @@ la depuración de scripts y la integración del viewport con C++ quedan pendient
 - `Rueda del ratón`: Cambiar vista de diagnóstico (`LIT`, `TFF INDIRECT`, `SEL DIRECT`, `NORMALS`, `DISTANCE LOG`, `MATERIAL INPUTS`, `ALBEDO`)
 - `1` / `2`: Cambiar entre el mapa de salas con portales y el laboratorio de iluminación abierta
 - `[` / `]`: Bajar / subir exposición
+- `P`: Activar/desactivar la emisión de partículas
 - `F1`: Mostrar/ocultar ayuda
 - `Esc`: Salir
 

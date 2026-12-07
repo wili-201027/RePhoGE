@@ -45,28 +45,41 @@ Añade el directorio en `src/modules/CMakeLists.txt`. El módulo publica sus ser
 | `navigation` | NavMesh, A\*, funnel, carving dinámico, `NavAgent` |
 | `shadergraph` | Grafo de nodos (PBR) → GLSL / HLSL; compilar a SPIR-V con glslc/dxc |
 | `postprocess` | Bloom (13 taps), SSAO, DoF, grading, ACES/Reinhard/AgX-lite, viñeta, grano; `buildPassList()` |
-| `physicsx` | Joints/hinges/muelles, CCD, cloth XPBD, fractura Voronoi, vehículo raycast |
-| `particles` | Sistema SoA en CPU + compute shaders de emisión/actualización (GPU) |
+| `physicsx` | Joints/hinges/muelles, CCD, cloth XPBD, fractura Voronoi, vehículo raycast; actualización runtime vía `physicsx.runtime` v1 |
+| `particles` | Sistema SoA en CPU, shaders compute y ejecutor Vulkan con SSBO, emisión/actualización, billboards indirectos y fade de profundidad |
 | `fluids` | SPH 3D con hash espacial; humo Stable Fluids |
-| `animation` | Esqueleto, blend trees 1D/2D, aditivas, máquina de estados, IK (two-bone, FABRIK, pies) |
+| `animation` | Esqueleto, blend trees 1D/2D, aditivas, máquina de estados, IK, palette CPU y shader compute de skinning |
 | `acoustics` | Atenuación, Doppler, reverb, oclusión; propagación **a través de portales** |
-| `streaming` | Streaming asíncrono de niveles con histéresis; prefabs con overrides |
-| `scripting` | Scripts visuales en grafo con hot-reload conservando variables (`IScriptHost` para un host C#) |
+| `streaming` | Streaming asíncrono de niveles con histéresis; prefabs con overrides; prueba integrada con agentes y portales |
+| `scripting` | Scripts visuales, C ABI nativo y cliente .NET/WPF |
 
 ## Estado y límites (honestos)
-- La lógica de los módulos está probada con CTest (`ctest`). Los shaders de postproceso,
-  partículas, TAAU y escena se compilan en `GameShaders`; conviene validarlos con `spirv-val`
-  después de modificarlos.
+- La lógica de los módulos está probada con CTest (`ctest`). `ValidateShaders` compila los
+  shaders `.vert`, `.frag` y `.comp` registrados con `glslc -O`; CI también ejecuta `spirv-val`.
 - `Engine` carga, actualiza y recarga los módulos. `VulkanRenderer` ejecuta la lista de pasadas
   de `postprocess::PostProcessStack` con objetivos por nombre y escala, y encadena FXAA/HUD
   después de la composición. La exposición sigue `Scene::exposure()`; los controles del servicio
   dinámico `postprocess` aún no se propagan a la pila usada por el renderer.
-- El camino GPU de `ParticleSystem` todavía no está conectado al renderer; solo se compilan sus
-  shaders de cómputo y se prueba su implementación de referencia CPU.
+- `VulkanRenderer` ahora prepara un ejecutor reutilizable de partículas: SSBO de partículas y
+  free-list, emisión/actualización compute, barreras compute→vertex/indirect, draw indirect de
+  billboards y fade suave leyendo profundidad como input attachment en un subpass dedicado.
+  `supportsGpuParticleRendering()` y `gpuParticleFallbackReason()` exponen la capacidad; el
+  emisor de demostración de `Scene` alimenta cada frame; `setGpuParticleFrameInput()` permite
+  sustituir esa entrada. El sistema CPU y sus pruebas permanecen intactos, pero no hay una ruta
+  CPU de billboards integrada en este renderer.
+- `physicsx` actualiza cloth, vehículo y fragmentos activos desde `ModuleHost::update`. El servicio
+  `physicsx.runtime` v1 permite conducir el vehículo, solicitar fracturas y consultar tiempos de
+  actualización/fractura y estado resumido; las métricas se leen bajo demanda, sin logs por frame.
 - La validación de TAAU por ahora es de compilación/layout; el movimiento, los portales y el
-  jitter requieren comprobación visual en una ejecución Vulkan.
+  jitter requieren comprobación visual en una ejecución Vulkan. El pase y sus recursos están
+  encapsulados en `VulkanTaauPass`; la coordinación de cámara y jitter permanece en el renderer.
 - Implementaciones simplificadas: SPH/vehículo/navegación son bases correctas, no sustituyen a PhysX/Recast.
-- Scripting: el puente a C# es solo una interfaz.
+- Scripting: la ventana WPF conecta al runtime C++ mediante C ABI; el smoke test C# valida carga,
+  eventos, variables y propagación de errores. El runtime aún no está conectado al bucle de juego.
+- Animación: `Skinning.cpp` construye la palette de matrices desde `Skeleton`/`Pose`, ofrece el
+  fallback de CPU y comparte layout con `shaders/skinning.comp`. `VulkanSkinningExecutor` mantiene
+  buffers por frame, despacha skinning compute y dibuja el mesh esquelético de demostración con
+  motion vectors; si compute no está disponible usa el fallback CPU.
 
 ## TAAU / vectores de movimiento
 Cada vértice lleva `positionDelta` (posición − posición previa; 0 = estático). `render.vert` proyecta la

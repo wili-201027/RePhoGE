@@ -47,4 +47,24 @@ int main() {
     scene.update(1.0 / 60.0);
     assert(scene.cameraYaw() == yawBeforeMouseMotion);
     assert(scene.debugView() == RenderDebugView::Depth);
+
+    Scene animatedScene;
+    assert(animatedScene.skinningVertices().size() == 36);
+    assert(animatedScene.skinningPalette().size() == 2);
+    std::vector<anim::SkinnedVertex> skinned;
+    assert(anim::skinVertices(
+        animatedScene.skinningVertices(),
+        animatedScene.skinningPalette(),
+        skinned));
+    assert(skinned.size() == animatedScene.skinningVertices().size());
+    animatedScene.update(1.0);
+    assert(animatedScene.previousSkinningPalette().size() == 2);
+    particles::GpuEmitParams emit{};
+    particles::GpuUpdateParams update{};
+    animatedScene.consumeGpuParticleFrameInput(emit, update);
+    assert(emit.count == 36);
+    assert(update.dt == 0.25f);
+    animatedScene.consumeGpuParticleFrameInput(emit, update);
+    assert(emit.count == 0);
+    assert(update.dt == 0.0f);
 }

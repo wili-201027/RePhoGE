@@ -11,6 +11,19 @@
 using namespace postfx;
 
 int main() {
+    const auto targetAllocations = aliasTransientTargets({
+        {64, 64, 0, 2},
+        {64, 64, 1, 1},
+        {64, 64, 3, 5},
+        {64, 64, 3, 4},
+        {32, 32, 3, 4}
+    });
+    assert(targetAllocations.size() == 5);
+    assert(targetAllocations[0] == targetAllocations[2]);
+    assert(targetAllocations[1] == targetAllocations[3]);
+    assert(targetAllocations[0] != targetAllocations[1]);
+    assert(targetAllocations[4] != targetAllocations[1]);
+
     // Tonemap: f(0)=0, monótono, acotado en [0,1]
     for (Tonemap op : {Tonemap::Reinhard, Tonemap::ACES, Tonemap::AgXLite}) {
         float prev = -1.0f;

@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: GCC + ASan/UBSan
+            cc: gcc
+            cxx: g++
+            packages: gcc g++
+            sanitizer: "-fsanitize=address,undefined -fno-omit-frame-pointer"
+          - name: Clang
+            cc: clang
+            cxx: clang++
+            packages: clang
+            sanitizer: ""
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and Vulkan tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build ${{ matrix.packages }} \
+            libglfw3-dev libvulkan-dev glslc spirv-tools \
+            vulkan-validationlayers mesa-vulkan-drivers xvfb
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          SANITIZER_FLAGS: ${{ matrix.sanitizer }}
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DREPHOGE_ENABLE_VULKAN_VALIDATION=ON
+          -DCMAKE_CXX_FLAGS="${SANITIZER_FLAGS} -Wall -Wextra -Wmissing-field-initializers"
+      - name: Build engine, tests, and all shaders
+        run: cmake --build build --parallel 2 --target all ValidateShaders
+      - name: Validate SPIR-V
+        run: find build/shaders -name '*.spv' -print0 | xargs -0 -r -n1 spirv-val --target-env vulkan1.0
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
+      - name: Run Vulkan validation smoke test
+        run: |
+          set -o pipefail
+          xvfb-run -a ./build/Game3DBase --smoke-test 2>&1 | tee validation.log
+          if grep -Fq '[Vulkan validation error]' validation.log; then
+            echo 'Vulkan validation reported an error'
+            exit 1
+          fi
+
+  windows:
+    name: Windows (Clang)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: clang64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-glfw
+            mingw-w64-clang-x86_64-vulkan-headers
+            mingw-w64-clang-x86_64-vulkan-loader
+            mingw-w64-clang-x86_64-shaderc
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+      - name: Build engine, tests, and all shaders
+        run: cmake --build build --parallel 2 --target all ValidateShaders
+      - name: Run CTest
+        run: ctest --test-dir build --output-on-failure
