@@ -46,10 +46,6 @@ add_executable(Game3DBase
     src/world/World.h
     src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
     src/core/Engine.h src/core/Engine.cpp
-    src/editor/EditorSession.h src/editor/EditorSession.cpp
-    src/editor/EditorInput.h src/editor/EditorInput.cpp
-    src/editor/EditorLayout.h
-    src/editor/EditorOverlay.h src/editor/EditorOverlay.cpp
     src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
     src/render/VulkanRendererTypes.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
@@ -119,12 +115,25 @@ if(REPHOGE_BUILD_MODULES)
         REPHOGE_BUILD_MODULES=1
         REPHOGE_MODULE_DIR="${CMAKE_BINARY_DIR}/modules"
     )
-    foreach(module postprocess particles)
-        if(TARGET ${module}_shaders)
-            add_dependencies(GameShaders ${module}_shaders)
-        endif()
-    endforeach()
+    if(TARGET particles_shaders)
+        add_dependencies(GameShaders particles_shaders)
+    endif()
+else()
+    include(cmake/RePhoGEModules.cmake)
+    rephoge_add_module(postprocess
+        SOURCES src/modules/postprocess/PostProcess.cpp
+        SHADERS src/modules/postprocess/shaders/fullscreen.vert
+                src/modules/postprocess/shaders/crop_taau.frag
+                src/modules/postprocess/shaders/bloom_prefilter.frag
+                src/modules/postprocess/shaders/bloom_down.frag
+                src/modules/postprocess/shaders/bloom_up.frag
+                src/modules/postprocess/shaders/composite.frag
+                src/modules/postprocess/shaders/ssao.frag
+                src/modules/postprocess/shaders/dof.frag
+    )
 endif()
+add_dependencies(GameShaders postprocess_shaders)
+target_link_libraries(Game3DBase PRIVATE rephoge_postprocess_core)
 if(BUILD_TESTING)
     add_executable(PortalSystemTests
         tests/PortalSystemTests.cpp

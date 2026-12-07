@@ -1,9 +1,6 @@
 #include "Engine.h"
 
 #include "core/ErrorReporter.h"
-#include "editor/EditorInput.h"
-#include "editor/EditorOverlay.h"
-#include "editor/EditorSession.h"
 #include "scenes/Scene.h"
 #include "render/VulkanRenderer.h"
 #ifdef REPHOGE_BUILD_MODULES
@@ -111,19 +108,20 @@ bool Engine::init() {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     window_ = glfwCreateWindow(
-        1600, 900, "RePhoGE | DREAMCORE Editor", nullptr, nullptr);
+        1600, 900, "RePhoGE | Runtime", nullptr, nullptr);
     if (!window_) {
-        throw std::runtime_error("GLFW could not create the editor window.");
+        throw std::runtime_error("GLFW could not create the runtime window.");
     }
-    ErrorReporter::logInfo("Editor window created");
+    ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
-    editorSession_ = std::make_unique<EditorSession>();
-    editorInput_ = std::make_unique<EditorInput>();
-    scene_->setCameraMouseLookEnabled(false);
+    scene_->setCameraMouseLookEnabled(true);
     glfwSetWindowUserPointer(window_, scene_.get());
     glfwSetCursorPosCallback(window_, handleMouseMove);
     glfwSetScrollCallback(window_, handleMouseScroll);
-    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (glfwRawMouseMotionSupported()) {
+        glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+    }
 #ifdef REPHOGE_BUILD_MODULES
     moduleHost_ = std::make_unique<rpge::ModuleHost>();
     moduleHost_->setLogSink(logModuleMessage);
@@ -147,10 +145,6 @@ void Engine::processInput(double dt) {
     glfwPollEvents();
     if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
         stop();
-    }
-    if (editorInput_ && editorSession_ &&
-        editorInput_->process(window_, *scene_, *editorSession_)) {
-        return;
     }
     scene_->processInput(window_, dt);
 }
@@ -197,12 +191,8 @@ void Engine::render() {
         fpsFrameCount_ = 0;
         fpsLastUpdate_ = now;
     }
-    const EditorOverlayModel editorOverlay =
-        editorSession_ && editorInput_
-            ? EditorOverlay::build(*editorSession_, editorInput_->active())
-            : EditorOverlayModel();
     renderer_->draw(
-        *scene_, width, height, displayedFps_, &editorOverlay);
+        *scene_, width, height, displayedFps_);
 }
 
 bool Engine::isRunning() const {

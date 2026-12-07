@@ -54,12 +54,15 @@ Añade el directorio en `src/modules/CMakeLists.txt`. El módulo publica sus ser
 | `scripting` | Scripts visuales en grafo con hot-reload conservando variables (`IScriptHost` para un host C#) |
 
 ## Estado y límites (honestos)
-- La lógica de cada módulo está probada con CTest (`ctest`), **pero los shaders nuevos (postproceso,
-  partículas, TAAU, render) debe compilarse con `glslc` y validarse con `spirv-val` al cambiarse;
-  `GameShaders` incluye los shaders de postproceso y partículas.
-- El host de módulos sí está conectado al ciclo de vida de `Engine`, pero
-  `VulkanRenderer.cpp` aún no consume `postprocess::buildPassList()` ni el camino GPU de
-  `ParticleSystem`; continúan pendientes el ejecutor de pasadas y el render GPU de partículas.
+- La lógica de los módulos está probada con CTest (`ctest`). Los shaders de postproceso,
+  partículas, TAAU y escena se compilan en `GameShaders`; conviene validarlos con `spirv-val`
+  después de modificarlos.
+- `Engine` carga, actualiza y recarga los módulos. `VulkanRenderer` ejecuta la lista de pasadas
+  de `postprocess::PostProcessStack` con objetivos por nombre y escala, y encadena FXAA/HUD
+  después de la composición. La exposición sigue `Scene::exposure()`; los controles del servicio
+  dinámico `postprocess` aún no se propagan a la pila usada por el renderer.
+- El camino GPU de `ParticleSystem` todavía no está conectado al renderer; solo se compilan sus
+  shaders de cómputo y se prueba su implementación de referencia CPU.
 - La validación de TAAU por ahora es de compilación/layout; el movimiento, los portales y el
   jitter requieren comprobación visual en una ejecución Vulkan.
 - Implementaciones simplificadas: SPH/vehículo/navegación son bases correctas, no sustituyen a PhysX/Recast.

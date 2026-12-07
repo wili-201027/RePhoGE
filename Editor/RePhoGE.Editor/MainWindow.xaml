@@ -2,26 +2,35 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:RePhoGE.Editor.Controls"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
         Title="{Binding ProjectName}" Height="980" Width="1600"
         MinHeight="760" MinWidth="1180"
         WindowStartupLocation="CenterScreen"
+        WindowStyle="None" ResizeMode="CanResize"
         Background="{StaticResource CanvasBrush}"
         Foreground="{StaticResource TextPrimaryBrush}"
         FontFamily="Segoe UI" FontSize="11"
         UseLayoutRounding="True"
         PreviewKeyDown="Window_OnPreviewKeyDown">
+    <shell:WindowChrome.WindowChrome>
+        <shell:WindowChrome CaptionHeight="43"
+                            ResizeBorderThickness="6"
+                            GlassFrameThickness="0"
+                            CornerRadius="0"
+                            UseAeroCaptionButtons="False" />
+    </shell:WindowChrome.WindowChrome>
     <Grid Background="{StaticResource CanvasBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="43" />
             <RowDefinition Height="37" />
             <RowDefinition Height="48" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="205" />
+            <RowDefinition Height="250" />
             <RowDefinition Height="27" />
         </Grid.RowDefinitions>
 
         <Border Grid.Row="0" Background="#14161D" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,0,0,1" MouseLeftButtonDown="TitleBar_OnMouseLeftButtonDown">
+                BorderThickness="0,0,0,1">
             <Grid Margin="12,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
@@ -29,9 +38,16 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Width="25" Height="25" CornerRadius="7" Background="{StaticResource AccentBrush}">
-                        <TextBlock Text="R" Foreground="White" FontSize="14" FontWeight="Bold"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Border Width="25" Height="25" CornerRadius="7" Background="#272136">
+                        <Viewbox Width="19" Height="19">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M12,12 A5,5 0 0 0 2,12 Z" Fill="#9B7BFF" />
+                                <Path Data="M12,12 A5,5 0 0 1 2,12 Z" Fill="#59D7E8" />
+                                <Path Data="M12,12 A5,5 0 0 1 22,12 Z" Fill="#9B7BFF" />
+                                <Path Data="M12,12 A5,5 0 0 0 22,12 Z" Fill="#59D7E8" />
+                                <Path Data="M12,8 L12,16" Stroke="#F1F1F5" StrokeThickness="1.2" />
+                            </Canvas>
+                        </Viewbox>
                     </Border>
                     <TextBlock Text="RePhoGE" FontSize="13" FontWeight="SemiBold"
                                Margin="9,0,0,0" VerticalAlignment="Center" />
@@ -44,7 +60,8 @@
                     </Border>
                 </StackPanel>
 
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                            shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" Margin="0,0,6,0" />
                     <TextBlock Text="C++ RUNTIME SEPARATE" Foreground="{StaticResource TextSecondaryBrush}"
                                FontSize="9" VerticalAlignment="Center" Margin="0,0,12,0" />
@@ -64,6 +81,8 @@
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="OPEN PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
                             Click="OpenProject_OnClick" />
+                    <Button Content="NEW PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
+                            Click="CreateProject_OnClick" />
                     <Button Content="CLOSE PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
                             Command="{Binding CloseProjectCommand}" />
                     <Border Width="1" Height="17" Background="{StaticResource LineBrush}" Margin="7,0" />
@@ -102,17 +121,18 @@
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Style="{StaticResource QuietButton}" Padding="13,6" Margin="0,0,5,0"
-                            Command="{Binding SaveCommand}">
+                            Command="{Binding SaveCommand}"
+                            ToolTip="Save the active scene or asset (Ctrl+S)">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Text="▣" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,7,0" />
-                            <TextBlock Text="SAVE SCENE" FontSize="9" FontWeight="SemiBold" />
+                            <TextBlock Text="SAVE" FontSize="9" FontWeight="SemiBold" />
                         </StackPanel>
                     </Button>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                             HorizontalAlignment="Right">
-                    <TextBlock Text="{Binding ContentFileCount, StringFormat={}{0} CONTENT FILES}"
+                    <TextBlock Text="{Binding CurrentFolderFileCount, StringFormat={}{0} FILES}"
                                Foreground="{StaticResource TextMutedBrush}" FontSize="8"
                                VerticalAlignment="Center" Margin="0,0,12,0" />
                     <TextBlock Text="{Binding SceneObjectCount, StringFormat={}{0} WORLD OBJECTS}"
@@ -133,7 +153,13 @@
             <controls:HierarchyPanel Grid.Column="0" />
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"
                           Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
-            <controls:ViewportPanel Grid.Column="2" />
+            <TabControl x:Name="WorkspaceTabs" Grid.Column="2"
+                        Style="{StaticResource EditorTabControl}"
+                        ItemContainerStyle="{StaticResource EditorTabItem}">
+                <TabItem Header="SCENE VIEWPORT">
+                    <controls:ViewportPanel />
+                </TabItem>
+            </TabControl>
             <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"
                           Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
             <controls:InspectorPanel Grid.Column="4" />

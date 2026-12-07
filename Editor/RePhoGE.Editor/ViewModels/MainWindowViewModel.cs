@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
-using System.Windows.Data;
 using System.Windows.Input;
 using RePhoGE.Editor.Models;
 using RePhoGE.Editor.Services;
@@ -11,33 +10,54 @@ namespace RePhoGE.Editor.ViewModels;
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
+    private static readonly HashSet<string> EditableTextExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".txt", ".md", ".cs", ".glsl", ".vert", ".frag", ".comp", ".json", ".mat", ".anim", ".world"
+    };
+
     private readonly WorldFileService _worldFileService = new();
     private readonly ProjectFileService _projectFileService = new();
+    private readonly MaterialFileService _materialFileService = new();
     private SceneNode? _selectedObject;
     private WorldDocument? _worldDocument;
     private string? _contentRoot;
+    private string? _currentContentPath;
     private string? _projectPath;
+    private string? _projectManifestPath;
     private string _projectName = "No project open";
     private string _status = "Choose a .proj.rephoge project file or open the DREAMCORE sample";
-    private string _assetFilter = string.Empty;
     private bool _isDirty;
     private bool _isLoadingScene;
+    private bool _worldIsReadOnly;
+    private AssetDocument? _selectedDocument;
 
     public MainWindowViewModel()
     {
-        AssetsView = CollectionViewSource.GetDefaultView(Assets);
-        AssetsView.Filter = FilterAsset;
         OpenDemoCommand = new RelayCommand(_ => OpenDemoProject());
-        SaveCommand = new RelayCommand(_ => SaveScene(), _ => _worldDocument is not null && IsDirty);
+        SaveCommand = new RelayCommand(
+            _ => SaveCurrentDocument(),
+            _ => (_selectedDocument?.IsDirty == true && !_selectedDocument.IsReadOnly) ||
+                 (_worldDocument is not null && IsDirty && !_worldIsReadOnly));
         CloseProjectCommand = new RelayCommand(_ => CloseProject(), _ => HasProject);
-        OpenContentItemCommand = new RelayCommand(OpenContentItem);
+        NavigateToParentCommand = new RelayCommand(_ => NavigateToParent(), _ => CanNavigateUp);
+        OpenProjectTreeItemCommand = new RelayCommand(OpenProjectTreeItem);
+        CloseDocumentCommand = new RelayCommand(CloseDocument);
+        SaveAssetDocumentCommand = new RelayCommand(
+            parameter =>
+            {
+                if (parameter is AssetDocument document)
+                {
+                    SaveAssetDocument(document);
+                }
+            },
+            parameter => parameter is AssetDocument document && document.IsDirty && !document.IsReadOnly);
     }
 
     public ObservableCollection<SceneNode> RootNodes { get; } = [];
     public ObservableCollection<AssetEntry> Assets { get; } = [];
+    public ObservableCollection<ProjectTreeEntry> ProjectTreeRoots { get; } = [];
+    public ObservableCollection<AssetDocument> OpenDocuments { get; } = [];
     public ObservableCollection<LogEntry> Logs { get; } = [];
-    public ICollectionView AssetsView { get; }
-
     public SceneNode? SelectedObject
     {
         get => _selectedObject;
@@ -51,7 +71,22 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
+    public AssetDocument? SelectedDocument
+    {
+        get => _selectedDocument;
+        set
+        {
+            if (SetField(ref _selectedDocument, value))
+            {
+                OnPropertyChanged(nameof(SaveStatus));
+                (SaveCommand as RelayCommand)?.Refresh();
+                (SaveAssetDocumentCommand as RelayCommand)?.Refresh();
+            }
+        }
+    }
+
     public bool HasProject => _projectPath is not null;
+    public bool HasPendingEdits => IsDirty || OpenDocuments.Any(document => document.IsDirty);
     public bool IsSceneOpen => _worldDocument is not null;
     public string ProjectName
     {
@@ -60,12 +95,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     }
 
     public string ProjectPath => _projectPath ?? string.Empty;
-    public string ContentLocation => _contentRoot is null ? "No project content loaded" : Path.GetRelativePath(_projectPath!, _contentRoot);
+    public string ContentLocation => _projectPath is null || _currentContentPath is null
+        ? "No project content loaded"
+        : Path.GetRelativePath(_projectPath, _currentContentPath);
+    public string CurrentContentPath => _currentContentPath ?? string.Empty;
+    public string ProjectManifestName => _projectManifestPath is null
+        ? "No project manifest"
+        : Path.GetFileName(_projectManifestPath);
+    public string ProjectManifestPath => _projectManifestPath ?? string.Empty;
+    public bool CanNavigateUp =>
+        _currentContentPath is not null &&
+        _projectPath is not null &&
+        !string.Equals(_currentContentPath, _projectPath, StringComparison.OrdinalIgnoreCase);
     public string SceneFileName => _worldDocument is null ? "No scene open" : Path.GetFileName(_worldDocument.Path);
     public string SceneName => RootNodes.FirstOrDefault()?.Name ?? "No scene open";
     public string ScenePath => _worldDocument?.Path ?? string.Empty;
     public int SceneObjectCount => RootNodes.FirstOrDefault()?.Children.Count ?? 0;
-    public int ContentFileCount => Assets.Count;
+    public int CurrentFolderFileCount =>
+        ProjectTreeRoots.Count(entry => !entry.IsDirectory && entry.Kind != "PROJECT FILE");
     public string SelectionLabel => SelectedObject?.Name ?? "Nothing selected";
     public string SelectionKind => SelectedObject?.Kind ?? "Select an object in the scene";
     public string Status
@@ -87,38 +134,44 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
-    public string SaveStatus => IsDirty ? "UNSAVED CHANGES" : "SAVED";
-    public string AssetFilter
-    {
-        get => _assetFilter;
-        set
-        {
-            if (SetField(ref _assetFilter, value))
-            {
-                AssetsView.Refresh();
-            }
-        }
-    }
-
+    public string SaveStatus =>
+        SelectedDocument?.IsDirty == true || IsDirty ? "UNSAVED CHANGES" : "SAVED";
     public ICommand OpenDemoCommand { get; }
     public ICommand SaveCommand { get; }
     public ICommand CloseProjectCommand { get; }
-    public ICommand OpenContentItemCommand { get; }
+    public ICommand NavigateToParentCommand { get; }
+    public ICommand OpenProjectTreeItemCommand { get; }
+    public ICommand CloseDocumentCommand { get; }
+    public ICommand SaveAssetDocumentCommand { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public bool OpenProject(string manifestPath)
     {
+        if (HasUnsavedChanges())
+        {
+            Status = "Save or close unsaved documents before opening another project.";
+            AddLog("WARNING", Status, "#F1B95D");
+            return false;
+        }
+
         try
         {
             var project = _projectFileService.Load(manifestPath);
-            var files = Directory.EnumerateFiles(project.ContentPath, "*", SearchOption.AllDirectories)
-                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
-                .Select(path => CreateAssetEntry(project.ContentPath, path))
+            var contentEntries = BuildContentEntries(
+                project.ContentPath,
+                project.ContentPath,
+                project.RootPath,
+                project.ManifestPath);
+            var files = contentEntries
+                .Where(entry => !entry.IsDirectory)
+                .Select(entry => CreateAssetEntry(project.ContentPath, entry.FullPath))
                 .ToList();
 
             _projectPath = project.RootPath;
             _contentRoot = project.ContentPath;
+            _currentContentPath = project.ContentPath;
+            _projectManifestPath = project.ManifestPath;
             ProjectName = project.Name;
             Assets.Clear();
             foreach (var asset in files)
@@ -126,14 +179,27 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 Assets.Add(asset);
             }
 
+            ProjectTreeRoots.Clear();
+            foreach (var entry in contentEntries)
+            {
+                ProjectTreeRoots.Add(entry);
+            }
+
             OnPropertyChanged(nameof(HasProject));
             OnPropertyChanged(nameof(ProjectPath));
             OnPropertyChanged(nameof(ContentLocation));
-            OnPropertyChanged(nameof(ContentFileCount));
+            OnPropertyChanged(nameof(CurrentContentPath));
+            OnPropertyChanged(nameof(ProjectManifestName));
+            OnPropertyChanged(nameof(ProjectManifestPath));
+            OnPropertyChanged(nameof(CanNavigateUp));
+            OnPropertyChanged(nameof(CurrentFolderFileCount));
             (CloseProjectCommand as RelayCommand)?.Refresh();
+            (NavigateToParentCommand as RelayCommand)?.Refresh();
             RootNodes.Clear();
+            CloseAllDocuments();
             SelectedObject = null;
             _worldDocument = null;
+            _worldIsReadOnly = false;
             IsDirty = false;
             OnPropertyChanged(nameof(IsSceneOpen));
             OnPropertyChanged(nameof(SceneFileName));
@@ -149,7 +215,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             }
             else
             {
-                Status = "Project opened. No .world scene exists in its Content folder.";
+                Status = "Project opened. No .world scene exists directly in its Content folder.";
             }
 
             AddLog("PROJECT", $"Opened {project.ManifestPath}", "#5ED6A1");
@@ -199,25 +265,266 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             return;
         }
 
-        if (!Path.GetExtension(asset.FullPath).Equals(".world", StringComparison.OrdinalIgnoreCase))
+        if (Path.GetExtension(asset.FullPath).Equals(".world", StringComparison.OrdinalIgnoreCase))
         {
-            Status = $"No viewer is available for {asset.Kind} files yet.";
+            if (asset.IsReadOnly)
+            {
+                OpenAssetDocument(asset);
+            }
+            else
+            {
+                OpenWorld(asset.FullPath);
+            }
+
+            return;
+        }
+
+        OpenAssetDocument(asset);
+    }
+
+    private void OpenProjectTreeItem(object? parameter)
+    {
+        if (parameter is not ProjectTreeEntry entry ||
+            _projectPath is null ||
+            _contentRoot is null ||
+            _currentContentPath is null ||
+            !IsWithinPath(entry.FullPath, _projectPath) ||
+            !string.Equals(
+                Path.GetDirectoryName(Path.GetFullPath(entry.FullPath)),
+                _currentContentPath,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        if (entry.IsDirectory)
+        {
+            NavigateToDirectory(entry.FullPath);
+            return;
+        }
+
+        OpenContentItem(CreateAssetEntry(_projectPath, entry.FullPath, entry.IsReadOnly));
+    }
+
+    private void NavigateToParent()
+    {
+        if (!CanNavigateUp || _currentContentPath is null)
+        {
+            return;
+        }
+
+        var parentPath = Path.GetDirectoryName(_currentContentPath);
+        if (parentPath is not null)
+        {
+            NavigateToDirectory(parentPath);
+        }
+    }
+
+    private void NavigateToDirectory(string path)
+    {
+        if (_projectPath is null || _contentRoot is null || _projectManifestPath is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            if (!IsWithinPath(fullPath, _projectPath) ||
+                !Directory.Exists(fullPath) ||
+                IsReparsePoint(fullPath))
+            {
+                Status = "That folder is unavailable or outside the project directory.";
+                AddLog("WARNING", Status, "#F1B95D");
+                return;
+            }
+
+            var entries = BuildContentEntries(
+                fullPath,
+                _contentRoot,
+                _projectPath,
+                _projectManifestPath);
+            _currentContentPath = fullPath;
+            ProjectTreeRoots.Clear();
+            foreach (var entry in entries)
+            {
+                ProjectTreeRoots.Add(entry);
+            }
+
+            OnPropertyChanged(nameof(ContentLocation));
+            OnPropertyChanged(nameof(CurrentContentPath));
+            OnPropertyChanged(nameof(CanNavigateUp));
+            OnPropertyChanged(nameof(CurrentFolderFileCount));
+            (NavigateToParentCommand as RelayCommand)?.Refresh();
+            Status = $"Browsing {Path.GetRelativePath(_projectPath!, fullPath)}";
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Status = $"Could not read folder: {exception.Message}";
+            AddLog("ERROR", Status, "#F07878");
+        }
+    }
+
+    private void OpenAssetDocument(AssetEntry asset)
+    {
+        var isProjectManifest = asset.FullPath.EndsWith(
+            ProjectFileService.ManifestSuffix,
+            StringComparison.OrdinalIgnoreCase);
+        if (!isProjectManifest && !EditableTextExtensions.Contains(Path.GetExtension(asset.FullPath)))
+        {
+            Status = $"No text editor is available for {asset.Kind} files.";
             AddLog("INFO", Status, "#59D7E8");
             return;
         }
 
-        OpenWorld(asset.FullPath);
+        try
+        {
+            var existing = OpenDocuments.FirstOrDefault(document =>
+                string.Equals(document.Path, asset.FullPath, StringComparison.OrdinalIgnoreCase));
+            if (existing is not null)
+            {
+                SelectedDocument = existing;
+                return;
+            }
+
+            AssetDocument document;
+            if (Path.GetExtension(asset.FullPath).Equals(".mat", StringComparison.OrdinalIgnoreCase))
+            {
+                var material = _materialFileService.Load(asset.FullPath, asset.IsReadOnly);
+                document = new AssetDocument(asset.FullPath, string.Empty, material);
+            }
+            else
+            {
+                document = new AssetDocument(
+                    asset.FullPath,
+                    File.ReadAllText(asset.FullPath),
+                    asset.IsReadOnly);
+            }
+
+            document.PropertyChanged += OnAssetDocumentChanged;
+            OpenDocuments.Add(document);
+            SelectedDocument = document;
+            Status = $"Opened {document.Title}";
+            AddLog("OPEN", $"Opened {asset.Detail}", "#5ED6A1");
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Status = $"Could not open asset: {exception.Message}";
+            AddLog("ERROR", Status, "#F07878");
+        }
+    }
+
+    private void SaveCurrentDocument()
+    {
+        if (SelectedDocument?.IsDirty == true)
+        {
+            SaveAssetDocument(SelectedDocument);
+            return;
+        }
+
+        if (IsDirty)
+        {
+            SaveScene();
+        }
+    }
+
+    private void SaveAssetDocument(AssetDocument document)
+    {
+        if (document.IsReadOnly)
+        {
+            Status = $"{document.Title} is in a protected project folder and cannot be changed.";
+            AddLog("WARNING", Status, "#F1B95D");
+            return;
+        }
+
+        try
+        {
+            if (document.Material is not null)
+            {
+                _materialFileService.Save(document.Path, document.Material);
+            }
+            else
+            {
+                File.WriteAllText(document.Path, document.Text);
+            }
+
+            document.MarkSaved();
+            Status = $"Saved {document.Title}";
+            AddLog("SAVE", $"Saved {document.Path}", "#5ED6A1");
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Status = $"Could not save asset: {exception.Message}";
+            AddLog("ERROR", Status, "#F07878");
+        }
+
+        (SaveCommand as RelayCommand)?.Refresh();
+        (SaveAssetDocumentCommand as RelayCommand)?.Refresh();
+        OnPropertyChanged(nameof(SaveStatus));
+    }
+
+    private void CloseDocument(object? parameter)
+    {
+        if (parameter is not AssetDocument document)
+        {
+            return;
+        }
+
+        document.PropertyChanged -= OnAssetDocumentChanged;
+        OpenDocuments.Remove(document);
+        if (SelectedDocument == document)
+        {
+            SelectedDocument = OpenDocuments.LastOrDefault();
+        }
+
+        Status = $"Closed {document.Title}";
+        OnPropertyChanged(nameof(SaveStatus));
+        (SaveCommand as RelayCommand)?.Refresh();
+    }
+
+    private void CloseAllDocuments()
+    {
+        foreach (var document in OpenDocuments)
+        {
+            document.PropertyChanged -= OnAssetDocumentChanged;
+        }
+
+        OpenDocuments.Clear();
+        SelectedDocument = null;
+    }
+
+    private bool HasUnsavedChanges() => HasPendingEdits;
+
+    private void OnAssetDocumentChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(AssetDocument.IsDirty) or nameof(AssetDocument.Text))
+        {
+            OnPropertyChanged(nameof(SaveStatus));
+            (SaveCommand as RelayCommand)?.Refresh();
+        }
     }
 
     private void OpenWorld(string path)
     {
+        if (_contentRoot is null || !IsWithinPath(path, _contentRoot))
+        {
+            Status = "Scenes outside the editable Content folder are read-only and cannot be opened for editing.";
+            AddLog("WARNING", Status, "#F1B95D");
+            return;
+        }
+
         try
         {
             var document = _worldFileService.Load(path);
             var root = WorldFileService.CreateSceneTree(document);
 
+            SelectedDocument = null;
             _isLoadingScene = true;
             _worldDocument = document;
+            _worldIsReadOnly = false;
             RootNodes.Clear();
             RootNodes.Add(root);
             SelectedObject = root.Children.FirstOrDefault() ?? root;
@@ -272,12 +579,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private void CloseProject()
     {
+        if (HasUnsavedChanges())
+        {
+            Status = "Save or close unsaved documents before closing the project.";
+            AddLog("WARNING", Status, "#F1B95D");
+            return;
+        }
+
         _projectPath = null;
         _contentRoot = null;
+        _currentContentPath = null;
+        _projectManifestPath = null;
         _worldDocument = null;
+        _worldIsReadOnly = false;
         ProjectName = "No project open";
         Assets.Clear();
+        ProjectTreeRoots.Clear();
         RootNodes.Clear();
+        CloseAllDocuments();
         SelectedObject = null;
         IsDirty = false;
         Status = "Project closed";
@@ -285,12 +604,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(IsSceneOpen));
         OnPropertyChanged(nameof(ProjectPath));
         OnPropertyChanged(nameof(ContentLocation));
-        OnPropertyChanged(nameof(ContentFileCount));
+        OnPropertyChanged(nameof(CurrentContentPath));
+        OnPropertyChanged(nameof(ProjectManifestName));
+        OnPropertyChanged(nameof(ProjectManifestPath));
+        OnPropertyChanged(nameof(CanNavigateUp));
+        OnPropertyChanged(nameof(CurrentFolderFileCount));
         OnPropertyChanged(nameof(SceneFileName));
         OnPropertyChanged(nameof(ScenePath));
         OnPropertyChanged(nameof(SceneName));
         OnPropertyChanged(nameof(SceneObjectCount));
         (CloseProjectCommand as RelayCommand)?.Refresh();
+        (NavigateToParentCommand as RelayCommand)?.Refresh();
         AddLog("PROJECT", "Project closed", "#F1B95D");
     }
 
@@ -304,28 +628,98 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
-    private bool FilterAsset(object item)
-    {
-        return item is AssetEntry asset &&
-            (string.IsNullOrWhiteSpace(AssetFilter) ||
-             asset.Name.Contains(AssetFilter, StringComparison.OrdinalIgnoreCase) ||
-             asset.Kind.Contains(AssetFilter, StringComparison.OrdinalIgnoreCase) ||
-             asset.Detail.Contains(AssetFilter, StringComparison.OrdinalIgnoreCase));
-    }
-
     private static AssetEntry CreateAssetEntry(string contentRoot, string path)
+        => CreateAssetEntry(contentRoot, path, isReadOnly: false);
+
+    private static AssetEntry CreateAssetEntry(string contentRoot, string path, bool isReadOnly)
     {
         var extension = Path.GetExtension(path);
-        var (kind, glyph, color) = extension.ToLowerInvariant() switch
+        var isProjectManifest = path.EndsWith(
+            ProjectFileService.ManifestSuffix,
+            StringComparison.OrdinalIgnoreCase);
+        var (kind, glyph, color) = isProjectManifest
+            ? ("PROJECT", "▣", "#9B7BFF")
+            : extension.ToLowerInvariant() switch
         {
-            ".world" => ("WORLD", "◈", "#9B7BFF"),
+            ".world" => ("SCENE", "◈", "#9B7BFF"),
+            ".mat" => ("MATERIAL", "◉", "#59D7E8"),
             ".md" => ("DOCUMENT", "≡", "#A5A8B5"),
             _ => (string.IsNullOrEmpty(extension) ? "FILE" : extension.TrimStart('.').ToUpperInvariant(),
                 "◇", "#59D7E8")
         };
         var relativePath = Path.GetRelativePath(contentRoot, path);
-        return new AssetEntry(Path.GetFileName(path), kind, glyph, color, relativePath, path);
+        return new AssetEntry(Path.GetFileName(path), kind, glyph, color, relativePath, path, isReadOnly);
     }
+
+    private static List<ProjectTreeEntry> BuildContentEntries(
+        string directoryPath,
+        string contentRoot,
+        string projectRoot,
+        string manifestPath)
+    {
+        var entries = new List<ProjectTreeEntry>();
+        var isProjectRoot = string.Equals(
+            directoryPath,
+            projectRoot,
+            StringComparison.OrdinalIgnoreCase);
+        if (isProjectRoot)
+        {
+            entries.Add(new ProjectTreeEntry(
+                Path.GetFileName(manifestPath),
+                "PROJECT FILE",
+                "▣",
+                "#9B7BFF",
+                manifestPath,
+                isDirectory: false,
+                isReadOnly: true));
+        }
+
+        foreach (var path in Directory.EnumerateDirectories(directoryPath)
+                     .Where(path => !IsReparsePoint(path))
+                     .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        {
+            var editable = IsWithinPath(path, contentRoot);
+            entries.Add(new ProjectTreeEntry(
+                Path.GetFileName(path),
+                isProjectRoot ? Path.GetFileName(path).ToUpperInvariant() : "FOLDER",
+                "▸",
+                editable ? "#5ED6A1" : "#6F7483",
+                path,
+                isDirectory: true,
+                isReadOnly: !editable));
+        }
+
+        foreach (var path in Directory.EnumerateFiles(directoryPath)
+                     .Where(path => !IsReparsePoint(path))
+                     .Where(path => !path.Equals(manifestPath, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+        {
+            var isReadOnly = !IsWithinPath(path, contentRoot);
+            var asset = CreateAssetEntry(isReadOnly ? projectRoot : contentRoot, path, isReadOnly);
+            entries.Add(new ProjectTreeEntry(
+                asset.Name,
+                asset.Kind,
+                asset.Glyph,
+                asset.Color,
+                asset.FullPath,
+                isDirectory: false,
+                asset.IsReadOnly));
+        }
+
+        return entries;
+    }
+
+    private static bool IsWithinPath(string path, string directory)
+    {
+        var relative = Path.GetRelativePath(Path.GetFullPath(directory), Path.GetFullPath(path));
+        return relative == "." ||
+            (!Path.IsPathRooted(relative) &&
+             relative != ".." &&
+             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+    }
+
+    private static bool IsReparsePoint(string path) =>
+        (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
 
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
