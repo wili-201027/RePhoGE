@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "Metal",
+  "baseColor": "#7893A5",
+  "metallic": 0.72,
+  "roughness": 0.28,
+  "previewShape": "Cube",
+  "stlPath": ""
+}

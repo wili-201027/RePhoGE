@@ -47,7 +47,7 @@ add_executable(Game3DBase
     src/core/Reflection.h
     src/core/ErrorReporter.h src/core/ErrorReporter.cpp
     src/lighting/Light.h src/lighting/SkyLight.h src/lighting/Fog.h src/lighting/Environment.h
-    src/world/World.h
+    src/world/world.h
     src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
     src/core/Engine.h src/core/Engine.cpp
     src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
@@ -83,11 +83,28 @@ add_custom_command(TARGET Game3DBase POST_BUILD
         "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Demo/DREAMCORE.world"
     VERBATIM
 )
+add_custom_command(TARGET Game3DBase POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Levels/FirstPersonMap.world"
+        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels/FirstPersonMap.world"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Levels/ThirdPersonMap.world"
+        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels/ThirdPersonMap.world"
+    VERBATIM
+)
+add_custom_command(TARGET Game3DBase POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Materials"
+        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Materials"
+    VERBATIM
+)
 target_compile_definitions(Game3DBase PRIVATE
     TFFSEL_SHADER_DIR="${SHADER_OUTPUT_DIR}"
     PARTICLE_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders/particles"
     SKINNING_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders/animation"
     TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_BINARY_DIR}/config/gravity.cfg"
+    REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_BINARY_DIR}/Project/Content"
 )
 target_include_directories(Game3DBase PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -233,6 +250,14 @@ if(BUILD_TESTING)
     target_include_directories(WorldEditorTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    # El test carga el mapa demo desde la carpeta del ejecutable: no depender de que Game3DBase se haya compilado.
+    add_custom_command(TARGET WorldEditorTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:WorldEditorTests>/Project/Content/Demo"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Demo/DREAMCORE.world"
+            "$<TARGET_FILE_DIR:WorldEditorTests>/Project/Content/Demo/DREAMCORE.world"
+        VERBATIM
+    )
     add_test(NAME WorldEditorTests COMMAND WorldEditorTests)
 
     add_executable(ErrorReporterTests
@@ -329,6 +354,7 @@ if(BUILD_TESTING)
     target_link_libraries(SceneControlsTests PRIVATE rephoge_animation_core)
     target_compile_definitions(SceneControlsTests PRIVATE
         TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
+        REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"
     )
     add_test(NAME SceneControlsTests COMMAND SceneControlsTests)
 

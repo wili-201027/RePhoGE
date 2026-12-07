@@ -15,9 +15,10 @@ void Chemistry::step(double dt) {
             if (kv.second < 0.0) {
                 const std::string& sp = kv.first;
                 double order = std::abs(kv.second);
-                double conc = species.count(sp) ? species[sp] : 0.0;
-                // for integer orders we raise conc^order; here we support order 1 for simplicity
-                flux *= conc;
+                const auto it = species.find(sp);
+                const double conc = it != species.end() ? it->second : 0.0;
+                // rate = k * prod([reactant]^|coeff|); order 1 keeps the old behaviour
+                flux *= order == 1.0 ? conc : std::pow(conc, order);
             }
         }
 

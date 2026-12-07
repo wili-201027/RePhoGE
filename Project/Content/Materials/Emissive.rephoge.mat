@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "Emissive",
+  "baseColor": "#16D9FF",
+  "metallic": 0.0,
+  "roughness": 0.25,
+  "previewShape": "Cube",
+  "stlPath": ""
+}

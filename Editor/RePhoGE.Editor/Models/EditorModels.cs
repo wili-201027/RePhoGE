@@ -116,6 +116,8 @@ public sealed class MaterialDefinition : INotifyPropertyChanged
     private string _baseColor;
     private double _metallic;
     private double _roughness;
+    private double _opacity;
+    private double _transmission;
     private string _previewShape;
     private string _stlPath;
 
@@ -127,16 +129,21 @@ public sealed class MaterialDefinition : INotifyPropertyChanged
         string previewShape,
         string stlPath,
         bool isReadOnly,
-        MaterialGraph? graph = null)
+        MaterialGraph? graph = null,
+        double opacity = 1.0,
+        double transmission = 0.0)
     {
         _name = name;
         _baseColor = baseColor;
         _metallic = metallic;
         _roughness = roughness;
+        _opacity = Math.Clamp(opacity, 0, 1);
+        _transmission = Math.Clamp(transmission, 0, 1);
         _previewShape = previewShape;
         _stlPath = stlPath;
         IsReadOnly = isReadOnly;
-        Graph = graph ?? MaterialGraph.CreateDefault(baseColor, metallic, roughness);
+        Graph = graph ?? MaterialGraph.CreateDefault(
+            baseColor, metallic, roughness, _opacity, _transmission);
         Graph.Changed += OnGraphChanged;
         SyncInstanceValuesFromGraph();
     }
@@ -186,6 +193,32 @@ public sealed class MaterialDefinition : INotifyPropertyChanged
         }
     }
 
+    public double Opacity
+    {
+        get => _opacity;
+        set
+        {
+            if (SetField(ref _opacity, Math.Clamp(value, 0, 1)))
+            {
+                Graph.SetParameterValue(
+                    "Opacity", _opacity.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+    }
+
+    public double Transmission
+    {
+        get => _transmission;
+        set
+        {
+            if (SetField(ref _transmission, Math.Clamp(value, 0, 1)))
+            {
+                Graph.SetParameterValue(
+                    "Transmission", _transmission.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+    }
+
     public string PreviewShape
     {
         get => _previewShape;
@@ -228,6 +261,24 @@ public sealed class MaterialDefinition : INotifyPropertyChanged
             double.IsFinite(roughnessValue))
         {
             SetField(ref _roughness, Math.Clamp(roughnessValue, 0, 1), nameof(Roughness));
+        }
+
+        var opacity = Graph.FindParameter("Opacity");
+        if (opacity is not null &&
+            double.TryParse(opacity.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var opacityValue) &&
+            double.IsFinite(opacityValue))
+        {
+            SetField(ref _opacity, Math.Clamp(opacityValue, 0, 1), nameof(Opacity));
+        }
+
+        var transmission = Graph.FindParameter("Transmission");
+        if (transmission is not null &&
+            double.TryParse(transmission.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var transmissionValue) &&
+            double.IsFinite(transmissionValue))
+        {
+            SetField(
+                ref _transmission, Math.Clamp(transmissionValue, 0, 1),
+                nameof(Transmission));
         }
     }
 

@@ -67,10 +67,9 @@ using VulkanRendererInternal::VulkanTaauPass;
 using VulkanRendererInternal::VulkanSkinningExecutor;
 using VulkanRendererInternal::MeshData;
 using VulkanRendererInternal::MeshBuilder;
-using VulkanRendererInternal::buildSceneMesh;
+using VulkanRendererInternal::buildWorldSceneMesh;
 using VulkanRendererInternal::cubeRoughness;
 using VulkanRendererInternal::hashUnit;
-using VulkanRendererInternal::mirrorSurface;
 using VulkanRendererInternal::portalPoint;
 using VulkanRendererInternal::reflectPoint;
 using VulkanRendererInternal::reflectVector;
@@ -1407,7 +1406,15 @@ void initializeSurfaceLighting(
             (a.position[0] + b.position[0] + c.position[0]) / 3.0,
             (a.position[1] + b.position[1] + c.position[1]) / 3.0,
             (a.position[2] + b.position[2] + c.position[2]) / 3.0);
-        const int room = roomForPosition(center);
+        const int taggedRoom = static_cast<int>(a.roomId);
+        const int room = taggedRoom >= 0
+            ? taggedRoom
+            : roomForPosition(center);
+        if (static_cast<int>(b.roomId) != taggedRoom ||
+            static_cast<int>(c.roomId) != taggedRoom) {
+            throw std::runtime_error(
+                "A static triangle has inconsistent world room ids");
+        }
         if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) {
             throw std::runtime_error("Static geometry has an invalid room id");
         }
@@ -2118,7 +2125,7 @@ struct VulkanRenderer::Impl {
         cleanup();
     }
 
-    void initialize(GLFWwindow* targetWindow) {
+    void initialize(GLFWwindow* targetWindow, const Scene& scene) {
         window = targetWindow;
         createInstance();
         checkVk(
@@ -2137,7 +2144,8 @@ struct VulkanRenderer::Impl {
         createLightingDescriptorSetLayout();
         createPipelineLayout();
         createFxaaResources();
-        createGeometryBuffers();
+        createTaauResources();
+        createGeometryBuffers(scene);
         createLightingResources();
         createSwapchainResources();
         createPerformanceResources();
@@ -4563,8 +4571,10 @@ struct VulkanRenderer::Impl {
         uploadCpuMilliseconds += elapsedMilliseconds(uploadStart);
     }
 
-    void createGeometryBuffers() {
-        sceneMesh = buildSceneMesh(portalLayout);
+    void createGeometryBuffers(const Scene& scene) {
+        portalLayout = scene.portals;
+        sceneMesh = buildWorldSceneMesh(
+            portalLayout, scene.portalWorld(), scene.lightingWorld());
         initializeSurfaceLighting(sceneMesh, portalLayout, surfaceLighting);
         portalBuffer = createVertexBuffer(sceneMesh.portals);
         mirrorBuffer = createVertexBuffer(sceneMesh.mirrors);
@@ -4611,7 +4621,7 @@ struct VulkanRenderer::Impl {
         };
         markFrustumRooms(mainViewProjection);
 
-        const Portal& mirror = mirrorSurface();
+        const Portal mirror = scene.mirrorSurface();
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
         if (portalDepthRect(mirror, mainViewProjection)) {
@@ -6008,7 +6018,7 @@ struct VulkanRenderer::Impl {
         std::array<Mat4, MAX_PREV_MVP_PASSES> framePrevMvps = {};
         framePrevMvps[0] = previousMainViewProjection;
         const Buffer& overlayBuffer = overlayBuffers[currentFrame];
-        const Portal& mirror = mirrorSurface();
+        const Portal mirror = scene.mirrorSurface();
         const auto drawVisibleRoomSections = [&](const Mat4& viewProjection) {
             for (const RenderSection& section :
                  surfaceLighting.renderSections) {
@@ -6594,8 +6604,8 @@ VulkanRenderer::VulkanRenderer() : impl_(std::make_unique<Impl>()) {}
 
 VulkanRenderer::~VulkanRenderer() = default;
 
-void VulkanRenderer::initialize(GLFWwindow* window) {
-    impl_->initialize(window);
+void VulkanRenderer::initialize(GLFWwindow* window, const Scene& scene) {
+    impl_->initialize(window, scene);
 }
 
 void VulkanRenderer::draw(

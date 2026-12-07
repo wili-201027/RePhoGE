@@ -16,7 +16,7 @@ public:
     VulkanRenderer(const VulkanRenderer&) = delete;
     VulkanRenderer& operator=(const VulkanRenderer&) = delete;
 
-    void initialize(GLFWwindow* window);
+    void initialize(GLFWwindow* window, const Scene& scene);
     void draw(
         Scene& scene,
         int framebufferWidth,

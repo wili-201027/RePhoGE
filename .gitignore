@@ -15,6 +15,15 @@ src/TFFSEL/Source/TFFSELRuntime/TFFSELRuntime.Build.cs
 Project/Content/*
 !Project/Content/Demo/
 !Project/Content/Demo/**
+!Project/Content/Levels/
+!Project/Content/Levels/FirstPersonMap.world
+!Project/Content/Levels/ThirdPersonMap.world
+!Project/Content/Materials/
+!Project/Content/Materials/Stone.rephoge.mat
+!Project/Content/Materials/Metal.rephoge.mat
+!Project/Content/Materials/Mirror.rephoge.mat
+!Project/Content/Materials/Glass.rephoge.mat
+!Project/Content/Materials/Emissive.rephoge.mat
 
 Project/Bins/*
 !Project/Bins/.gitkeep
