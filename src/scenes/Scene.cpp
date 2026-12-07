@@ -13,6 +13,15 @@ using mapmove::crossesDoorway;
 using mapmove::clampValue;
 double clamp(double v, double lo, double hi) { return clampValue(v, lo, hi); }
 
+anim::SkinMatrix identitySkinMatrix() {
+    anim::SkinMatrix matrix;
+    matrix.elements = {
+        1, 0, 0, 0,
+        0, 1, 0, 0,
+        0, 0, 1, 0,
+        0, 0, 0, 1
+    };
+    return matrix;
 Vec3 axisVector(const std::string& axis) {
     if (axis == "X") return Vec3(1.0, 0.0, 0.0);
     if (axis == "Y") return Vec3(0.0, 1.0, 0.0);
@@ -35,6 +44,80 @@ Scene::Scene() {
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
     buildEnvironments();
     physics.gravity = gravityConfig.acceleration();
+
+    anim::Transform childBind;
+    childBind.t = Vec3(0.0, 0.5, 0.0);
+    skinningSkeleton_.addJoint("root", -1, anim::Transform{});
+    skinningSkeleton_.addJoint("upper", 0, childBind);
+    skinningPose_ = skinningSkeleton_.bindPose();
+    inverseBind_ = {identitySkinMatrix(), identitySkinMatrix()};
+    inverseBind_[1].elements[13] = -0.5f;
+
+    const auto addFace = [&](const std::array<Vec3, 4>& corners,
+                             const Vec3& normal) {
+        const std::size_t indices[] = {0, 1, 2, 0, 2, 3};
+        for (std::size_t index : indices) {
+            const Vec3& position = corners[index];
+            anim::SkinVertex vertex;
+            vertex.position = {
+                static_cast<float>(position.x),
+                static_cast<float>(position.y),
+                static_cast<float>(position.z),
+                1.0f
+            };
+            vertex.normal = {
+                static_cast<float>(normal.x),
+                static_cast<float>(normal.y),
+                static_cast<float>(normal.z),
+                0.0f
+            };
+            vertex.uv = {
+                static_cast<float>(position.x + 0.5),
+                static_cast<float>(position.y),
+                0.0f,
+                0.0f
+            };
+            const std::uint32_t joint = position.y > 0.5 ? 1u : 0u;
+            vertex.joints = {joint, 0, 0, 0};
+            vertex.weights = {1.0f, 0.0f, 0.0f, 0.0f};
+            skinningVertices_.push_back(vertex);
+        }
+    };
+    const double x0 = -0.45, x1 = 0.45, y0 = 0.0, y1 = 1.0;
+    const double z0 = -0.45, z1 = 0.45;
+    addFace({Vec3(x0,y0,z1), Vec3(x1,y0,z1), Vec3(x1,y1,z1), Vec3(x0,y1,z1)}, Vec3(0,0,1));
+    addFace({Vec3(x1,y0,z0), Vec3(x0,y0,z0), Vec3(x0,y1,z0), Vec3(x1,y1,z0)}, Vec3(0,0,-1));
+    addFace({Vec3(x0,y0,z0), Vec3(x0,y0,z1), Vec3(x0,y1,z1), Vec3(x0,y1,z0)}, Vec3(-1,0,0));
+    addFace({Vec3(x1,y0,z1), Vec3(x1,y0,z0), Vec3(x1,y1,z0), Vec3(x1,y1,z1)}, Vec3(1,0,0));
+    addFace({Vec3(x0,y1,z1), Vec3(x1,y1,z1), Vec3(x1,y1,z0), Vec3(x0,y1,z0)}, Vec3(0,1,0));
+    addFace({Vec3(x0,y0,z0), Vec3(x1,y0,z0), Vec3(x1,y0,z1), Vec3(x0,y0,z1)}, Vec3(0,-1,0));
+    skinningPose_[0].t = Vec3(2.1, 0.0, -2.5);
+    if (!anim::buildSkinningPalette(
+            skinningSkeleton_, skinningPose_, inverseBind_,
+            skinningPalette_)) {
+        throw std::runtime_error("Could not build the demo skinning palette.");
+    }
+    previousSkinningPalette_ = skinningPalette_;
+
+    particleEmitTemplate_.origin[0] = 0.0f;
+    particleEmitTemplate_.origin[1] = 0.2f;
+    particleEmitTemplate_.origin[2] = -2.5f;
+    particleEmitTemplate_.origin[3] = 0.28f;
+    particleEmitTemplate_.velocity[1] = 1.0f;
+    particleEmitTemplate_.velocity[3] = 0.25f;
+    particleEmitTemplate_.lifeSpeed[0] = 0.9f;
+    particleEmitTemplate_.lifeSpeed[1] = 1.5f;
+    particleEmitTemplate_.lifeSpeed[2] = 1.8f;
+    particleEmitTemplate_.lifeSpeed[3] = 17.0f;
+    particleEmitTemplate_.colorStart[0] = 1.0f;
+    particleEmitTemplate_.colorStart[1] = 0.46f;
+    particleEmitTemplate_.colorStart[2] = 0.12f;
+    particleEmitTemplate_.colorStart[3] = 0.75f;
+    particleEmitTemplate_.sizes[0] = 0.065f;
+    particleEmitTemplate_.sizes[1] = 0.012f;
+    particleEmitTemplate_.shape = 2;
+    particleUpdateTemplate_.gravity[1] = -0.8f;
+    particleUpdateTemplate_.gravity[3] = 0.08f;
 
     bodyA.pos.x = -1;
     bodyB.pos.x = 1;
@@ -132,6 +215,37 @@ void Scene::cycleChamberFog() {
 
 void Scene::update(double dt) {
     simulationTime_ += dt;
+    particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
+    particleEmitTemplate_.origin[0] =
+        map_ == TestMap::OpenLighting ? 82.0f : 0.0f;
+    particleEmitTemplate_.origin[2] =
+        map_ == TestMap::OpenLighting ? -1.0f : -2.5f;
+    particleEmitTemplate_.lifeSpeed[3] = static_cast<float>(simulationTime_);
+    if (particlesEnabled_) particleSpawnAccumulator_ += 36.0 * dt;
+
+    if (!skinningPalette_.empty()) {
+        previousSkinningPalette_ = skinningPalette_;
+    }
+    skinningPose_[0].t = Vec3(
+        map_ == TestMap::OpenLighting ? 82.0 : 2.1,
+        0.0,
+        map_ == TestMap::OpenLighting ? -1.0 : -2.5);
+    skinningPose_[1].r = Quat::fromAxisAngle(
+        Vec3(0.0, 0.0, 1.0), std::sin(simulationTime_ * 1.2) * 0.35);
+    if (!anim::buildSkinningPalette(
+            skinningSkeleton_, skinningPose_, inverseBind_,
+            skinningPalette_)) {
+        throw std::runtime_error("Could not update the demo skinning palette.");
+    }
+    if (previousSkinningPalette_.empty()) {
+        previousSkinningPalette_ = skinningPalette_;
+    }
+
+    if (chamberSweep_) {
+        // Sweep the spot with a quaternion yaw about the world up axis.
+        chamberSweep_->rotation = (Quat::fromAxisAngle(
+            Vec3(0.0, 1.0, 0.0), std::sin(simulationTime_ * 0.6) * 0.9) *
+            chamberSweepBase_).normalized();
     for (MovingTestProp& prop : movingProps_) {
         const double offset = std::sin(
             simulationTime_ * prop.motionFrequency + prop.motionPhase) *
@@ -157,6 +271,18 @@ void Scene::update(double dt) {
     tffsel.update(bodies, dt);
 }
 
+void Scene::consumeGpuParticleFrameInput(
+    particles::GpuEmitParams& emit,
+    particles::GpuUpdateParams& update) {
+    emit = particleEmitTemplate_;
+    const double wholeParticles = std::floor(particleSpawnAccumulator_);
+    emit.count = static_cast<std::uint32_t>(
+        std::min(wholeParticles, 4096.0));
+    particleSpawnAccumulator_ -= emit.count;
+    update = particleUpdateTemplate_;
+    update.dt = static_cast<float>(particlePendingDelta_);
+    update.curl[2] = static_cast<float>(simulationTime_);
+    particlePendingDelta_ = 0.0;
 Portal Scene::mirrorSurface() const {
     for (const auto& object : portalWorld_.geometryObjects()) {
         if (object->type != "Mirror") continue;
@@ -182,6 +308,11 @@ void Scene::processInput(GLFWwindow* window, double dt) {
         setMap(TestMap::PortalRooms);
     }
     mapOneKeyWasDown_ = mapOneKeyDown;
+    const bool particlesKeyDown = glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
+    if (particlesKeyDown && !particlesKeyWasDown_) {
+        particlesEnabled_ = !particlesEnabled_;
+    }
+    particlesKeyWasDown_ = particlesKeyDown;
     const bool mapTwoKeyDown = glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS;
     if (mapTwoKeyDown && !mapTwoKeyWasDown_) {
         setMap(TestMap::OpenLighting);

@@ -2,10 +2,57 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
+#include <stdexcept>
 
 namespace postfx {
 namespace {
 float sat(float x) { return std::max(0.0f, std::min(1.0f, x)); }
+}
+
+std::vector<std::size_t> aliasTransientTargets(
+    const std::vector<TargetLifetime>& targets) {
+    struct Allocation {
+        std::uint32_t width;
+        std::uint32_t height;
+        std::size_t lastUse;
+    };
+
+    std::vector<std::size_t> order(targets.size());
+    std::iota(order.begin(), order.end(), 0);
+    for (const TargetLifetime& target : targets) {
+        if (target.width == 0 || target.height == 0 ||
+            target.firstWrite > target.lastUse) {
+            throw std::invalid_argument("Invalid transient target lifetime");
+        }
+    }
+    std::stable_sort(
+        order.begin(), order.end(),
+        [&targets](std::size_t a, std::size_t b) {
+            return targets[a].firstWrite < targets[b].firstWrite;
+        });
+
+    std::vector<Allocation> allocations;
+    std::vector<std::size_t> assignment(targets.size());
+    for (const std::size_t targetIndex : order) {
+        const TargetLifetime& target = targets[targetIndex];
+        std::size_t allocationIndex = 0;
+        for (; allocationIndex < allocations.size(); ++allocationIndex) {
+            Allocation& allocation = allocations[allocationIndex];
+            if (allocation.width == target.width &&
+                allocation.height == target.height &&
+                allocation.lastUse < target.firstWrite) {
+                allocation.lastUse = target.lastUse;
+                break;
+            }
+        }
+        if (allocationIndex == allocations.size()) {
+            allocations.push_back(
+                {target.width, target.height, target.lastUse});
+        }
+        assignment[targetIndex] = allocationIndex;
+    }
+    return assignment;
 }
 
 float luminance(Rgb c) { return 0.2126f * c.r + 0.7152f * c.g + 0.0722f * c.b; }

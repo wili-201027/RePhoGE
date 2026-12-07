@@ -4,6 +4,7 @@
 // El render real consume buildPassList(): cada pasada dice qué shader usar,
 // qué lee, qué escribe, a qué escala y los push constants ya empaquetados.
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,18 @@ struct PassDesc {
     std::array<float, 24> push{};        // push constants ya empaquetados (floats)
     int pushCount = 0;
 };
+
+struct TargetLifetime {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::size_t firstWrite = 0;
+    std::size_t lastUse = 0;
+};
+
+// Returns one physical allocation index per logical target. Allocations can
+// be reused only when dimensions match and lifetimes do not overlap.
+std::vector<std::size_t> aliasTransientTargets(
+    const std::vector<TargetLifetime>& targets);
 
 class PostProcessStack {
 public:

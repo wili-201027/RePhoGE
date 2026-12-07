@@ -115,12 +115,14 @@ int main() {
 
     visibility.visible = true;
     visibility.baseVisibility = 1.0;
-    const TFFSELDirectLight red = {
-        Vec3(-2.0, 2.0, 0.0), Vec3(1.0, 0.0, 0.0), 2.0, 1, -1
-    };
-    const TFFSELDirectLight blue = {
-        Vec3(2.0, 2.0, 0.0), Vec3(0.0, 0.0, 1.0), 2.0, 1, -1
-    };
+    TFFSELDirectLight red = makeLight(1, -1);
+    red.position = Vec3(-2.0, 2.0, 0.0);
+    red.color = Vec3(1.0, 0.0, 0.0);
+    red.energy = 2.0;
+    TFFSELDirectLight blue = makeLight(1, -1);
+    blue.position = Vec3(2.0, 2.0, 0.0);
+    blue.color = Vec3(0.0, 0.0, 1.0);
+    blue.energy = 2.0;
     system.updateSurfaceLighting(
         {red, blue}, 0.0,
         querySmoothVisibility, queryVisibility, &visibility);

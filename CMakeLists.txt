@@ -10,6 +10,8 @@ configure_file(config/gravity.cfg config/gravity.cfg COPYONLY)
 find_package(glfw3 REQUIRED)
 find_package(Vulkan REQUIRED)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
+option(REPHOGE_ENABLE_VULKAN_VALIDATION
+    "Enable VK_LAYER_KHRONOS_validation and debug-utils reporting" OFF)
 
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_OUTPUTS)
@@ -49,6 +51,10 @@ add_executable(Game3DBase
     src/Systems/GravityConfig.h src/Systems/GravityConfig.cpp
     src/core/Engine.h src/core/Engine.cpp
     src/render/VulkanRenderer.h src/render/VulkanRenderer.cpp
+    src/render/VulkanParticleExecutor.h src/render/VulkanParticleExecutor.cpp
+    src/render/VulkanSkinningExecutor.h src/render/VulkanSkinningExecutor.cpp
+    src/render/VulkanTaauPass.h src/render/VulkanTaauPass.cpp
+    src/render/VulkanPostFxExecutor.h src/render/VulkanPostFxExecutor.cpp
     src/render/VulkanRendererTypes.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
@@ -95,6 +101,8 @@ add_custom_command(TARGET Game3DBase POST_BUILD
 )
 target_compile_definitions(Game3DBase PRIVATE
     TFFSEL_SHADER_DIR="${SHADER_OUTPUT_DIR}"
+    PARTICLE_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders/particles"
+    SKINNING_SHADER_DIR="${CMAKE_CURRENT_BINARY_DIR}/shaders/animation"
     TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_BINARY_DIR}/config/gravity.cfg"
     REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_BINARY_DIR}/Project/Content"
 )
@@ -150,9 +158,54 @@ else()
                 src/modules/postprocess/shaders/ssao.frag
                 src/modules/postprocess/shaders/dof.frag
     )
+    rephoge_add_module(animation
+        SOURCES src/modules/animation/Animation.cpp
+                src/modules/animation/Skinning.cpp
+        SHADERS src/modules/animation/shaders/skinning.comp
+                src/modules/animation/shaders/skinning_draw.vert
+                src/modules/animation/shaders/skinning_draw.frag
+    )
+endif()
+target_link_libraries(Game3DBase PRIVATE rephoge_animation_core)
+if(TARGET animation_shaders)
+    add_dependencies(GameShaders animation_shaders)
 endif()
 add_dependencies(GameShaders postprocess_shaders)
+if(NOT TARGET particles_shaders)
+    set(PARTICLE_SHADER_OUTPUTS)
+    foreach(SHADER
+        particles_emit.comp particles_update.comp
+        particles_draw.vert particles_draw.frag)
+        set(SHADER_SOURCE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/modules/particles/shaders/${SHADER}")
+        set(SHADER_BINARY
+            "${CMAKE_CURRENT_BINARY_DIR}/shaders/particles/${SHADER}.spv")
+        add_custom_command(
+            OUTPUT "${SHADER_BINARY}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory
+                "${CMAKE_CURRENT_BINARY_DIR}/shaders/particles"
+            COMMAND "${GLSLC_EXECUTABLE}" -O "${SHADER_SOURCE}" -o "${SHADER_BINARY}"
+            DEPENDS "${SHADER_SOURCE}"
+            VERBATIM
+        )
+        list(APPEND PARTICLE_SHADER_OUTPUTS "${SHADER_BINARY}")
+    endforeach()
+    add_custom_target(particles_shaders DEPENDS ${PARTICLE_SHADER_OUTPUTS})
+endif()
 target_link_libraries(Game3DBase PRIVATE rephoge_postprocess_core)
+if(REPHOGE_ENABLE_VULKAN_VALIDATION)
+    target_compile_definitions(Game3DBase PRIVATE REPHOGE_ENABLE_VULKAN_VALIDATION=1)
+endif()
+
+add_custom_target(ValidateShaders)
+add_dependencies(ValidateShaders GameShaders postprocess_shaders particles_shaders)
+get_property(REPHOGE_SHADER_TARGETS GLOBAL PROPERTY REPHOGE_SHADER_TARGETS)
+foreach(SHADER_TARGET IN LISTS REPHOGE_SHADER_TARGETS)
+    if(TARGET ${SHADER_TARGET})
+        add_dependencies(ValidateShaders ${SHADER_TARGET})
+    endif()
+endforeach()
+
 if(BUILD_TESTING)
     add_executable(PortalSystemTests
         tests/PortalSystemTests.cpp
@@ -298,6 +351,7 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
     )
     target_link_libraries(SceneControlsTests PRIVATE glfw)
+    target_link_libraries(SceneControlsTests PRIVATE rephoge_animation_core)
     target_compile_definitions(SceneControlsTests PRIVATE
         TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"

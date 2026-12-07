@@ -10,6 +10,8 @@
 #include "Systems/GravityConfig.h"
 #include "Systems/CameraMath.h"
 #include "lighting/Environment.h"
+#include "modules/animation/Skinning.h"
+#include "modules/particles/ParticleGpuLayout.h"
 #include "world/world.h"
 #include <array>
 #include <cstdint>
@@ -72,6 +74,9 @@ public:
 
     Scene();
     void update(double dt);
+    void consumeGpuParticleFrameInput(
+        particles::GpuEmitParams& emit,
+        particles::GpuUpdateParams& update);
     void processInput(GLFWwindow* window, double dt);
     void onMouseMove(double x, double y);
     void onScroll(double yOffset);
@@ -103,6 +108,15 @@ public:
     }
     const std::vector<MovingTestLight>& movingLights() const {
         return movingLights_;
+    }
+    const std::vector<anim::SkinVertex>& skinningVertices() const {
+        return skinningVertices_;
+    }
+    const std::vector<anim::SkinMatrix>& skinningPalette() const {
+        return skinningPalette_;
+    }
+    const std::vector<anim::SkinMatrix>& previousSkinningPalette() const {
+        return previousSkinningPalette_;
     }
     // Lighting environments (lights, sky light, fog) per test map. The
     // renderer and a future editor both go through these objects.
@@ -166,6 +180,18 @@ private:
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
     std::vector<MovingTestLight> movingLights_;
+    anim::Skeleton skinningSkeleton_;
+    anim::Pose skinningPose_;
+    std::vector<anim::SkinMatrix> inverseBind_;
+    std::vector<anim::SkinVertex> skinningVertices_;
+    std::vector<anim::SkinMatrix> skinningPalette_;
+    std::vector<anim::SkinMatrix> previousSkinningPalette_;
+    particles::GpuEmitParams particleEmitTemplate_{};
+    particles::GpuUpdateParams particleUpdateTemplate_{};
+    double particleSpawnAccumulator_ = 0.0;
+    double particlePendingDelta_ = 0.0;
+    bool particlesEnabled_ = true;
+    bool particlesKeyWasDown_ = false;
 
     void buildEnvironments();
     World portalWorld_;

@@ -1,6 +1,9 @@
 #pragma once
 
+#include "modules/particles/ParticleGpuLayout.h"
+
 #include <memory>
+#include <string>
 
 struct GLFWwindow;
 class Scene;
@@ -15,10 +18,16 @@ public:
 
     void initialize(GLFWwindow* window, const Scene& scene);
     void draw(
-        const Scene& scene,
+        Scene& scene,
         int framebufferWidth,
         int framebufferHeight,
         int fps);
+    // Override the Scene's emitter input for the next recorded frame.
+    void setGpuParticleFrameInput(
+        const particles::GpuEmitParams& emit,
+        const particles::GpuUpdateParams& update);
+    bool supportsGpuParticleRendering() const;
+    std::string gpuParticleFallbackReason() const;
 
 private:
     struct Impl;

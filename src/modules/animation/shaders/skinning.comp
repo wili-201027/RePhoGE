@@ -1,0 +1,75 @@
+#version 450
+layout(local_size_x = 64) in;
+
+struct SkinVertex {
+    vec4 position;
+    vec4 normal;
+    vec4 uv;
+    uvec4 joints;
+    vec4 weights;
+};
+
+struct SkinnedVertex {
+    vec4 position;
+    vec4 normal;
+    vec4 previousPosition;
+};
+
+layout(std430, binding = 0) readonly buffer InputVertices {
+    SkinVertex vertices[];
+};
+layout(std430, binding = 1) readonly buffer CurrentJointPalette {
+    mat4 matrices[];
+};
+layout(std430, binding = 2) readonly buffer PreviousJointPalette {
+    mat4 previousMatrices[];
+};
+layout(std430, binding = 3) writeonly buffer OutputVertices {
+    SkinnedVertex skinned[];
+};
+
+layout(push_constant) uniform SkinParams {
+    uint vertexCount;
+    uint pad0;
+    uint pad1;
+    uint pad2;
+} params;
+
+void main() {
+    uint index = gl_GlobalInvocationID.x;
+    if (index >= params.vertexCount) return;
+
+    SkinVertex vertex = vertices[index];
+    float weightSum = dot(vertex.weights, vec4(1.0));
+    if (weightSum <= 1e-7) {
+        skinned[index].position = vertex.position;
+        skinned[index].normal = vertex.normal;
+        skinned[index].previousPosition = vertex.position;
+        return;
+    }
+
+    vec4 position = vec4(0.0);
+    vec3 normal = vec3(0.0);
+    vec4 previousPosition = vec4(0.0);
+    for (uint influence = 0; influence < 4; ++influence) {
+        float weight = vertex.weights[influence] / weightSum;
+        if (weight <= 0.0) continue;
+        mat4 joint = matrices[vertex.joints[influence]];
+        position += (joint * vertex.position) * weight;
+        normal += (joint * vec4(vertex.normal.xyz, 0.0)).xyz * weight;
+        previousPosition +=
+            (previousMatrices[vertex.joints[influence]] * vertex.position) * weight;
+    }
+
+    float normalLength = length(normal);
+    if (normalLength > 1e-20) {
+        normal /= normalLength;
+    } else if (length(vertex.normal.xyz) > 1e-20) {
+        normal = normalize(vertex.normal.xyz);
+    } else {
+        normal = vec3(0.0, 1.0, 0.0);
+    }
+    skinned[index].position = vec4(position.xyz, 1.0);
+    skinned[index].normal = vec4(normal, 0.0);
+    skinned[index].previousPosition = vec4(previousPosition.xyz, 1.0);
+}

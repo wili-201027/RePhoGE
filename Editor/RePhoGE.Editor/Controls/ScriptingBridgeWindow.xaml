@@ -1,0 +1,61 @@
+<Window x:Class="RePhoGE.Editor.Controls.ScriptingBridgeWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Visual Script Runtime Bridge" Height="390" Width="760"
+        MinHeight="340" MinWidth="620" WindowStartupLocation="CenterOwner">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+
+        <TextBox x:Name="NativeLibraryPath" Grid.Row="0" Grid.Column="0" Margin="0,0,8,10"
+                 VerticalContentAlignment="Center"
+                 ToolTip="Path to the native rephoge_scripting module DLL" />
+        <Button Grid.Row="0" Grid.Column="1" Content="Browse DLL…" Margin="0,0,8,10"
+                Padding="12,5" Click="BrowseLibrary_OnClick" />
+        <Button Grid.Row="0" Grid.Column="2" Content="Connect" Margin="0,0,0,10"
+                Padding="14,5" Click="Connect_OnClick" />
+
+        <TextBox x:Name="ScriptPath" Grid.Row="1" Grid.Column="0" Margin="0,0,8,10"
+                 VerticalContentAlignment="Center"
+                 ToolTip="Path to a .vs visual script file" />
+        <Button Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Content="Browse Script…"
+                Margin="0,0,0,10" Padding="12,5" Click="BrowseScript_OnClick" />
+
+        <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,0,0,10">
+            <Button Content="Load Script" Padding="12,5" Margin="0,0,12,0"
+                    Click="LoadScript_OnClick" />
+            <TextBlock Text="Event" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox x:Name="EventName" Text="OnStart" Width="130" VerticalContentAlignment="Center"
+                     Margin="0,0,8,0" />
+            <Button Content="Fire Event" Padding="12,5" Margin="0,0,8,0"
+                    Click="FireEvent_OnClick" />
+            <Button Content="Update (1/60 s)" Padding="12,5"
+                    Click="Update_OnClick" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,0,0,10">
+            <TextBlock Text="Variable" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox x:Name="VariableName" Width="150" VerticalContentAlignment="Center"
+                     Margin="0,0,8,0" />
+            <TextBlock Text="Value" VerticalAlignment="Center" Margin="0,0,6,0" />
+            <TextBox x:Name="VariableValue" Width="120" Text="0" VerticalContentAlignment="Center"
+                     Margin="0,0,8,0" />
+            <Button Content="Get" Padding="12,5" Margin="0,0,8,0" Click="GetVariable_OnClick" />
+            <Button Content="Set" Padding="12,5" Click="SetVariable_OnClick" />
+        </StackPanel>
+
+        <TextBox x:Name="Status" Grid.Row="4" Grid.ColumnSpan="3" IsReadOnly="True"
+                 TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
+                 FontFamily="Consolas" />
+    </Grid>
+</Window>

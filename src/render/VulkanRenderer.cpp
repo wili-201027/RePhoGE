@@ -6,12 +6,15 @@
 #include "render/VulkanRendererOverlay.h"
 #include "render/VulkanRendererMath.h"
 #include "render/VulkanRendererGeometry.h"
+#include "render/VulkanParticleExecutor.h"
+#include "render/VulkanPostFxExecutor.h"
+#include "render/VulkanTaauPass.h"
+#include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
 #include "lighting/Environment.h"
-#include "modules/postprocess/PostProcess.h"
 
 #include <algorithm>
 #include <array>
@@ -45,7 +48,7 @@ constexpr double RENDER_CHUNK_SIZE = 4.0;
 constexpr std::size_t MAX_LIGHTING_LIGHTS = 32;
 constexpr std::size_t MAX_LIGHTING_OCCLUDERS = 64;
 constexpr std::size_t MAX_PREV_MVP_PASSES = 8;
-constexpr std::uint32_t GPU_TIMESTAMP_COUNT = 5;
+constexpr std::uint32_t GPU_TIMESTAMP_BASE_COUNT = 5;
 constexpr std::array<float, 3> INTERNAL_RENDER_SCALES = {
     0.50f, 0.75f, 1.00f
 };
@@ -59,6 +62,9 @@ constexpr std::uint32_t BRDF_LUT_SIZE = 64;
 constexpr std::uint32_t PREFILTER_MIP_LEVELS = 7;
 
 using VulkanRendererInternal::Vertex;
+using VulkanRendererInternal::VulkanParticleExecutor;
+using VulkanRendererInternal::VulkanTaauPass;
+using VulkanRendererInternal::VulkanSkinningExecutor;
 using VulkanRendererInternal::MeshData;
 using VulkanRendererInternal::MeshBuilder;
 using VulkanRendererInternal::buildWorldSceneMesh;
@@ -88,16 +94,6 @@ struct PushConstants {
     std::uint32_t passIndex;
 };
 static_assert(sizeof(PushConstants) == 116, "Unexpected Vulkan push constant size");
-
-struct TaauPushConstants {
-    float jitterLowRes[2];
-    float previousJitterLowRes[2];
-    float lowResSize[2];
-    float highResSize[2];
-    std::uint32_t historyValid;
-    std::uint32_t debugMode;
-};
-static_assert(sizeof(TaauPushConstants) == 40, "Unexpected TAAU push constant size");
 
 struct PostProcessPushConstants {
     float exposure;
@@ -1931,21 +1927,6 @@ struct VulkanRenderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
     };
 
-    struct PostFxTarget {
-        VkExtent2D extent = {};
-        std::vector<ColorTarget> frames;
-    };
-
-    struct PostFxPass {
-        postfx::PassDesc desc;
-        std::uint32_t descriptorBindingCount = 0;
-        VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
-        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-        VkPipeline pipeline = VK_NULL_HANDLE;
-        std::vector<VkFramebuffer> framebuffers;
-        std::vector<VkDescriptorSet> descriptorSets;
-    };
-
     struct SampledImage {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -2015,16 +1996,12 @@ struct VulkanRenderer::Impl {
     std::vector<DepthTarget> depthTargets;
     std::vector<ColorTarget> sceneColorTargets;
     std::vector<ColorTarget> sceneVelocityTargets;
-    std::array<ColorTarget, 2> taauHistory;
-    postfx::PostProcessStack postProcessStack;
-    std::unordered_map<std::string, PostFxTarget> postFxTargets;
-    std::vector<PostFxPass> postFxPasses;
+    std::unique_ptr<VulkanPostFxExecutor> postFxExecutor;
+    VulkanTaauPass taauPass;
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkFramebuffer> fxaaFramebuffers;
-    std::array<VkFramebuffer, 2> taauFramebuffers = {};
     VkRenderPass renderPass = VK_NULL_HANDLE;
     VkRenderPass fxaaRenderPass = VK_NULL_HANDLE;
-    VkRenderPass taauRenderPass = VK_NULL_HANDLE;
     VkDescriptorSetLayout lightingDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingDescriptorPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
@@ -2065,16 +2042,8 @@ struct VulkanRenderer::Impl {
     VkSampler environmentMapSampler = VK_NULL_HANDLE;
     VkSampler brdfLutSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout fxaaDescriptorSetLayout = VK_NULL_HANDLE;
-    VkDescriptorPool fxaaDescriptorPool = VK_NULL_HANDLE;
-    std::vector<VkDescriptorSet> fxaaDescriptorSets;
     VkPipelineLayout fxaaPipelineLayout = VK_NULL_HANDLE;
     VkSampler fxaaSampler = VK_NULL_HANDLE;
-    VkDescriptorSetLayout taauDescriptorSetLayout = VK_NULL_HANDLE;
-    VkDescriptorPool taauDescriptorPool = VK_NULL_HANDLE;
-    std::vector<VkDescriptorSet> taauDescriptorSets;
-    VkPipelineLayout taauPipelineLayout = VK_NULL_HANDLE;
-    VkSampler taauSampler = VK_NULL_HANDLE;
-    VkDescriptorPool postFxDescriptorPool = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline roomPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPipeline = VK_NULL_HANDLE;
@@ -2085,7 +2054,11 @@ struct VulkanRenderer::Impl {
     VkPipeline glassStencilPipeline = VK_NULL_HANDLE;
     VkPipeline overlayPostPipeline = VK_NULL_HANDLE;
     VkPipeline fxaaPipeline = VK_NULL_HANDLE;
-    VkPipeline taauPipeline = VK_NULL_HANDLE;
+    VulkanParticleExecutor particleExecutor;
+    VulkanSkinningExecutor skinningExecutor;
+    particles::GpuEmitParams pendingParticleEmit = {};
+    particles::GpuUpdateParams pendingParticleUpdate = {};
+    bool hasPendingParticleInput = false;
     VkCommandPool commandPool = VK_NULL_HANDLE;
     std::array<
         std::array<Buffer, MAX_RENDER_ROOMS>,
@@ -2109,7 +2082,6 @@ struct VulkanRenderer::Impl {
     std::size_t currentFrame = 0;
     std::uint64_t taaFrameCounter = 0;
     bool taauHistoryValid = false;
-    bool taauHistoryInitialized = false;
     Vec3 previousCameraPosition;
     CameraFrame previousCameraFrame;
     bool hasPreviousCamera = false;
@@ -2122,6 +2094,10 @@ struct VulkanRenderer::Impl {
     float pendingCameraCompensationY = 0.0f;
     std::array<VkQueryPool, MAX_FRAMES_IN_FLIGHT> timestampQueryPools = {};
     std::array<bool, MAX_FRAMES_IN_FLIGHT> timestampQueriesSubmitted = {};
+    std::uint32_t gpuTimestampCount = GPU_TIMESTAMP_BASE_COUNT;
+    std::vector<double> postFxGpuMilliseconds;
+    VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
+    PFN_vkDestroyDebugUtilsMessengerEXT destroyDebugMessenger = nullptr;
     PFN_vkCmdBeginDebugUtilsLabelEXT cmdBeginDebugLabel = nullptr;
     PFN_vkCmdEndDebugUtilsLabelEXT cmdEndDebugLabel = nullptr;
     std::uint32_t timestampValidBits = 0;
@@ -2157,9 +2133,13 @@ struct VulkanRenderer::Impl {
             "glfwCreateWindowSurface");
         selectPhysicalDevice();
         createDevice();
-        createPerformanceResources();
         createCommandPool();
         createIblComputeResources();
+        particleExecutor.initialize(
+            physicalDevice, device, graphicsFamily,
+            PARTICLE_SHADER_DIR, 4096);
+        skinningExecutor.initialize(
+            physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR);
         createMaterialTextures();
         createLightingDescriptorSetLayout();
         createPipelineLayout();
@@ -2168,7 +2148,32 @@ struct VulkanRenderer::Impl {
         createGeometryBuffers(scene);
         createLightingResources();
         createSwapchainResources();
+        createPerformanceResources();
         createFrameSync();
+        if (particleExecutor.supported()) {
+            std::cout << "[Particles] GPU compute + indirect billboards + "
+                         "soft depth fade ready; Scene emitter connected."
+                      << std::endl;
+        } else {
+            std::cout << "[Particles] GPU path unavailable: "
+                      << particleExecutor.fallbackReason()
+                      << ". CPU ParticleSystem simulation remains available."
+                      << std::endl;
+        }
+        if (skinningExecutor.initialized() && skinningExecutor.renderSupported()) {
+            std::cout << "[Skinning] "
+                      << (skinningExecutor.computeSupported()
+                              ? "GPU compute"
+                              : "CPU fallback")
+                      << " ready for the animated demo mesh."
+                      << std::endl;
+        } else {
+            std::cout << "[Skinning] Renderer unavailable: "
+                      << (skinningExecutor.fallbackReason().empty()
+                              ? "render resources are unavailable"
+                              : skinningExecutor.fallbackReason())
+                      << std::endl;
+        }
         initialized = true;
     }
 
@@ -2188,6 +2193,8 @@ struct VulkanRenderer::Impl {
             }
 
             destroySwapchainResources();
+            particleExecutor.destroy();
+            skinningExecutor.destroy();
             for (VkQueryPool& queryPool : timestampQueryPools) {
                 if (queryPool != VK_NULL_HANDLE) {
                     vkDestroyQueryPool(device, queryPool, nullptr);
@@ -2198,27 +2205,14 @@ struct VulkanRenderer::Impl {
                 vkDestroySampler(device, fxaaSampler, nullptr);
                 fxaaSampler = VK_NULL_HANDLE;
             }
-            if (taauSampler != VK_NULL_HANDLE) {
-                vkDestroySampler(device, taauSampler, nullptr);
-                taauSampler = VK_NULL_HANDLE;
-            }
             if (fxaaPipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, fxaaPipelineLayout, nullptr);
                 fxaaPipelineLayout = VK_NULL_HANDLE;
-            }
-            if (taauPipelineLayout != VK_NULL_HANDLE) {
-                vkDestroyPipelineLayout(device, taauPipelineLayout, nullptr);
-                taauPipelineLayout = VK_NULL_HANDLE;
             }
             if (fxaaDescriptorSetLayout != VK_NULL_HANDLE) {
                 vkDestroyDescriptorSetLayout(
                     device, fxaaDescriptorSetLayout, nullptr);
                 fxaaDescriptorSetLayout = VK_NULL_HANDLE;
-            }
-            if (taauDescriptorSetLayout != VK_NULL_HANDLE) {
-                vkDestroyDescriptorSetLayout(
-                device, taauDescriptorSetLayout, nullptr);
-                taauDescriptorSetLayout = VK_NULL_HANDLE;
             }
             for (auto& frameBuffers : roomBuffers) {
                 for (Buffer& buffer : frameBuffers) destroyBuffer(buffer);
@@ -2323,6 +2317,11 @@ struct VulkanRenderer::Impl {
             vkDestroySurfaceKHR(instance, surface, nullptr);
             surface = VK_NULL_HANDLE;
         }
+        if (debugMessenger != VK_NULL_HANDLE &&
+            destroyDebugMessenger != nullptr) {
+            destroyDebugMessenger(instance, debugMessenger, nullptr);
+            debugMessenger = VK_NULL_HANDLE;
+        }
         if (instance != VK_NULL_HANDLE) {
             vkDestroyInstance(instance, nullptr);
             instance = VK_NULL_HANDLE;
@@ -2355,6 +2354,35 @@ struct VulkanRenderer::Impl {
                     extension.extensionName,
                     VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
             });
+#ifdef REPHOGE_ENABLE_VULKAN_VALIDATION
+        std::vector<const char*> enabledLayers;
+        std::uint32_t layerCount = 0;
+        checkVk(
+            vkEnumerateInstanceLayerProperties(&layerCount, nullptr),
+            "vkEnumerateInstanceLayerProperties");
+        std::vector<VkLayerProperties> availableLayers(layerCount);
+        checkVk(
+            vkEnumerateInstanceLayerProperties(
+                &layerCount, availableLayers.data()),
+            "vkEnumerateInstanceLayerProperties");
+        const char* validationLayer = "VK_LAYER_KHRONOS_validation";
+        const bool validationAvailable = std::any_of(
+            availableLayers.begin(),
+            availableLayers.end(),
+            [validationLayer](const VkLayerProperties& layer) {
+                return std::strcmp(layer.layerName, validationLayer) == 0;
+            });
+        if (!validationAvailable) {
+            throw std::runtime_error(
+                "Vulkan validation was enabled, but "
+                "VK_LAYER_KHRONOS_validation is unavailable");
+        }
+        if (!debugUtilsEnabled) {
+            throw std::runtime_error(
+                "Vulkan validation requires VK_EXT_debug_utils");
+        }
+        enabledLayers.push_back(validationLayer);
+#endif
         std::vector<const char*> enabledExtensions(
             extensions, extensions + extensionCount);
         if (debugUtilsEnabled && std::none_of(
@@ -2375,14 +2403,47 @@ struct VulkanRenderer::Impl {
         application.engineVersion = VK_MAKE_VERSION(1, 0, 0);
         application.apiVersion = VK_API_VERSION_1_0;
 
+        VkDebugUtilsMessengerCreateInfoEXT debugCreateInfo = {};
+        debugCreateInfo.sType =
+            VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+        debugCreateInfo.messageSeverity =
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+        debugCreateInfo.messageType =
+            VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+            VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+        debugCreateInfo.pfnUserCallback = debugCallback;
+
         VkInstanceCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         createInfo.pApplicationInfo = &application;
         createInfo.enabledExtensionCount =
             static_cast<std::uint32_t>(enabledExtensions.size());
         createInfo.ppEnabledExtensionNames = enabledExtensions.data();
+#ifdef REPHOGE_ENABLE_VULKAN_VALIDATION
+        createInfo.enabledLayerCount =
+            static_cast<std::uint32_t>(enabledLayers.size());
+        createInfo.ppEnabledLayerNames = enabledLayers.data();
+#endif
+        createInfo.pNext = debugUtilsEnabled ? &debugCreateInfo : nullptr;
         checkVk(vkCreateInstance(&createInfo, nullptr, &instance), "vkCreateInstance");
         if (debugUtilsEnabled) {
+            const auto createDebugMessenger =
+                reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+                    vkGetInstanceProcAddr(
+                        instance, "vkCreateDebugUtilsMessengerEXT"));
+            destroyDebugMessenger =
+                reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+                    vkGetInstanceProcAddr(
+                        instance, "vkDestroyDebugUtilsMessengerEXT"));
+            if (createDebugMessenger != nullptr &&
+                destroyDebugMessenger != nullptr) {
+                checkVk(
+                    createDebugMessenger(
+                        instance, &debugCreateInfo, nullptr, &debugMessenger),
+                    "vkCreateDebugUtilsMessengerEXT");
+            }
             cmdBeginDebugLabel =
                 reinterpret_cast<PFN_vkCmdBeginDebugUtilsLabelEXT>(
                     vkGetInstanceProcAddr(
@@ -2394,6 +2455,29 @@ struct VulkanRenderer::Impl {
             debugUtilsEnabled =
                 cmdBeginDebugLabel != nullptr && cmdEndDebugLabel != nullptr;
         }
+#ifdef REPHOGE_ENABLE_VULKAN_VALIDATION
+        if (debugMessenger == VK_NULL_HANDLE) {
+            throw std::runtime_error(
+                "Failed to create the Vulkan validation debug messenger");
+        }
+#endif
+    }
+
+    static VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
+        VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+        VkDebugUtilsMessageTypeFlagsEXT,
+        const VkDebugUtilsMessengerCallbackDataEXT* callbackData,
+        void*) {
+        const char* level =
+            (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0
+                ? "error"
+                : "warning";
+        std::cerr << "[Vulkan validation " << level << "] "
+                  << (callbackData != nullptr && callbackData->pMessage != nullptr
+                          ? callbackData->pMessage
+                          : "Unknown validation message")
+                  << std::endl;
+        return VK_FALSE;
     }
 
     struct QueueFamilies {
@@ -2595,10 +2679,15 @@ struct VulkanRenderer::Impl {
             return;
         }
 
+        const std::size_t postFxPassCount =
+            postFxExecutor ? postFxExecutor->passCount() : 0;
+        gpuTimestampCount = GPU_TIMESTAMP_BASE_COUNT +
+            static_cast<std::uint32_t>(postFxPassCount * 2);
+        postFxGpuMilliseconds.assign(postFxPassCount, 0.0);
         VkQueryPoolCreateInfo queryPoolInfo = {};
         queryPoolInfo.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         queryPoolInfo.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        queryPoolInfo.queryCount = GPU_TIMESTAMP_COUNT;
+        queryPoolInfo.queryCount = gpuTimestampCount;
         for (VkQueryPool& queryPool : timestampQueryPools) {
             checkVk(
                 vkCreateQueryPool(
@@ -2648,14 +2737,14 @@ struct VulkanRenderer::Impl {
             return;
         }
 
-        std::array<std::uint64_t, GPU_TIMESTAMP_COUNT> timestamps = {};
+        std::vector<std::uint64_t> timestamps(gpuTimestampCount);
         checkVk(
             vkGetQueryPoolResults(
                 device,
                 queryPool,
                 0,
-                GPU_TIMESTAMP_COUNT,
-                sizeof(timestamps),
+                gpuTimestampCount,
+                timestamps.size() * sizeof(timestamps[0]),
                 timestamps.data(),
                 sizeof(std::uint64_t),
                 VK_QUERY_RESULT_64_BIT),
@@ -2674,6 +2763,12 @@ struct VulkanRenderer::Impl {
         sceneGpuMilliseconds = toMilliseconds(timestamps[1], timestamps[2]);
         taauGpuMilliseconds = toMilliseconds(timestamps[2], timestamps[3]);
         postGpuMilliseconds = toMilliseconds(timestamps[3], timestamps[4]);
+        for (std::size_t i = 0; i < postFxGpuMilliseconds.size(); ++i) {
+            const std::uint32_t firstQuery =
+                GPU_TIMESTAMP_BASE_COUNT + static_cast<std::uint32_t>(i * 2);
+            postFxGpuMilliseconds[i] =
+                toMilliseconds(timestamps[firstQuery], timestamps[firstQuery + 1]);
+        }
         timestampQueriesSubmitted[frameIndex] = false;
     }
 
@@ -2685,6 +2780,14 @@ struct VulkanRenderer::Impl {
         std::cout << std::fixed << std::setprecision(3)
                   << "[Perf] anchors="
                   << surfaceLighting.system.surfaceAnchors().size()
+                  << " postFX targets="
+                  << (postFxExecutor
+                          ? postFxExecutor->logicalTargetCount()
+                          : 0)
+                  << "/"
+                  << (postFxExecutor
+                          ? postFxExecutor->physicalTargetCount()
+                          : 0)
                   << " TFFSEL CPU=" << tffselCpuMilliseconds
                   << " ms host-upload CPU=" << uploadCpuMilliseconds
                   << " ms prep CPU=" << framePreparationMilliseconds
@@ -2694,6 +2797,13 @@ struct VulkanRenderer::Impl {
                       << " ms scene GPU=" << sceneGpuMilliseconds
                       << " ms TAAU GPU=" << taauGpuMilliseconds
                       << " ms post GPU=" << postGpuMilliseconds << " ms";
+            for (std::size_t i = 0;
+                 i < postFxGpuMilliseconds.size() && postFxExecutor &&
+                 i < postFxExecutor->passCount();
+                 ++i) {
+                std::cout << " " << postFxExecutor->passName(i)
+                          << " GPU=" << postFxGpuMilliseconds[i] << " ms";
+            }
         } else {
             std::cout << " GPU timestamps unavailable";
         }
@@ -2992,60 +3102,6 @@ struct VulkanRenderer::Impl {
             "vkCreateSampler(FXAA)");
     }
 
-    void createTaauResources() {
-        std::array<VkDescriptorSetLayoutBinding, 4> bindings = {};
-        for (std::uint32_t i = 0; i < bindings.size(); ++i) {
-            bindings[i].binding = i;
-            bindings[i].descriptorType =
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            bindings[i].descriptorCount = 1;
-            bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        }
-
-        VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo = {};
-        descriptorLayoutInfo.sType =
-            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        descriptorLayoutInfo.bindingCount =
-            static_cast<std::uint32_t>(bindings.size());
-        descriptorLayoutInfo.pBindings = bindings.data();
-        checkVk(
-            vkCreateDescriptorSetLayout(
-                device, &descriptorLayoutInfo, nullptr,
-                &taauDescriptorSetLayout),
-            "vkCreateDescriptorSetLayout(TAAU)");
-
-        VkPushConstantRange constantsRange = {};
-        constantsRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        constantsRange.offset = 0;
-        constantsRange.size = sizeof(TaauPushConstants);
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
-        pipelineLayoutInfo.sType =
-            VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        pipelineLayoutInfo.setLayoutCount = 1;
-        pipelineLayoutInfo.pSetLayouts = &taauDescriptorSetLayout;
-        pipelineLayoutInfo.pushConstantRangeCount = 1;
-        pipelineLayoutInfo.pPushConstantRanges = &constantsRange;
-        checkVk(
-            vkCreatePipelineLayout(
-                device, &pipelineLayoutInfo, nullptr, &taauPipelineLayout),
-            "vkCreatePipelineLayout(TAAU)");
-
-        VkSamplerCreateInfo samplerInfo = {};
-        samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        samplerInfo.magFilter = VK_FILTER_LINEAR;
-        samplerInfo.minFilter = VK_FILTER_LINEAR;
-        samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        samplerInfo.maxAnisotropy = 1.0f;
-        samplerInfo.minLod = 0.0f;
-        samplerInfo.maxLod = 0.0f;
-        checkVk(
-            vkCreateSampler(device, &samplerInfo, nullptr, &taauSampler),
-            "vkCreateSampler(TAAU)");
-    }
-
     std::uint32_t findMemoryType(
         std::uint32_t typeFilter,
         VkMemoryPropertyFlags properties) const {
@@ -3215,12 +3271,22 @@ struct VulkanRenderer::Impl {
         submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &commandBuffer;
+        VkFenceCreateInfo uploadFenceInfo = {};
+        uploadFenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        VkFence uploadFence = VK_NULL_HANDLE;
         checkVk(
-            vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE),
-            "vkQueueSubmit(material texture)");
-        checkVk(
-            vkQueueWaitIdle(graphicsQueue),
-            "vkQueueWaitIdle(material texture)");
+            vkCreateFence(device, &uploadFenceInfo, nullptr, &uploadFence),
+            "vkCreateFence(material texture)");
+        const VkResult submitResult =
+            vkQueueSubmit(graphicsQueue, 1, &submit, uploadFence);
+        if (submitResult != VK_SUCCESS) {
+            vkDestroyFence(device, uploadFence, nullptr);
+            checkVk(submitResult, "vkQueueSubmit(material texture)");
+        }
+        const VkResult uploadWaitResult = vkWaitForFences(
+            device, 1, &uploadFence, VK_TRUE, UINT64_MAX);
+        vkDestroyFence(device, uploadFence, nullptr);
+        checkVk(uploadWaitResult, "vkWaitForFences(material texture)");
         vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
         vkDestroyBuffer(device, stagingBuffer, nullptr);
         vkFreeMemory(device, stagingMemory, nullptr);
@@ -4855,21 +4921,26 @@ struct VulkanRenderer::Impl {
         createImageViews();
         createSceneColorTargets();
         createSceneVelocityTargets();
-        createTaauHistoryTargets();
         createRenderPass();
+        skinningExecutor.createRenderResources(
+            renderPass, SKINNING_SHADER_DIR);
         createFxaaRenderPass();
-        createTaauRenderPass();
         createDepthTargets();
+        createTaauPass();
         createFramebuffers();
-        createTaauFramebuffers();
-        createPostFxResources();
-        createFxaaDescriptorSets();
-        createTaauDescriptorSets();
+        std::vector<VkImageView> particleDepthViews;
+        particleDepthViews.reserve(depthTargets.size());
+        for (const DepthTarget& target : depthTargets) {
+            particleDepthViews.push_back(target.sampledView);
+        }
+        particleExecutor.createRenderResources(
+            renderPass, particleDepthViews, renderExtent,
+            PARTICLE_SHADER_DIR);
+        createPostFxExecutor();
         createPipelines();
         imagesInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
         taaFrameCounter = 0;
         taauHistoryValid = false;
-        taauHistoryInitialized = false;
         hasPreviousCamera = false;
         objectMotion.valid = false;
         hasPreviousPortals = false;
@@ -4995,416 +5066,48 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    void createTaauHistoryTargets() {
-        for (ColorTarget& target : taauHistory) {
-            createColorTarget(target, taauExtent, sceneColorFormat, "TAAU history");
+    void createPostFxExecutor() {
+        VulkanPostFxExecutor::Config config;
+        config.physicalDevice = physicalDevice;
+        config.device = device;
+        config.renderPass = taauPass.renderPass();
+        config.colorFormat = sceneColorFormat;
+        config.extent = extent;
+        config.sampler = fxaaSampler;
+        config.fxaaDescriptorSetLayout = fxaaDescriptorSetLayout;
+        config.swapchainImageCount = swapchainImages.size();
+        config.frameCount = MAX_FRAMES_IN_FLIGHT;
+        for (std::size_t i = 0; i < VulkanTaauPass::HISTORY_COUNT; ++i) {
+            config.taauHistoryViews[i] = taauPass.historyView(i);
         }
+        for (const DepthTarget& target : depthTargets) {
+            config.depthViews.push_back(target.sampledView);
+        }
+        postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
+            std::move(config));
     }
 
-    VkImageView postFxInputView(
-        const std::string& name,
-        std::size_t imageIndex,
-        std::size_t frameIndex,
-        std::uint32_t historyIndex) const {
-        if (name == "taauRaw") {
-            return taauHistory[historyIndex].view;
+    void createTaauPass() {
+        VulkanTaauPass::Config config;
+        config.physicalDevice = physicalDevice;
+        config.device = device;
+        config.colorFormat = sceneColorFormat;
+        config.renderExtent = renderExtent;
+        config.outputExtent = taauExtent;
+        config.shaderDirectory = TFFSEL_SHADER_DIR;
+        config.sceneColorViews.reserve(sceneColorTargets.size());
+        config.depthViews.reserve(depthTargets.size());
+        config.velocityViews.reserve(sceneVelocityTargets.size());
+        for (const ColorTarget& target : sceneColorTargets) {
+            config.sceneColorViews.push_back(target.view);
         }
-        if (name == "depth") {
-            return depthTargets[imageIndex].sampledView;
+        for (const DepthTarget& target : depthTargets) {
+            config.depthViews.push_back(target.sampledView);
         }
-        const auto target = name == "sceneColor"
-            ? postFxTargets.find("postfxInput")
-            : postFxTargets.find(name);
-        if (target == postFxTargets.end() ||
-            frameIndex >= target->second.frames.size()) {
-            throw std::runtime_error(
-                "Unknown postprocess input resource: " + name);
+        for (const ColorTarget& target : sceneVelocityTargets) {
+            config.velocityViews.push_back(target.view);
         }
-        return target->second.frames[frameIndex].view;
-    }
-
-    void createPostFxResources() {
-        postFxTargets.clear();
-        postFxPasses.clear();
-
-        PostFxPass cropPass;
-        cropPass.desc.name = "crop_taau";
-        cropPass.desc.shader = "crop_taau.frag";
-        cropPass.desc.inputs = {"taauRaw"};
-        cropPass.desc.output = "postfxInput";
-        cropPass.desc.resolutionScale = 1.0f;
-        postFxPasses.push_back(std::move(cropPass));
-        for (postfx::PassDesc& desc : postProcessStack.buildPassList()) {
-            PostFxPass pass;
-            pass.desc = std::move(desc);
-            postFxPasses.push_back(std::move(pass));
-        }
-        if (postFxPasses.empty()) {
-            throw std::runtime_error("Postprocess pass list is empty");
-        }
-
-        std::unordered_map<std::string, VkExtent2D> targetExtents;
-        for (const PostFxPass& pass : postFxPasses) {
-            const float scale = pass.desc.resolutionScale;
-            if (!std::isfinite(scale) || scale <= 0.0f || scale > 1.0f ||
-                pass.desc.output.empty() || pass.desc.inputs.empty() ||
-                pass.desc.pushCount < 0 ||
-                pass.desc.pushCount >
-                    static_cast<int>(pass.desc.push.size())) {
-                throw std::runtime_error(
-                    "Invalid postprocess pass description: " + pass.desc.name);
-            }
-            const VkExtent2D targetExtent = {
-                std::max(
-                    1u,
-                    static_cast<std::uint32_t>(
-                        std::ceil(static_cast<double>(extent.width) * scale))),
-                std::max(
-                    1u,
-                    static_cast<std::uint32_t>(
-                        std::ceil(static_cast<double>(extent.height) * scale)))
-            };
-            const auto inserted =
-                targetExtents.emplace(pass.desc.output, targetExtent);
-            if (!inserted.second &&
-                (inserted.first->second.width != targetExtent.width ||
-                 inserted.first->second.height != targetExtent.height)) {
-                throw std::runtime_error(
-                    "Postprocess output has inconsistent resolutions: " +
-                    pass.desc.output);
-            }
-        }
-
-        for (const auto& entry : targetExtents) {
-            PostFxTarget& target = postFxTargets[entry.first];
-            target.extent = entry.second;
-            target.frames.resize(MAX_FRAMES_IN_FLIGHT);
-            for (ColorTarget& frame : target.frames) {
-                createColorTarget(
-                    frame, target.extent, sceneColorFormat,
-                    entry.first.c_str());
-            }
-        }
-
-        std::uint32_t descriptorTotal = 0;
-        std::uint32_t descriptorSetTotal = 0;
-        for (PostFxPass& pass : postFxPasses) {
-            pass.descriptorBindingCount =
-                pass.desc.shader == "composite.frag"
-                    ? 3u
-                    : static_cast<std::uint32_t>(pass.desc.inputs.size());
-            if (pass.descriptorBindingCount == 0 ||
-                pass.descriptorBindingCount > 3) {
-                throw std::runtime_error(
-                    "Unsupported postprocess input count in pass: " +
-                    pass.desc.name);
-            }
-            if (pass.desc.inputs.size() > pass.descriptorBindingCount) {
-                throw std::runtime_error(
-                    "Postprocess pass has more inputs than shader bindings: " +
-                    pass.desc.name);
-            }
-
-            std::array<VkDescriptorSetLayoutBinding, 3> bindings = {};
-            for (std::uint32_t binding = 0;
-                 binding < pass.descriptorBindingCount;
-                 ++binding) {
-                bindings[binding].binding = binding;
-                bindings[binding].descriptorType =
-                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                bindings[binding].descriptorCount = 1;
-                bindings[binding].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-            }
-            VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo = {};
-            descriptorLayoutInfo.sType =
-                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            descriptorLayoutInfo.bindingCount = pass.descriptorBindingCount;
-            descriptorLayoutInfo.pBindings = bindings.data();
-            checkVk(
-                vkCreateDescriptorSetLayout(
-                    device, &descriptorLayoutInfo, nullptr,
-                    &pass.descriptorSetLayout),
-                "vkCreateDescriptorSetLayout(postprocess)");
-
-            VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
-            pipelineLayoutInfo.sType =
-                VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            pipelineLayoutInfo.setLayoutCount = 1;
-            pipelineLayoutInfo.pSetLayouts = &pass.descriptorSetLayout;
-            VkPushConstantRange pushRange = {};
-            pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-            pushRange.offset = 0;
-            pushRange.size = static_cast<std::uint32_t>(
-                pass.desc.pushCount * sizeof(float));
-            if (pushRange.size > 0) {
-                pipelineLayoutInfo.pushConstantRangeCount = 1;
-                pipelineLayoutInfo.pPushConstantRanges = &pushRange;
-            }
-            checkVk(
-                vkCreatePipelineLayout(
-                    device, &pipelineLayoutInfo, nullptr,
-                    &pass.pipelineLayout),
-                "vkCreatePipelineLayout(postprocess)");
-
-            const std::uint32_t setVariants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
-            const std::uint32_t imageFrameCount =
-                static_cast<std::uint32_t>(
-                    swapchainImages.size() * MAX_FRAMES_IN_FLIGHT);
-            descriptorTotal += pass.descriptorBindingCount *
-                imageFrameCount * setVariants;
-            descriptorSetTotal += imageFrameCount * setVariants;
-        }
-
-        VkDescriptorPoolSize poolSize = {};
-        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        poolSize.descriptorCount = descriptorTotal;
-        VkDescriptorPoolCreateInfo poolInfo = {};
-        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = descriptorSetTotal;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        checkVk(
-            vkCreateDescriptorPool(
-                device, &poolInfo, nullptr, &postFxDescriptorPool),
-            "vkCreateDescriptorPool(postprocess)");
-
-        for (PostFxPass& pass : postFxPasses) {
-            const auto output = postFxTargets.find(pass.desc.output);
-            if (output == postFxTargets.end()) {
-                throw std::runtime_error(
-                    "Postprocess pass has no output target: " +
-                    pass.desc.output);
-            }
-            pass.framebuffers.resize(MAX_FRAMES_IN_FLIGHT);
-            for (std::size_t frameIndex = 0;
-                 frameIndex < MAX_FRAMES_IN_FLIGHT;
-                 ++frameIndex) {
-                VkFramebufferCreateInfo framebufferInfo = {};
-                framebufferInfo.sType =
-                    VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-                framebufferInfo.renderPass = taauRenderPass;
-                framebufferInfo.attachmentCount = 1;
-                framebufferInfo.pAttachments =
-                    &output->second.frames[frameIndex].view;
-                framebufferInfo.width = output->second.extent.width;
-                framebufferInfo.height = output->second.extent.height;
-                framebufferInfo.layers = 1;
-                checkVk(
-                    vkCreateFramebuffer(
-                        device, &framebufferInfo, nullptr,
-                        &pass.framebuffers[frameIndex]),
-                    "vkCreateFramebuffer(postprocess)");
-            }
-
-            const std::size_t setVariants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
-            std::vector<VkDescriptorSetLayout> layouts(
-                swapchainImages.size() * MAX_FRAMES_IN_FLIGHT * setVariants,
-                pass.descriptorSetLayout);
-            pass.descriptorSets.resize(layouts.size());
-            VkDescriptorSetAllocateInfo allocation = {};
-            allocation.sType =
-                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-            allocation.descriptorPool = postFxDescriptorPool;
-            allocation.descriptorSetCount =
-                static_cast<std::uint32_t>(layouts.size());
-            allocation.pSetLayouts = layouts.data();
-            checkVk(
-                vkAllocateDescriptorSets(
-                    device, &allocation, pass.descriptorSets.data()),
-                "vkAllocateDescriptorSets(postprocess)");
-
-            for (std::size_t imageIndex = 0;
-                 imageIndex < swapchainImages.size();
-                 ++imageIndex) {
-                for (std::size_t frameIndex = 0;
-                     frameIndex < MAX_FRAMES_IN_FLIGHT;
-                     ++frameIndex) {
-                    for (std::size_t historyVariant = 0;
-                         historyVariant < setVariants;
-                         ++historyVariant) {
-                        const std::size_t setIndex =
-                            (imageIndex * MAX_FRAMES_IN_FLIGHT + frameIndex) *
-                                setVariants +
-                            historyVariant;
-                        std::array<VkDescriptorImageInfo, 3> imageInfos = {};
-                        std::array<VkWriteDescriptorSet, 3> writes = {};
-                        for (std::uint32_t binding = 0;
-                             binding < pass.descriptorBindingCount;
-                             ++binding) {
-                            const std::size_t inputIndex =
-                                std::min<std::size_t>(
-                                    binding, pass.desc.inputs.size() - 1);
-                            imageInfos[binding].sampler = fxaaSampler;
-                            imageInfos[binding].imageView = postFxInputView(
-                                pass.desc.inputs[inputIndex], imageIndex,
-                                frameIndex,
-                                static_cast<std::uint32_t>(historyVariant));
-                            imageInfos[binding].imageLayout =
-                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                            writes[binding].sType =
-                                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                            writes[binding].dstSet =
-                                pass.descriptorSets[setIndex];
-                            writes[binding].dstBinding = binding;
-                            writes[binding].descriptorCount = 1;
-                            writes[binding].descriptorType =
-                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                            writes[binding].pImageInfo = &imageInfos[binding];
-                        }
-                        vkUpdateDescriptorSets(
-                            device, pass.descriptorBindingCount, writes.data(),
-                            0, nullptr);
-                    }
-                }
-            }
-        }
-    }
-
-    void createFxaaDescriptorSets() {
-        constexpr std::size_t SOURCES_PER_IMAGE = 3;
-        const std::size_t descriptorCount =
-            swapchainImages.size() * MAX_FRAMES_IN_FLIGHT *
-            SOURCES_PER_IMAGE;
-        const auto postColor = postFxTargets.find("postColor");
-        if (postColor == postFxTargets.end()) {
-            throw std::runtime_error(
-                "Postprocess pass list does not produce postColor");
-        }
-        VkDescriptorPoolSize poolSize = {};
-        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        poolSize.descriptorCount =
-            static_cast<std::uint32_t>(descriptorCount);
-
-        VkDescriptorPoolCreateInfo poolInfo = {};
-        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = static_cast<std::uint32_t>(descriptorCount);
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        checkVk(
-            vkCreateDescriptorPool(
-                device, &poolInfo, nullptr, &fxaaDescriptorPool),
-            "vkCreateDescriptorPool(FXAA)");
-
-        std::vector<VkDescriptorSetLayout> layouts(
-            descriptorCount,
-            fxaaDescriptorSetLayout);
-        fxaaDescriptorSets.resize(layouts.size());
-        VkDescriptorSetAllocateInfo allocation = {};
-        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocation.descriptorPool = fxaaDescriptorPool;
-        allocation.descriptorSetCount =
-            static_cast<std::uint32_t>(layouts.size());
-        allocation.pSetLayouts = layouts.data();
-        checkVk(
-            vkAllocateDescriptorSets(
-                device, &allocation, fxaaDescriptorSets.data()),
-            "vkAllocateDescriptorSets(FXAA)");
-
-        for (std::size_t imageIndex = 0;
-             imageIndex < swapchainImages.size();
-             ++imageIndex) {
-            for (std::size_t frameIndex = 0;
-                 frameIndex < MAX_FRAMES_IN_FLIGHT;
-                 ++frameIndex) {
-                const VkImageView sourceViews[SOURCES_PER_IMAGE] = {
-                    postColor->second.frames[frameIndex].view,
-                    taauHistory[0].view,
-                    taauHistory[1].view
-                };
-                for (std::size_t sourceIndex = 0;
-                     sourceIndex < SOURCES_PER_IMAGE;
-                     ++sourceIndex) {
-                    const std::size_t descriptorIndex =
-                        (imageIndex * MAX_FRAMES_IN_FLIGHT + frameIndex) *
-                            SOURCES_PER_IMAGE +
-                        sourceIndex;
-                    VkDescriptorImageInfo imageInfo = {};
-                    imageInfo.sampler = fxaaSampler;
-                    imageInfo.imageView = sourceViews[sourceIndex];
-                    imageInfo.imageLayout =
-                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                    VkWriteDescriptorSet write = {};
-                    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    write.dstSet = fxaaDescriptorSets[descriptorIndex];
-                    write.dstBinding = 0;
-                    write.descriptorCount = 1;
-                    write.descriptorType =
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                    write.pImageInfo = &imageInfo;
-                    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
-                }
-            }
-        }
-    }
-
-    void createTaauDescriptorSets() {
-        constexpr std::uint32_t bindingsPerSet = 4;
-        const std::uint32_t setCount =
-            static_cast<std::uint32_t>(sceneColorTargets.size() * 2);
-        VkDescriptorPoolSize poolSize = {};
-        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        poolSize.descriptorCount = setCount * bindingsPerSet;
-        VkDescriptorPoolCreateInfo poolInfo = {};
-        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = setCount;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        checkVk(
-            vkCreateDescriptorPool(
-                device, &poolInfo, nullptr, &taauDescriptorPool),
-            "vkCreateDescriptorPool(TAAU)");
-
-        std::vector<VkDescriptorSetLayout> layouts(
-            setCount, taauDescriptorSetLayout);
-        taauDescriptorSets.resize(setCount);
-        VkDescriptorSetAllocateInfo allocation = {};
-        allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocation.descriptorPool = taauDescriptorPool;
-        allocation.descriptorSetCount = setCount;
-        allocation.pSetLayouts = layouts.data();
-        checkVk(
-            vkAllocateDescriptorSets(
-                device, &allocation, taauDescriptorSets.data()),
-            "vkAllocateDescriptorSets(TAAU)");
-
-        for (std::size_t imageIndex = 0;
-             imageIndex < sceneColorTargets.size();
-             ++imageIndex) {
-            for (std::size_t historyIndex = 0;
-                 historyIndex < taauHistory.size();
-                 ++historyIndex) {
-                const std::size_t descriptorIndex =
-                    imageIndex * taauHistory.size() + historyIndex;
-                const VkDescriptorImageInfo imageInfos[] = {
-                    {taauSampler, sceneColorTargets[imageIndex].view,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                    {taauSampler, depthTargets[imageIndex].sampledView,
-                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
-                    {taauSampler, taauHistory[historyIndex].view,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                    {taauSampler, sceneVelocityTargets[imageIndex].view,
-                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
-                };
-                VkWriteDescriptorSet writes[bindingsPerSet] = {};
-                for (std::uint32_t binding = 0;
-                     binding < bindingsPerSet;
-                     ++binding) {
-                    writes[binding].sType =
-                        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    writes[binding].dstSet =
-                        taauDescriptorSets[descriptorIndex];
-                    writes[binding].dstBinding = binding;
-                    writes[binding].descriptorCount = 1;
-                    writes[binding].descriptorType =
-                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                    writes[binding].pImageInfo = &imageInfos[binding];
-                }
-                vkUpdateDescriptorSets(
-                    device, bindingsPerSet, writes, 0, nullptr);
-            }
-        }
+        taauPass.initialize(std::move(config));
     }
 
     void createRenderPass() {
@@ -5454,13 +5157,29 @@ struct VulkanRenderer::Impl {
         depthReference.layout =
             VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
 
-        VkSubpassDescription subpass = {};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 2;
-        subpass.pColorAttachments = colorReferences;
-        subpass.pDepthStencilAttachment = &depthReference;
+        VkSubpassDescription subpasses[2] = {};
+        subpasses[0].pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpasses[0].colorAttachmentCount = 2;
+        subpasses[0].pColorAttachments = colorReferences;
+        subpasses[0].pDepthStencilAttachment = &depthReference;
 
-        VkSubpassDependency dependencies[2] = {};
+        VkAttachmentReference particleColorReference = {};
+        particleColorReference.attachment = 0;
+        particleColorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        VkAttachmentReference particleDepthReference = {};
+        particleDepthReference.attachment = 2;
+        particleDepthReference.layout =
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const std::uint32_t preservedAttachments[] = {1};
+        subpasses[1].pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpasses[1].colorAttachmentCount = 1;
+        subpasses[1].pColorAttachments = &particleColorReference;
+        subpasses[1].inputAttachmentCount = 1;
+        subpasses[1].pInputAttachments = &particleDepthReference;
+        subpasses[1].preserveAttachmentCount = 1;
+        subpasses[1].pPreserveAttachments = preservedAttachments;
+
+        VkSubpassDependency dependencies[3] = {};
         dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
         dependencies[0].dstSubpass = 0;
         dependencies[0].srcStageMask =
@@ -5473,24 +5192,38 @@ struct VulkanRenderer::Impl {
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
         dependencies[1].srcSubpass = 0;
-        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[1].dstSubpass = 1;
         dependencies[1].srcStageMask =
             VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
-        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[1].dstStageMask =
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         dependencies[1].srcAccessMask =
             VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        dependencies[1].dstAccessMask =
+            VK_ACCESS_INPUT_ATTACHMENT_READ_BIT |
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        dependencies[2].srcSubpass = 1;
+        dependencies[2].dstSubpass = VK_SUBPASS_EXTERNAL;
+        dependencies[2].srcStageMask =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[2].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        dependencies[2].srcAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+            VK_ACCESS_INPUT_ATTACHMENT_READ_BIT;
+        dependencies[2].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 
         VkRenderPassCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
         createInfo.attachmentCount = 3;
         createInfo.pAttachments = attachments;
-        createInfo.subpassCount = 1;
-        createInfo.pSubpasses = &subpass;
-        createInfo.dependencyCount = 2;
+        createInfo.subpassCount = 2;
+        createInfo.pSubpasses = subpasses;
+        createInfo.dependencyCount = 3;
         createInfo.pDependencies = dependencies;
         checkVk(
             vkCreateRenderPass(device, &createInfo, nullptr, &renderPass),
@@ -5534,56 +5267,6 @@ struct VulkanRenderer::Impl {
             "vkCreateRenderPass(FXAA)");
     }
 
-    void createTaauRenderPass() {
-        VkAttachmentDescription colorAttachment = {};
-        colorAttachment.format = sceneColorFormat;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout =
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkAttachmentReference colorReference = {};
-        colorReference.attachment = 0;
-        colorReference.layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        VkSubpassDescription subpass = {};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &colorReference;
-
-        VkSubpassDependency dependencies[2] = {};
-        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[0].dstSubpass = 0;
-        dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        dependencies[0].dstStageMask =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dependencies[1].srcSubpass = 0;
-        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[1].srcStageMask =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-
-        VkRenderPassCreateInfo createInfo = {};
-        createInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-        createInfo.attachmentCount = 1;
-        createInfo.pAttachments = &colorAttachment;
-        createInfo.subpassCount = 1;
-        createInfo.pSubpasses = &subpass;
-        createInfo.dependencyCount = 2;
-        createInfo.pDependencies = dependencies;
-        checkVk(
-            vkCreateRenderPass(
-                device, &createInfo, nullptr, &taauRenderPass),
-            "vkCreateRenderPass(TAAU)");
-    }
-
     void createDepthTargets() {
         depthTargets.resize(swapchainImages.size());
         for (DepthTarget& target : depthTargets) {
@@ -5600,7 +5283,8 @@ struct VulkanRenderer::Impl {
             imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             imageInfo.usage =
                 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT |
-                VK_IMAGE_USAGE_SAMPLED_BIT;
+                VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
             imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
             imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             checkVk(vkCreateImage(device, &imageInfo, nullptr, &target.image), "vkCreateImage(depth)");
@@ -5672,23 +5356,6 @@ struct VulkanRenderer::Impl {
                 vkCreateFramebuffer(
                     device, &createInfo, nullptr, &fxaaFramebuffers[i]),
                 "vkCreateFramebuffer(FXAA)");
-        }
-    }
-
-    void createTaauFramebuffers() {
-        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
-            VkFramebufferCreateInfo createInfo = {};
-            createInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            createInfo.renderPass = taauRenderPass;
-            createInfo.attachmentCount = 1;
-            createInfo.pAttachments = &taauHistory[i].view;
-            createInfo.width = taauExtent.width;
-            createInfo.height = taauExtent.height;
-            createInfo.layers = 1;
-            checkVk(
-                vkCreateFramebuffer(
-                    device, &createInfo, nullptr, &taauFramebuffers[i]),
-                "vkCreateFramebuffer(TAAU)");
         }
     }
 
@@ -5938,125 +5605,13 @@ struct VulkanRenderer::Impl {
         vkDestroyShaderModule(device, fxaaFragment, nullptr);
         vkDestroyShaderModule(device, fxaaVertex, nullptr);
 
-        VkShaderModule taauVertex =
-            createShaderModule(shaderDir + "/fullscreen.vert.spv");
-        VkShaderModule taauFragment = VK_NULL_HANDLE;
-        try {
-            taauFragment = createShaderModule(shaderDir + "/taau.frag.spv");
-            taauPipeline = createGraphicsPipeline(
-                taauVertex, taauFragment,
-                false, false, false, true, false, false,
-                taauPipelineLayout, 0, false, taauRenderPass, false);
-        } catch (...) {
-            if (taauFragment != VK_NULL_HANDLE) {
-                vkDestroyShaderModule(device, taauFragment, nullptr);
-            }
-            vkDestroyShaderModule(device, taauVertex, nullptr);
-            throw;
-        }
-        vkDestroyShaderModule(device, taauFragment, nullptr);
-        vkDestroyShaderModule(device, taauVertex, nullptr);
-        createPostFxPipelines();
-    }
-
-    void createPostFxPipelines() {
-        const std::string shaderDir =
-            std::string(TFFSEL_SHADER_DIR) + "/postprocess";
-        const VkShaderModule vertex =
-            createShaderModule(
-                std::string(TFFSEL_SHADER_DIR) + "/fullscreen.vert.spv");
-        try {
-            for (PostFxPass& pass : postFxPasses) {
-                VkShaderModule fragment = VK_NULL_HANDLE;
-                try {
-                    fragment = createShaderModule(
-                        shaderDir + "/" + pass.desc.shader + ".spv");
-                    pass.pipeline = createGraphicsPipeline(
-                        vertex,
-                        fragment,
-                        false,
-                        false,
-                        false,
-                        true,
-                        false,
-                        false,
-                        pass.pipelineLayout,
-                        0,
-                        false,
-                        taauRenderPass,
-                        false);
-                } catch (...) {
-                    if (fragment != VK_NULL_HANDLE) {
-                        vkDestroyShaderModule(device, fragment, nullptr);
-                    }
-                    throw;
-                }
-                vkDestroyShaderModule(device, fragment, nullptr);
-            }
-        } catch (...) {
-            vkDestroyShaderModule(device, vertex, nullptr);
-            throw;
-        }
-        vkDestroyShaderModule(device, vertex, nullptr);
-    }
-
-    void destroyPostFxResources() {
-        for (PostFxPass& pass : postFxPasses) {
-            for (VkFramebuffer framebuffer : pass.framebuffers) {
-                if (framebuffer != VK_NULL_HANDLE) {
-                    vkDestroyFramebuffer(device, framebuffer, nullptr);
-                }
-            }
-            pass.framebuffers.clear();
-            if (pass.pipeline != VK_NULL_HANDLE) {
-                vkDestroyPipeline(device, pass.pipeline, nullptr);
-                pass.pipeline = VK_NULL_HANDLE;
-            }
-        }
-
-        if (postFxDescriptorPool != VK_NULL_HANDLE) {
-            vkDestroyDescriptorPool(device, postFxDescriptorPool, nullptr);
-            postFxDescriptorPool = VK_NULL_HANDLE;
-        }
-        for (PostFxPass& pass : postFxPasses) {
-            pass.descriptorSets.clear();
-            if (pass.pipelineLayout != VK_NULL_HANDLE) {
-                vkDestroyPipelineLayout(device, pass.pipelineLayout, nullptr);
-                pass.pipelineLayout = VK_NULL_HANDLE;
-            }
-            if (pass.descriptorSetLayout != VK_NULL_HANDLE) {
-                vkDestroyDescriptorSetLayout(
-                    device, pass.descriptorSetLayout, nullptr);
-                pass.descriptorSetLayout = VK_NULL_HANDLE;
-            }
-        }
-
-        if (fxaaDescriptorPool != VK_NULL_HANDLE) {
-            vkDestroyDescriptorPool(device, fxaaDescriptorPool, nullptr);
-            fxaaDescriptorPool = VK_NULL_HANDLE;
-        }
-        fxaaDescriptorSets.clear();
-
-        for (auto& entry : postFxTargets) {
-            for (ColorTarget& target : entry.second.frames) {
-                if (target.view != VK_NULL_HANDLE) {
-                    vkDestroyImageView(device, target.view, nullptr);
-                }
-                if (target.image != VK_NULL_HANDLE) {
-                    vkDestroyImage(device, target.image, nullptr);
-                }
-                if (target.memory != VK_NULL_HANDLE) {
-                    vkFreeMemory(device, target.memory, nullptr);
-                }
-                target = {};
-            }
-        }
-        postFxTargets.clear();
-        postFxPasses.clear();
     }
 
     void destroySwapchainResources() {
-        destroyPostFxResources();
+        postFxExecutor.reset();
+        taauPass.destroy();
+        particleExecutor.destroyRenderResources();
+        skinningExecutor.destroyRenderResources();
         for (VkFramebuffer framebuffer : framebuffers) {
             if (framebuffer != VK_NULL_HANDLE) {
                 vkDestroyFramebuffer(device, framebuffer, nullptr);
@@ -6069,12 +5624,6 @@ struct VulkanRenderer::Impl {
             }
         }
         fxaaFramebuffers.clear();
-        for (VkFramebuffer& framebuffer : taauFramebuffers) {
-            if (framebuffer != VK_NULL_HANDLE) {
-                vkDestroyFramebuffer(device, framebuffer, nullptr);
-                framebuffer = VK_NULL_HANDLE;
-            }
-        }
         if (roomPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, roomPipeline, nullptr);
             roomPipeline = VK_NULL_HANDLE;
@@ -6111,20 +5660,6 @@ struct VulkanRenderer::Impl {
             vkDestroyPipeline(device, fxaaPipeline, nullptr);
             fxaaPipeline = VK_NULL_HANDLE;
         }
-        if (taauPipeline != VK_NULL_HANDLE) {
-            vkDestroyPipeline(device, taauPipeline, nullptr);
-            taauPipeline = VK_NULL_HANDLE;
-        }
-        if (fxaaDescriptorPool != VK_NULL_HANDLE) {
-            vkDestroyDescriptorPool(device, fxaaDescriptorPool, nullptr);
-            fxaaDescriptorPool = VK_NULL_HANDLE;
-        }
-        fxaaDescriptorSets.clear();
-        if (taauDescriptorPool != VK_NULL_HANDLE) {
-            vkDestroyDescriptorPool(device, taauDescriptorPool, nullptr);
-            taauDescriptorPool = VK_NULL_HANDLE;
-        }
-        taauDescriptorSets.clear();
         if (renderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, renderPass, nullptr);
             renderPass = VK_NULL_HANDLE;
@@ -6132,10 +5667,6 @@ struct VulkanRenderer::Impl {
         if (fxaaRenderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, fxaaRenderPass, nullptr);
             fxaaRenderPass = VK_NULL_HANDLE;
-        }
-        if (taauRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, taauRenderPass, nullptr);
-            taauRenderPass = VK_NULL_HANDLE;
         }
         for (DepthTarget& target : depthTargets) {
             if (target.sampledView != VK_NULL_HANDLE) {
@@ -6173,9 +5704,6 @@ struct VulkanRenderer::Impl {
             destroyColorTarget(target);
         }
         sceneVelocityTargets.clear();
-        for (ColorTarget& target : taauHistory) {
-            destroyColorTarget(target);
-        }
         for (VkImageView view : swapchainImageViews) {
             if (view != VK_NULL_HANDLE) {
                 vkDestroyImageView(device, view, nullptr);
@@ -6374,182 +5902,13 @@ struct VulkanRenderer::Impl {
         vkCmdClearAttachments(commandBuffer, 1, &attachment, 1, &clearRect);
     }
 
-    void prepareTaauHistory(VkCommandBuffer commandBuffer) const {
-        if (taauHistoryInitialized) return;
-
-        VkImageMemoryBarrier barriers[2] = {};
-        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
-            barriers[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            barriers[i].srcAccessMask = 0;
-            barriers[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            barriers[i].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            barriers[i].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            barriers[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barriers[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            barriers[i].image = taauHistory[i].image;
-            barriers[i].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            barriers[i].subresourceRange.baseMipLevel = 0;
-            barriers[i].subresourceRange.levelCount = 1;
-            barriers[i].subresourceRange.baseArrayLayer = 0;
-            barriers[i].subresourceRange.layerCount = 1;
-        }
-        vkCmdPipelineBarrier(
-            commandBuffer,
-            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            0, 0, nullptr, 0, nullptr,
-            static_cast<std::uint32_t>(std::size(barriers)), barriers);
-    }
-
-    void recordTaauAccumulatePass(
-        VkCommandBuffer commandBuffer,
-        std::uint32_t imageIndex,
-        std::uint32_t readIndex,
-        std::uint32_t writeIndex,
-        float jitterX,
-        float jitterY,
-        float previousJitterX,
-        float previousJitterY) {
-        VkRenderPassBeginInfo renderBegin = {};
-        renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderBegin.renderPass = taauRenderPass;
-        renderBegin.framebuffer = taauFramebuffers[writeIndex];
-        renderBegin.renderArea.offset = {0, 0};
-        renderBegin.renderArea.extent = taauExtent;
-        renderBegin.clearValueCount = 0;
-        renderBegin.pClearValues = nullptr;
-        vkCmdBeginRenderPass(
-            commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
-
-        VkViewport viewport = {};
-        viewport.width = static_cast<float>(taauExtent.width);
-        viewport.height = static_cast<float>(taauExtent.height);
-        viewport.minDepth = 0.0f;
-        viewport.maxDepth = 1.0f;
-        VkRect2D scissor = {};
-        scissor.extent = taauExtent;
-        vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-        vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-        vkCmdBindPipeline(
-            commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, taauPipeline);
-        const VkDescriptorSet descriptorSet =
-            taauDescriptorSets[
-                imageIndex * taauHistory.size() + readIndex];
-        vkCmdBindDescriptorSets(
-            commandBuffer,
-            VK_PIPELINE_BIND_POINT_GRAPHICS,
-            taauPipelineLayout,
-            0,
-            1,
-            &descriptorSet,
-            0,
-            nullptr);
-
-        TaauPushConstants constants = {};
-        constants.jitterLowRes[0] = jitterX;
-        constants.jitterLowRes[1] = jitterY;
-        constants.previousJitterLowRes[0] = previousJitterX;
-        constants.previousJitterLowRes[1] = previousJitterY;
-        constants.lowResSize[0] = static_cast<float>(renderExtent.width);
-        constants.lowResSize[1] = static_cast<float>(renderExtent.height);
-        constants.highResSize[0] = static_cast<float>(taauExtent.width);
-        constants.highResSize[1] = static_cast<float>(taauExtent.height);
-        constants.historyValid = taauHistoryValid ? 1u : 0u;
-        constants.debugMode = taauDebugMode;
-        vkCmdPushConstants(
-            commandBuffer,
-            taauPipelineLayout,
-            VK_SHADER_STAGE_FRAGMENT_BIT,
-            0,
-            sizeof(constants),
-            &constants);
-        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
-        vkCmdEndRenderPass(commandBuffer);
-    }
-
-    void recordPostFxPasses(
-        VkCommandBuffer commandBuffer,
-        std::uint32_t imageIndex,
-        std::uint32_t historyIndex,
-        float exposure) {
-        const std::uint32_t frameIndex =
-            static_cast<std::uint32_t>(taaFrameCounter);
-        for (PostFxPass& pass : postFxPasses) {
-            if (pass.desc.name == "ssao" && pass.desc.pushCount > 4) {
-                pass.desc.push[4] = static_cast<float>(frameIndex & 15u);
-            } else if (pass.desc.name == "composite" &&
-                       pass.desc.pushCount > 6) {
-                pass.desc.push[0] = exposure;
-                pass.desc.push[6] = static_cast<float>(frameIndex & 1023u);
-            }
-
-            const auto output = postFxTargets.find(pass.desc.output);
-            if (output == postFxTargets.end()) {
-                throw std::runtime_error(
-                    "Postprocess output disappeared: " + pass.desc.output);
-            }
-            VkRenderPassBeginInfo renderBegin = {};
-            renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-            renderBegin.renderPass = taauRenderPass;
-            renderBegin.framebuffer = pass.framebuffers[currentFrame];
-            renderBegin.renderArea.extent = output->second.extent;
-            vkCmdBeginRenderPass(
-                commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
-
-            VkViewport viewport = {};
-            viewport.width = static_cast<float>(output->second.extent.width);
-            viewport.height = static_cast<float>(output->second.extent.height);
-            viewport.minDepth = 0.0f;
-            viewport.maxDepth = 1.0f;
-            VkRect2D scissor = {};
-            scissor.extent = output->second.extent;
-            vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
-            vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
-            vkCmdBindPipeline(
-                commandBuffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                pass.pipeline);
-            const std::size_t variants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
-            const std::size_t descriptorIndex =
-                (imageIndex * MAX_FRAMES_IN_FLIGHT + currentFrame) *
-                    variants +
-                (variants == 2 ? historyIndex : 0u);
-            const VkDescriptorSet descriptorSet =
-                pass.descriptorSets[descriptorIndex];
-            vkCmdBindDescriptorSets(
-                commandBuffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                pass.pipelineLayout,
-                0,
-                1,
-                &descriptorSet,
-                0,
-                nullptr);
-            const std::uint32_t pushSize =
-                static_cast<std::uint32_t>(
-                    pass.desc.pushCount * sizeof(float));
-            if (pushSize > 0) {
-                vkCmdPushConstants(
-                    commandBuffer,
-                    pass.pipelineLayout,
-                    VK_SHADER_STAGE_FRAGMENT_BIT,
-                    0,
-                    pushSize,
-                    pass.desc.push.data());
-            }
-            vkCmdDraw(commandBuffer, 3, 1, 0, 0);
-            vkCmdEndRenderPass(commandBuffer);
-        }
-    }
-
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
         const Scene& scene) {
         const VkExtent2D projection = cameraProjectionExtent();
-        const std::uint32_t readIdx =
-            static_cast<std::uint32_t>(taaFrameCounter % taauHistory.size());
+        const std::uint32_t readIdx = static_cast<std::uint32_t>(
+            taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
         const std::uint32_t writeIdx = 1u - readIdx;
         const std::uint32_t jitterIndex =
             static_cast<std::uint32_t>(taaFrameCounter % 8) + 1u;
@@ -6586,14 +5945,27 @@ struct VulkanRenderer::Impl {
         const VkQueryPool queryPool = timestampQueryPools[currentFrame];
         if (queryPool != VK_NULL_HANDLE) {
             vkCmdResetQueryPool(
-                commandBuffer, queryPool, 0, GPU_TIMESTAMP_COUNT);
+                commandBuffer, queryPool, 0, gpuTimestampCount);
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
         recordPendingIblWork(commandBuffer);
+        particles::GpuEmitParams particleEmit = pendingParticleEmit;
+        particles::GpuUpdateParams particleUpdate = pendingParticleUpdate;
+        if (!hasPendingParticleInput) {
+            particleEmit = {};
+            particleUpdate = {};
+        }
+        particleUpdate.maxParticles = particleExecutor.capacity();
+        particleExecutor.recordCompute(
+            commandBuffer, particleEmit, particleUpdate);
+        skinningExecutor.recordCompute(
+            commandBuffer, currentFrame,
+            scene.skinningVertices(), scene.skinningPalette(),
+            scene.previousSkinningPalette());
         if (queryPool != VK_NULL_HANDLE) {
             writeTimestamp(commandBuffer, currentFrame, 1);
         }
-        prepareTaauHistory(commandBuffer);
+        taauPass.recordPrepareHistory(commandBuffer);
 
         VkClearValue clearValues[3] = {};
         clearValues[0].color = {{0.035f, 0.045f, 0.065f, 1.0f}};
@@ -6931,23 +6303,54 @@ struct VulkanRenderer::Impl {
             setFullScissor();
         }
 
+        skinningExecutor.recordDraw(
+            commandBuffer, currentFrame, renderExtent,
+            mainViewProjection.values, framePrevMvps[0].values);
+        vkCmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
+        const CameraFrame particleCamera = scene.cameraFrame();
+        const float particleRight[3] = {
+            static_cast<float>(particleCamera.right.x),
+            static_cast<float>(particleCamera.right.y),
+            static_cast<float>(particleCamera.right.z)
+        };
+        const float particleUp[3] = {
+            static_cast<float>(particleCamera.up.x),
+            static_cast<float>(particleCamera.up.y),
+            static_cast<float>(particleCamera.up.z)
+        };
+        particleExecutor.recordDraw(
+            commandBuffer, imageIndex, renderExtent,
+            mainViewProjection.values, particleRight, particleUp);
         vkCmdEndRenderPass(commandBuffer);
         endDebugLabel(commandBuffer);
         writeTimestamp(commandBuffer, currentFrame, 2);
 
-        // Paso A: Acumulación TAAU (ping-pong a 2568x1448)
-        // Lee sceneColorTargets[imageIndex], sceneVelocityTargets[imageIndex] y taauHistory[readIdx]
-        // Escribe en taauHistory[writeIdx] (donde readIdx = frameCounter % 2, writeIdx = (frameCounter + 1) % 2)
-        recordTaauAccumulatePass(
+        taauPass.record(
             commandBuffer, imageIndex, readIdx, writeIdx,
-            jitterX, jitterY, previousJitterX, previousJitterY);
+            jitterX, jitterY, previousJitterX, previousJitterY,
+            taauHistoryValid, taauDebugMode);
 
         writeTimestamp(commandBuffer, currentFrame, 3);
         const bool usePostFx =
-            taauDebugMode == 0u && !postFxPasses.empty();
+            taauDebugMode == 0u && postFxExecutor &&
+            postFxExecutor->passCount() > 0;
         if (usePostFx) {
-            recordPostFxPasses(
-                commandBuffer, imageIndex, writeIdx, scene.exposure());
+            postFxExecutor->record(
+                commandBuffer, imageIndex,
+                static_cast<std::uint32_t>(currentFrame), writeIdx,
+                static_cast<std::uint32_t>(taaFrameCounter),
+                static_cast<float>(scene.exposure()),
+                timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT);
+        } else {
+            const std::size_t passCount =
+                postFxExecutor ? postFxExecutor->passCount() : 0;
+            for (std::size_t i = 0; i < passCount; ++i) {
+                const std::uint32_t firstQuery =
+                    GPU_TIMESTAMP_BASE_COUNT +
+                    static_cast<std::uint32_t>(i * 2);
+                writeTimestamp(commandBuffer, currentFrame, firstQuery);
+                writeTimestamp(commandBuffer, currentFrame, firstQuery + 1);
+            }
         }
 
         // Presentación y HUD; los diagnósticos TAAU mantienen el camino directo.
@@ -6966,15 +6369,16 @@ struct VulkanRenderer::Impl {
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
         vkCmdBindPipeline(
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaaPipeline);
+        const VkDescriptorSet fxaaDescriptorSet =
+            postFxExecutor->fxaaDescriptorSet(
+                imageIndex, currentFrame, usePostFx ? 0u : writeIdx + 1u);
         vkCmdBindDescriptorSets(
             commandBuffer,
             VK_PIPELINE_BIND_POINT_GRAPHICS,
             fxaaPipelineLayout,
             0,
             1,
-            &fxaaDescriptorSets[
-            (imageIndex * MAX_FRAMES_IN_FLIGHT + currentFrame) * 3u +
-                (usePostFx ? 0u : writeIdx + 1u)],
+            &fxaaDescriptorSet,
             0,
             nullptr);
         const PostProcessPushConstants postProcessConstants = {
@@ -7034,13 +6438,23 @@ struct VulkanRenderer::Impl {
             glfwGetFramebufferSize(window, &width, &height);
         }
 
-        checkVk(vkDeviceWaitIdle(device), "vkDeviceWaitIdle(swapchain resize)");
+        for (const FrameSync& frame : frames) {
+            if (frame.inFlight != VK_NULL_HANDLE) {
+                checkVk(
+                    vkWaitForFences(
+                        device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
+                    "vkWaitForFences(swapchain resize)");
+            }
+        }
+        checkVk(
+            vkQueueWaitIdle(presentQueue),
+            "vkQueueWaitIdle(swapchain presentation)");
         destroySwapchainResources();
         createSwapchainResources();
     }
 
     void draw(
-        const Scene& scene,
+        Scene& scene,
         int framebufferWidth,
         int framebufferHeight,
         int fps) {
@@ -7118,7 +6532,13 @@ struct VulkanRenderer::Impl {
         refreshEnvironment(scene);
         updateLightingBuffer(scene, currentFrame);
         updateOverlay(scene, fps, currentFrame);
+        if (!hasPendingParticleInput) {
+            scene.consumeGpuParticleFrameInput(
+                pendingParticleEmit, pendingParticleUpdate);
+            hasPendingParticleInput = true;
+        }
         recordCommands(frame.commandBuffer, imageIndex, scene);
+        hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
         checkVk(vkResetFences(device, 1, &frame.inFlight), "vkResetFences");
@@ -7140,7 +6560,7 @@ struct VulkanRenderer::Impl {
         timestampQueriesSubmitted[currentFrame] =
             timestampQueryPools[currentFrame] != VK_NULL_HANDLE;
         ++taaFrameCounter;
-        taauHistoryInitialized = true;
+        taauPass.markHistoryInitialized();
         taauHistoryValid = taauDebugMode == 0u;
         previousCameraPosition = scene.cameraPosition();
         previousCameraFrame = scene.cameraFrame();
@@ -7189,9 +6609,29 @@ void VulkanRenderer::initialize(GLFWwindow* window, const Scene& scene) {
 }
 
 void VulkanRenderer::draw(
-    const Scene& scene,
+    Scene& scene,
     int framebufferWidth,
     int framebufferHeight,
     int fps) {
     impl_->draw(scene, framebufferWidth, framebufferHeight, fps);
+}
+
+void VulkanRenderer::setGpuParticleFrameInput(
+    const particles::GpuEmitParams& emit,
+    const particles::GpuUpdateParams& update) {
+    impl_->pendingParticleEmit = emit;
+    impl_->pendingParticleUpdate = update;
+    impl_->hasPendingParticleInput = true;
+}
+
+bool VulkanRenderer::supportsGpuParticleRendering() const {
+    return impl_->particleExecutor.supported();
+}
+
+std::string VulkanRenderer::gpuParticleFallbackReason() const {
+    if (impl_->particleExecutor.supported()) return {};
+    if (impl_->particleExecutor.fallbackReason().empty()) {
+        return "GPU particle resources are not initialized";
+    }
+    return impl_->particleExecutor.fallbackReason();
 }
