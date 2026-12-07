@@ -45,7 +45,7 @@ constexpr double RENDER_CHUNK_SIZE = 4.0;
 constexpr std::size_t MAX_LIGHTING_LIGHTS = 32;
 constexpr std::size_t MAX_LIGHTING_OCCLUDERS = 64;
 constexpr std::size_t MAX_PREV_MVP_PASSES = 8;
-constexpr std::uint32_t GPU_TIMESTAMP_COUNT = 4;
+constexpr std::uint32_t GPU_TIMESTAMP_COUNT = 5;
 constexpr std::array<float, 3> INTERNAL_RENDER_SCALES = {
     0.50f, 0.75f, 1.00f
 };
@@ -141,6 +141,17 @@ struct alignas(16) GpuLightingData {
     // Three vec4 per room (see lighting::FogGpuData). counts[2] = sky room mask.
     float fogParams[MAX_RENDER_ROOMS * 3][4];
 };
+struct IblPushConstants {
+    float meta[4] = {};
+    float sampleData[4] = {};
+    float sunDirectionDisc[4] = {};
+    float sunColorAngular[4] = {};
+    float zenithShow[4] = {};
+    float horizonSharpness[4] = {};
+    float groundMie[4] = {};
+    float misc[4] = {};
+};
+static_assert(sizeof(IblPushConstants) == 128, "Unexpected IBL push constant size");
 
 void checkVk(VkResult result, const char* operation) {
     if (result != VK_SUCCESS) {
@@ -514,7 +525,7 @@ Float3 samplePrefilteredEnvironment(Float3 normal, float roughness) {
     return scale(result, 1.0f / sampleCount);
 }
 
-TextureUploadData makePrefilteredCube() {
+TextureUploadData makePrefilteredCube_CPUFallback() {
     TextureUploadData texture;
     texture.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     texture.width = ENVIRONMENT_MAP_SIZE;
@@ -544,7 +555,7 @@ TextureUploadData makePrefilteredCube() {
     return texture;
 }
 
-TextureUploadData makeIrradianceCube() {
+TextureUploadData makeIrradianceCube_CPUFallback() {
     TextureUploadData texture;
     texture.format = VK_FORMAT_R16G16B16A16_SFLOAT;
     texture.width = IRRADIANCE_MAP_SIZE;
@@ -592,7 +603,7 @@ TextureUploadData makeIrradianceCube() {
     return texture;
 }
 
-TextureUploadData makeBrdfLut() {
+TextureUploadData makeBrdfLut_CPUFallback() {
     TextureUploadData texture;
     texture.format = VK_FORMAT_R8G8_UNORM;
     texture.width = BRDF_LUT_SIZE;
@@ -1941,6 +1952,33 @@ struct VulkanRenderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
     };
 
+    struct IblTexture {
+        SampledImage sampled;
+        std::vector<VkImageView> storageViews;
+        VkBuffer stagingBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
+        std::vector<VkBufferImageCopy> uploadRegions;
+        bool uploadPending = false;
+        bool computePending = false;
+    };
+
+    struct IblGeneration {
+        IblTexture irradiance;
+        IblTexture prefiltered;
+        Buffer skyPixels;
+        VkDescriptorPool computeDescriptorPool = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> computeDescriptorSets;
+        IblPushConstants constants;
+        std::uint64_t revision = 0;
+        bool gpuCompute = false;
+        bool retired = false;
+    };
+
+    struct DeferredStaging {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+    };
+
     struct FrameSync {
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
         VkSemaphore renderFinished = VK_NULL_HANDLE;
@@ -1993,7 +2031,23 @@ struct VulkanRenderer::Impl {
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
-    SampledImage irradianceCube;
+    IblTexture brdfLookup;
+    std::unique_ptr<IblGeneration> activeIbl;
+    std::vector<std::unique_ptr<IblGeneration>> retiredIbl;
+    std::array<IblGeneration*, MAX_FRAMES_IN_FLIGHT> frameIbl = {};
+    std::array<std::vector<DeferredStaging>, MAX_FRAMES_IN_FLIGHT>
+        deferredStaging;
+    VkDescriptorSetLayout iblComputeDescriptorSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool iblBrdfDescriptorPool = VK_NULL_HANDLE;
+    VkDescriptorSet iblBrdfDescriptorSet = VK_NULL_HANDLE;
+    VkPipelineLayout iblComputePipelineLayout = VK_NULL_HANDLE;
+    VkPipeline irradianceComputePipeline = VK_NULL_HANDLE;
+    VkPipeline prefilterComputePipeline = VK_NULL_HANDLE;
+    VkPipeline brdfComputePipeline = VK_NULL_HANDLE;
+    Buffer iblDummyBuffer;
+    bool iblComputeSupported = false;
+    bool iblExtendedStorageFormatsEnabled = false;
+    bool brdfComputePending = false;
     bool environmentBaked = false;
     std::uint64_t environmentSkyRevision = 0;
     // Virtual (cluster LOD) terrain of the open lab.
@@ -2007,8 +2061,6 @@ struct VulkanRenderer::Impl {
     Quat terrainCameraRotation;
     std::uint32_t terrainExtentWidth = 0;
     std::uint32_t terrainExtentHeight = 0;
-    SampledImage prefilteredEnvironment;
-    SampledImage brdfLookup;
     VkSampler surfaceMapSampler = VK_NULL_HANDLE;
     VkSampler environmentMapSampler = VK_NULL_HANDLE;
     VkSampler brdfLutSampler = VK_NULL_HANDLE;
@@ -2079,6 +2131,8 @@ struct VulkanRenderer::Impl {
     double uploadCpuMilliseconds = 0.0;
     double framePreparationMilliseconds = 0.0;
     double sceneGpuMilliseconds = 0.0;
+    double iblGpuMilliseconds = 0.0;
+    double taauGpuMilliseconds = 0.0;
     double postGpuMilliseconds = 0.0;
     double lastPerformanceReport = 0.0;
     double lastLightingUpdate = 0.0;
@@ -2105,6 +2159,7 @@ struct VulkanRenderer::Impl {
         createDevice();
         createPerformanceResources();
         createCommandPool();
+        createIblComputeResources();
         createMaterialTextures();
         createLightingDescriptorSetLayout();
         createPipelineLayout();
@@ -2185,9 +2240,55 @@ struct VulkanRenderer::Impl {
             destroySampledImage(wallNormalMap);
             destroySampledImage(wallAoMap);
             destroySampledImage(cubeAlphaMask);
-            destroySampledImage(irradianceCube);
-            destroySampledImage(prefilteredEnvironment);
-            destroySampledImage(brdfLookup);
+            for (auto& generation : retiredIbl) {
+                destroyIblGeneration(*generation);
+            }
+            retiredIbl.clear();
+            if (activeIbl) {
+                destroyIblGeneration(*activeIbl);
+                activeIbl.reset();
+            }
+            destroyIblTexture(brdfLookup);
+            for (auto& frameResources : deferredStaging) {
+                for (const DeferredStaging& staging : frameResources) {
+                    if (staging.buffer != VK_NULL_HANDLE) {
+                        vkDestroyBuffer(device, staging.buffer, nullptr);
+                    }
+                    if (staging.memory != VK_NULL_HANDLE) {
+                        vkFreeMemory(device, staging.memory, nullptr);
+                    }
+                }
+                frameResources.clear();
+            }
+            if (iblBrdfDescriptorPool != VK_NULL_HANDLE) {
+                vkDestroyDescriptorPool(
+                    device, iblBrdfDescriptorPool, nullptr);
+                iblBrdfDescriptorPool = VK_NULL_HANDLE;
+                iblBrdfDescriptorSet = VK_NULL_HANDLE;
+            }
+            if (irradianceComputePipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device, irradianceComputePipeline, nullptr);
+                irradianceComputePipeline = VK_NULL_HANDLE;
+            }
+            if (prefilterComputePipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device, prefilterComputePipeline, nullptr);
+                prefilterComputePipeline = VK_NULL_HANDLE;
+            }
+            if (brdfComputePipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device, brdfComputePipeline, nullptr);
+                brdfComputePipeline = VK_NULL_HANDLE;
+            }
+            if (iblComputePipelineLayout != VK_NULL_HANDLE) {
+                vkDestroyPipelineLayout(
+                    device, iblComputePipelineLayout, nullptr);
+                iblComputePipelineLayout = VK_NULL_HANDLE;
+            }
+            if (iblComputeDescriptorSetLayout != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(
+                    device, iblComputeDescriptorSetLayout, nullptr);
+                iblComputeDescriptorSetLayout = VK_NULL_HANDLE;
+            }
+            destroyBuffer(iblDummyBuffer);
             if (surfaceMapSampler != VK_NULL_HANDLE) {
                 vkDestroySampler(device, surfaceMapSampler, nullptr);
                 surfaceMapSampler = VK_NULL_HANDLE;
@@ -2569,8 +2670,10 @@ struct VulkanRenderer::Impl {
             return static_cast<double>(ticks) *
                 timestampPeriodNanoseconds / 1'000'000.0;
         };
-        sceneGpuMilliseconds = toMilliseconds(timestamps[0], timestamps[1]);
-        postGpuMilliseconds = toMilliseconds(timestamps[2], timestamps[3]);
+        iblGpuMilliseconds = toMilliseconds(timestamps[0], timestamps[1]);
+        sceneGpuMilliseconds = toMilliseconds(timestamps[1], timestamps[2]);
+        taauGpuMilliseconds = toMilliseconds(timestamps[2], timestamps[3]);
+        postGpuMilliseconds = toMilliseconds(timestamps[3], timestamps[4]);
         timestampQueriesSubmitted[frameIndex] = false;
     }
 
@@ -2587,7 +2690,9 @@ struct VulkanRenderer::Impl {
                   << " ms prep CPU=" << framePreparationMilliseconds
                   << " ms";
         if (timestampQueryPools[0] != VK_NULL_HANDLE) {
-            std::cout << " scene GPU=" << sceneGpuMilliseconds
+            std::cout << " IBL GPU=" << iblGpuMilliseconds
+                      << " ms scene GPU=" << sceneGpuMilliseconds
+                      << " ms TAAU GPU=" << taauGpuMilliseconds
                       << " ms post GPU=" << postGpuMilliseconds << " ms";
         } else {
             std::cout << " GPU timestamps unavailable";
@@ -2611,7 +2716,13 @@ struct VulkanRenderer::Impl {
             queues.push_back(queueInfo);
         }
 
+        VkPhysicalDeviceFeatures availableFeatures = {};
+        vkGetPhysicalDeviceFeatures(physicalDevice, &availableFeatures);
         VkPhysicalDeviceFeatures features = {};
+        features.shaderStorageImageExtendedFormats =
+            availableFeatures.shaderStorageImageExtendedFormats;
+        iblExtendedStorageFormatsEnabled =
+            features.shaderStorageImageExtendedFormats == VK_TRUE;
         const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         VkDeviceCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -2633,6 +2744,157 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkCreateCommandPool(device, &createInfo, nullptr, &commandPool),
             "vkCreateCommandPool");
+    }
+
+    Buffer createIblStorageBuffer(
+        const float* values,
+        std::size_t valueCount) {
+        Buffer buffer;
+        buffer.size = static_cast<VkDeviceSize>(
+            std::max<std::size_t>(valueCount, 1) * sizeof(float));
+        VkBufferCreateInfo bufferInfo = {};
+        bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bufferInfo.size = buffer.size;
+        bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(
+            vkCreateBuffer(device, &bufferInfo, nullptr, &buffer.handle),
+            "vkCreateBuffer(IBL source)");
+        VkMemoryRequirements requirements = {};
+        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+        VkMemoryAllocateInfo allocation = {};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        checkVk(
+            vkAllocateMemory(
+                device, &allocation, nullptr, &buffer.memory),
+            "vkAllocateMemory(IBL source)");
+        checkVk(
+            vkBindBufferMemory(
+                device, buffer.handle, buffer.memory, 0),
+            "vkBindBufferMemory(IBL source)");
+        void* mapped = nullptr;
+        checkVk(
+            vkMapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped),
+            "vkMapMemory(IBL source)");
+        std::memset(mapped, 0, static_cast<std::size_t>(buffer.size));
+        if (values && valueCount > 0) {
+            std::memcpy(
+                mapped, values, valueCount * sizeof(float));
+        }
+        vkUnmapMemory(device, buffer.memory);
+        return buffer;
+    }
+
+    VkPipeline createComputePipeline(const std::string& path) {
+        VkShaderModule shader = createShaderModule(path);
+        VkPipelineShaderStageCreateInfo stage = {};
+        stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        stage.module = shader;
+        stage.pName = "main";
+        VkComputePipelineCreateInfo createInfo = {};
+        createInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        createInfo.stage = stage;
+        createInfo.layout = iblComputePipelineLayout;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        try {
+            checkVk(
+                vkCreateComputePipelines(
+                    device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &pipeline),
+                "vkCreateComputePipelines(IBL)");
+        } catch (...) {
+            vkDestroyShaderModule(device, shader, nullptr);
+            throw;
+        }
+        vkDestroyShaderModule(device, shader, nullptr);
+        return pipeline;
+    }
+
+    void createIblComputeResources() {
+        std::uint32_t queueCount = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(
+            physicalDevice, &queueCount, nullptr);
+        std::vector<VkQueueFamilyProperties> families(queueCount);
+        vkGetPhysicalDeviceQueueFamilyProperties(
+            physicalDevice, &queueCount, families.data());
+        const bool graphicsQueueSupportsCompute =
+            graphicsFamily < families.size() &&
+            (families[graphicsFamily].queueFlags &
+             VK_QUEUE_COMPUTE_BIT) != 0;
+
+        VkFormatProperties cubeProperties = {};
+        VkFormatProperties lutProperties = {};
+        vkGetPhysicalDeviceFormatProperties(
+            physicalDevice, VK_FORMAT_R16G16B16A16_SFLOAT,
+            &cubeProperties);
+        vkGetPhysicalDeviceFormatProperties(
+            physicalDevice, VK_FORMAT_R8G8_UNORM, &lutProperties);
+        const VkFormatFeatureFlags cubeRequired =
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const VkFormatFeatureFlags lutRequired =
+            VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        iblComputeSupported = graphicsQueueSupportsCompute &&
+            iblExtendedStorageFormatsEnabled &&
+            (cubeProperties.optimalTilingFeatures & cubeRequired) ==
+                cubeRequired &&
+            (lutProperties.optimalTilingFeatures & lutRequired) ==
+                lutRequired;
+        if (!iblComputeSupported) return;
+
+        std::array<VkDescriptorSetLayoutBinding, 2> bindings = {};
+        bindings[0].binding = 0;
+        bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[0].descriptorCount = 1;
+        bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        bindings[1].binding = 1;
+        bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[1].descriptorCount = 1;
+        bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        VkDescriptorSetLayoutCreateInfo layoutInfo = {};
+        layoutInfo.sType =
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        layoutInfo.bindingCount =
+            static_cast<std::uint32_t>(bindings.size());
+        layoutInfo.pBindings = bindings.data();
+        checkVk(
+            vkCreateDescriptorSetLayout(
+                device, &layoutInfo, nullptr,
+                &iblComputeDescriptorSetLayout),
+            "vkCreateDescriptorSetLayout(IBL compute)");
+
+        VkPushConstantRange pushRange = {};
+        pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pushRange.offset = 0;
+        pushRange.size = sizeof(IblPushConstants);
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+        pipelineLayoutInfo.sType =
+            VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pipelineLayoutInfo.setLayoutCount = 1;
+        pipelineLayoutInfo.pSetLayouts = &iblComputeDescriptorSetLayout;
+        pipelineLayoutInfo.pushConstantRangeCount = 1;
+        pipelineLayoutInfo.pPushConstantRanges = &pushRange;
+        checkVk(
+            vkCreatePipelineLayout(
+                device, &pipelineLayoutInfo, nullptr,
+                &iblComputePipelineLayout),
+            "vkCreatePipelineLayout(IBL compute)");
+
+        iblDummyBuffer = createIblStorageBuffer(nullptr, 1);
+        const std::string shaderDir = TFFSEL_SHADER_DIR;
+        irradianceComputePipeline =
+            createComputePipeline(shaderDir + "/irradiance_cube.comp.spv");
+        prefilterComputePipeline =
+            createComputePipeline(shaderDir + "/prefilter_env.comp.spv");
+        brdfComputePipeline =
+            createComputePipeline(shaderDir + "/brdf_lut.comp.spv");
     }
 
     void createLightingDescriptorSetLayout() {
@@ -3004,6 +3266,205 @@ struct VulkanRenderer::Impl {
         return sampler;
     }
 
+    std::unique_ptr<IblGeneration> createEmptyIblGeneration() {
+        auto generation = std::make_unique<IblGeneration>();
+        generation->gpuCompute = iblComputeSupported;
+        generation->irradiance = createIblTextureImage(
+            IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+        generation->prefiltered = createIblTextureImage(
+            ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
+            PREFILTER_MIP_LEVELS, 6,
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+        return generation;
+    }
+
+    std::unique_ptr<IblGeneration> createIblGeneration(
+        const lighting::SkyLight* sky,
+        std::uint64_t revision) {
+        const auto* dome = dynamic_cast<const lighting::SkyDomeLight*>(sky);
+        const auto* cube =
+            dynamic_cast<const lighting::CubemapSkyLight*>(sky);
+        bool computeSkySupported = !sky || dome || cube;
+        if (cube && cube->faceSize() > 0) {
+            const std::uint64_t sourceBytes =
+                std::uint64_t(cube->faceSize()) * cube->faceSize() *
+                6u * 3u * sizeof(float);
+            VkPhysicalDeviceProperties properties = {};
+            vkGetPhysicalDeviceProperties(physicalDevice, &properties);
+            computeSkySupported = computeSkySupported &&
+                sourceBytes <= properties.limits.maxStorageBufferRange;
+        }
+
+        auto generation = std::make_unique<IblGeneration>();
+        generation->revision = revision;
+        generation->gpuCompute = iblComputeSupported && computeSkySupported;
+        if (!generation->gpuCompute) {
+            const lighting::SkyLight* previousBakeSky = gBakeSky;
+            struct BakeSkyRestore {
+                const lighting::SkyLight* previous;
+                ~BakeSkyRestore() { gBakeSky = previous; }
+            } restore{previousBakeSky};
+            gBakeSky = sky;
+            generation->irradiance = createIblTextureFromCpu(
+                makeIrradianceCube_CPUFallback());
+            generation->prefiltered = createIblTextureFromCpu(
+                makePrefilteredCube_CPUFallback());
+            return generation;
+        }
+
+        generation->irradiance = createIblTextureImage(
+            IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+        generation->prefiltered = createIblTextureImage(
+            ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
+            PREFILTER_MIP_LEVELS, 6,
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+        generation->irradiance.computePending = true;
+        generation->prefiltered.computePending = true;
+        generation->constants.meta[1] = cube ? 2.0f : dome ? 1.0f : 0.0f;
+        generation->constants.meta[3] =
+            cube ? static_cast<float>(cube->faceSize()) : 0.0f;
+
+        std::vector<float> sourcePixels;
+        if (cube && cube->faceSize() > 0) {
+            const std::size_t faceValueCount =
+                static_cast<std::size_t>(cube->faceSize()) *
+                cube->faceSize() * 3;
+            sourcePixels.assign(faceValueCount * 6, 0.0f);
+            const auto& faces = cube->faces();
+            for (std::size_t face = 0; face < faces.size(); ++face) {
+                const std::size_t copyCount = std::min(
+                    faceValueCount, faces[face].size());
+                std::copy_n(
+                    faces[face].begin(), copyCount,
+                    sourcePixels.begin() + face * faceValueCount);
+            }
+            const Quat& rotation = cube->rotation;
+            generation->constants.sunDirectionDisc[0] =
+                static_cast<float>(rotation.w);
+            generation->constants.sunDirectionDisc[1] =
+                static_cast<float>(rotation.x);
+            generation->constants.sunDirectionDisc[2] =
+                static_cast<float>(rotation.y);
+            generation->constants.sunDirectionDisc[3] =
+                static_cast<float>(rotation.z);
+            generation->constants.misc[0] =
+                static_cast<float>(cube->intensity);
+        } else if (dome) {
+            generation->constants.sunDirectionDisc[0] =
+                static_cast<float>(dome->sunDirection.x);
+            generation->constants.sunDirectionDisc[1] =
+                static_cast<float>(dome->sunDirection.y);
+            generation->constants.sunDirectionDisc[2] =
+                static_cast<float>(dome->sunDirection.z);
+            generation->constants.sunDirectionDisc[3] =
+                static_cast<float>(dome->sunDiscIntensity);
+            generation->constants.sunColorAngular[0] =
+                static_cast<float>(dome->sunColor.x);
+            generation->constants.sunColorAngular[1] =
+                static_cast<float>(dome->sunColor.y);
+            generation->constants.sunColorAngular[2] =
+                static_cast<float>(dome->sunColor.z);
+            generation->constants.sunColorAngular[3] =
+                static_cast<float>(dome->sunAngularDiameterDeg);
+            generation->constants.zenithShow[0] =
+                static_cast<float>(dome->zenithColor.x);
+            generation->constants.zenithShow[1] =
+                static_cast<float>(dome->zenithColor.y);
+            generation->constants.zenithShow[2] =
+                static_cast<float>(dome->zenithColor.z);
+            generation->constants.zenithShow[3] =
+                dome->showSunDisc ? 1.0f : 0.0f;
+            generation->constants.horizonSharpness[0] =
+                static_cast<float>(dome->horizonColor.x);
+            generation->constants.horizonSharpness[1] =
+                static_cast<float>(dome->horizonColor.y);
+            generation->constants.horizonSharpness[2] =
+                static_cast<float>(dome->horizonColor.z);
+            generation->constants.horizonSharpness[3] =
+                static_cast<float>(dome->horizonSharpness);
+            generation->constants.groundMie[0] =
+                static_cast<float>(dome->groundColor.x);
+            generation->constants.groundMie[1] =
+                static_cast<float>(dome->groundColor.y);
+            generation->constants.groundMie[2] =
+                static_cast<float>(dome->groundColor.z);
+            generation->constants.groundMie[3] =
+                static_cast<float>(dome->mieStrength);
+            generation->constants.misc[0] =
+                static_cast<float>(dome->intensity);
+            generation->constants.misc[1] =
+                dome->autoFromSun ? 1.0f : 0.0f;
+        }
+        generation->skyPixels = createIblStorageBuffer(
+            sourcePixels.empty() ? nullptr : sourcePixels.data(),
+            sourcePixels.size());
+
+        const std::uint32_t setCount =
+            1u + static_cast<std::uint32_t>(PREFILTER_MIP_LEVELS);
+        VkDescriptorPoolSize poolSizes[2] = {};
+        poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        poolSizes[0].descriptorCount = setCount;
+        poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSizes[1].descriptorCount = setCount;
+        VkDescriptorPoolCreateInfo poolInfo = {};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.maxSets = setCount;
+        poolInfo.poolSizeCount = 2;
+        poolInfo.pPoolSizes = poolSizes;
+        checkVk(
+            vkCreateDescriptorPool(
+                device, &poolInfo, nullptr,
+                &generation->computeDescriptorPool),
+            "vkCreateDescriptorPool(IBL generation)");
+        std::vector<VkDescriptorSetLayout> layouts(
+            setCount, iblComputeDescriptorSetLayout);
+        VkDescriptorSetAllocateInfo setAllocation = {};
+        setAllocation.sType =
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        setAllocation.descriptorPool = generation->computeDescriptorPool;
+        setAllocation.descriptorSetCount = setCount;
+        setAllocation.pSetLayouts = layouts.data();
+        generation->computeDescriptorSets.resize(setCount);
+        checkVk(
+            vkAllocateDescriptorSets(
+                device, &setAllocation,
+                generation->computeDescriptorSets.data()),
+            "vkAllocateDescriptorSets(IBL generation)");
+
+        VkDescriptorBufferInfo sourceInfo = {};
+        sourceInfo.buffer = generation->skyPixels.handle;
+        sourceInfo.offset = 0;
+        sourceInfo.range = generation->skyPixels.size;
+        for (std::uint32_t setIndex = 0; setIndex < setCount; ++setIndex) {
+            const VkImageView storageView = setIndex == 0
+                ? generation->irradiance.storageViews[0]
+                : generation->prefiltered.storageViews[setIndex - 1];
+            VkDescriptorImageInfo imageInfo = {};
+            imageInfo.imageView = storageView;
+            imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            VkWriteDescriptorSet writes[2] = {};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet =
+                generation->computeDescriptorSets[setIndex];
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            writes[0].pImageInfo = &imageInfo;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet =
+                generation->computeDescriptorSets[setIndex];
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[1].pBufferInfo = &sourceInfo;
+            vkUpdateDescriptorSets(
+                device, 2, writes, 0, nullptr);
+        }
+        return generation;
+    }
+
     void createMaterialTextures() {
         TextureUploadData normal;
         normal.format = VK_FORMAT_R8G8B8A8_UNORM;
@@ -3059,10 +3520,60 @@ struct VulkanRenderer::Impl {
         }
         cubeAlphaMask = createSampledImage(mask);
 
-        irradianceCube = createSampledImage(makeIrradianceCube());
-        prefilteredEnvironment =
-            createSampledImage(makePrefilteredCube());
-        brdfLookup = createSampledImage(makeBrdfLut());
+        activeIbl = createEmptyIblGeneration();
+        if (iblComputeSupported) {
+            brdfLookup = createIblTextureImage(
+                BRDF_LUT_SIZE, BRDF_LUT_SIZE, 1, 1,
+                VK_FORMAT_R8G8_UNORM, false, true);
+            brdfComputePending = true;
+            VkDescriptorPoolSize poolSizes[2] = {};
+            poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            poolSizes[0].descriptorCount = 1;
+            poolSizes[1].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            poolSizes[1].descriptorCount = 1;
+            VkDescriptorPoolCreateInfo poolInfo = {};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            poolInfo.maxSets = 1;
+            poolInfo.poolSizeCount = 2;
+            poolInfo.pPoolSizes = poolSizes;
+            checkVk(
+                vkCreateDescriptorPool(
+                    device, &poolInfo, nullptr, &iblBrdfDescriptorPool),
+                "vkCreateDescriptorPool(IBL BRDF)");
+            VkDescriptorSetAllocateInfo setAllocation = {};
+            setAllocation.sType =
+                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            setAllocation.descriptorPool = iblBrdfDescriptorPool;
+            setAllocation.descriptorSetCount = 1;
+            setAllocation.pSetLayouts = &iblComputeDescriptorSetLayout;
+            checkVk(
+                vkAllocateDescriptorSets(
+                    device, &setAllocation, &iblBrdfDescriptorSet),
+                "vkAllocateDescriptorSets(IBL BRDF)");
+            VkDescriptorImageInfo imageInfo = {};
+            imageInfo.imageView = brdfLookup.storageViews[0];
+            imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            VkDescriptorBufferInfo bufferInfo = {};
+            bufferInfo.buffer = iblDummyBuffer.handle;
+            bufferInfo.range = iblDummyBuffer.size;
+            VkWriteDescriptorSet writes[2] = {};
+            writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[0].dstSet = iblBrdfDescriptorSet;
+            writes[0].dstBinding = 0;
+            writes[0].descriptorCount = 1;
+            writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            writes[0].pImageInfo = &imageInfo;
+            writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[1].dstSet = iblBrdfDescriptorSet;
+            writes[1].dstBinding = 1;
+            writes[1].descriptorCount = 1;
+            writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[1].pBufferInfo = &bufferInfo;
+            vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        } else {
+            brdfLookup.sampled = createSampledImage(
+                makeBrdfLut_CPUFallback());
+        }
 
         surfaceMapSampler = createMaterialSampler(
             VK_SAMPLER_ADDRESS_MODE_REPEAT, 7.0f,
@@ -3089,6 +3600,242 @@ struct VulkanRenderer::Impl {
             vkFreeMemory(device, image.memory, nullptr);
             image.memory = VK_NULL_HANDLE;
         }
+    }
+
+    IblTexture createIblTextureImage(
+        std::uint32_t width,
+        std::uint32_t height,
+        std::uint32_t mipLevels,
+        std::uint32_t layers,
+        VkFormat format,
+        bool cube,
+        bool storage) {
+        IblTexture result;
+        VkImageCreateInfo imageInfo = {};
+        imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        imageInfo.flags = cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+        imageInfo.imageType = VK_IMAGE_TYPE_2D;
+        imageInfo.extent = {width, height, 1};
+        imageInfo.mipLevels = mipLevels;
+        imageInfo.arrayLayers = layers;
+        imageInfo.format = format;
+        imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+        imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        imageInfo.usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+            (storage
+                ? VK_IMAGE_USAGE_STORAGE_BIT
+                : VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+        imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(
+            vkCreateImage(
+                device, &imageInfo, nullptr, &result.sampled.image),
+            "vkCreateImage(IBL)");
+        VkMemoryRequirements requirements = {};
+        vkGetImageMemoryRequirements(
+            device, result.sampled.image, &requirements);
+        VkMemoryAllocateInfo allocation = {};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        checkVk(
+            vkAllocateMemory(
+                device, &allocation, nullptr, &result.sampled.memory),
+            "vkAllocateMemory(IBL)");
+        checkVk(
+            vkBindImageMemory(
+                device, result.sampled.image, result.sampled.memory, 0),
+            "vkBindImageMemory(IBL)");
+
+        VkImageViewCreateInfo viewInfo = {};
+        viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        viewInfo.image = result.sampled.image;
+        viewInfo.viewType = cube
+            ? VK_IMAGE_VIEW_TYPE_CUBE
+            : VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format = format;
+        viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel = 0;
+        viewInfo.subresourceRange.levelCount = mipLevels;
+        viewInfo.subresourceRange.baseArrayLayer = 0;
+        viewInfo.subresourceRange.layerCount = layers;
+        checkVk(
+            vkCreateImageView(
+                device, &viewInfo, nullptr, &result.sampled.view),
+            "vkCreateImageView(IBL sampled)");
+
+        if (storage) {
+            result.storageViews.reserve(mipLevels);
+            for (std::uint32_t mip = 0; mip < mipLevels; ++mip) {
+                VkImageViewCreateInfo storageViewInfo = {};
+                storageViewInfo.sType =
+                    VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+                storageViewInfo.image = result.sampled.image;
+                storageViewInfo.viewType = cube
+                    ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
+                    : VK_IMAGE_VIEW_TYPE_2D;
+                storageViewInfo.format = format;
+                storageViewInfo.subresourceRange.aspectMask =
+                    VK_IMAGE_ASPECT_COLOR_BIT;
+                storageViewInfo.subresourceRange.baseMipLevel = mip;
+                storageViewInfo.subresourceRange.levelCount = 1;
+                storageViewInfo.subresourceRange.baseArrayLayer = 0;
+                storageViewInfo.subresourceRange.layerCount = layers;
+                VkImageView storageView = VK_NULL_HANDLE;
+                checkVk(
+                    vkCreateImageView(
+                        device, &storageViewInfo, nullptr, &storageView),
+                    "vkCreateImageView(IBL storage)");
+                result.storageViews.push_back(storageView);
+            }
+        }
+        return result;
+    }
+
+    IblTexture createIblTextureFromCpu(
+        const TextureUploadData& texture) {
+        IblTexture result = createIblTextureImage(
+            texture.width, texture.height, texture.mipLevels,
+            texture.layers, texture.format, texture.cube, false);
+        VkBufferCreateInfo stagingInfo = {};
+        stagingInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        stagingInfo.size = static_cast<VkDeviceSize>(texture.pixels.size());
+        stagingInfo.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+        stagingInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(
+            vkCreateBuffer(
+                device, &stagingInfo, nullptr, &result.stagingBuffer),
+            "vkCreateBuffer(IBL staging)");
+        VkMemoryRequirements requirements = {};
+        vkGetBufferMemoryRequirements(
+            device, result.stagingBuffer, &requirements);
+        VkMemoryAllocateInfo allocation = {};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        checkVk(
+            vkAllocateMemory(
+                device, &allocation, nullptr, &result.stagingMemory),
+            "vkAllocateMemory(IBL staging)");
+        checkVk(
+            vkBindBufferMemory(
+                device, result.stagingBuffer, result.stagingMemory, 0),
+            "vkBindBufferMemory(IBL staging)");
+        void* mapped = nullptr;
+        checkVk(
+            vkMapMemory(
+                device, result.stagingMemory, 0,
+                static_cast<VkDeviceSize>(texture.pixels.size()),
+                0, &mapped),
+            "vkMapMemory(IBL staging)");
+        std::memcpy(mapped, texture.pixels.data(), texture.pixels.size());
+        vkUnmapMemory(device, result.stagingMemory);
+        result.uploadRegions = texture.regions;
+        result.uploadPending = true;
+        return result;
+    }
+
+    void destroyIblTexture(IblTexture& texture) {
+        for (VkImageView& view : texture.storageViews) {
+            if (view != VK_NULL_HANDLE) {
+                vkDestroyImageView(device, view, nullptr);
+                view = VK_NULL_HANDLE;
+            }
+        }
+        texture.storageViews.clear();
+        destroySampledImage(texture.sampled);
+        if (texture.stagingBuffer != VK_NULL_HANDLE) {
+            vkDestroyBuffer(device, texture.stagingBuffer, nullptr);
+            texture.stagingBuffer = VK_NULL_HANDLE;
+        }
+        if (texture.stagingMemory != VK_NULL_HANDLE) {
+            vkFreeMemory(device, texture.stagingMemory, nullptr);
+            texture.stagingMemory = VK_NULL_HANDLE;
+        }
+        texture.uploadRegions.clear();
+        texture.uploadPending = false;
+        texture.computePending = false;
+    }
+
+    void destroyIblGeneration(IblGeneration& generation) {
+        if (generation.computeDescriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(
+                device, generation.computeDescriptorPool, nullptr);
+            generation.computeDescriptorPool = VK_NULL_HANDLE;
+        }
+        destroyIblTexture(generation.irradiance);
+        destroyIblTexture(generation.prefiltered);
+        destroyBuffer(generation.skyPixels);
+    }
+
+    void recordIblUpload(
+        VkCommandBuffer commandBuffer,
+        IblTexture& texture) {
+        VkImageMemoryBarrier toTransfer = {};
+        toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toTransfer.srcAccessMask = 0;
+        toTransfer.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toTransfer.image = texture.sampled.image;
+        toTransfer.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        toTransfer.subresourceRange.baseMipLevel = 0;
+        toTransfer.subresourceRange.levelCount =
+            static_cast<std::uint32_t>(texture.uploadRegions.empty() ? 1 :
+                texture.storageViews.size());
+        if (texture.uploadRegions.size() > 0) {
+            std::uint32_t maxMip = 0;
+            std::uint32_t maxLayer = 0;
+            for (const VkBufferImageCopy& region : texture.uploadRegions) {
+                maxMip = std::max(
+                    maxMip, region.imageSubresource.mipLevel);
+                maxLayer = std::max(
+                    maxLayer,
+                    region.imageSubresource.baseArrayLayer +
+                        region.imageSubresource.layerCount - 1);
+            }
+            toTransfer.subresourceRange.levelCount = maxMip + 1;
+            toTransfer.subresourceRange.baseArrayLayer = 0;
+            toTransfer.subresourceRange.layerCount = maxLayer + 1;
+        } else {
+            toTransfer.subresourceRange.baseArrayLayer = 0;
+            toTransfer.subresourceRange.layerCount = 1;
+        }
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &toTransfer);
+        vkCmdCopyBufferToImage(
+            commandBuffer,
+            texture.stagingBuffer,
+            texture.sampled.image,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            static_cast<std::uint32_t>(texture.uploadRegions.size()),
+            texture.uploadRegions.data());
+        VkImageMemoryBarrier toShader = toTransfer;
+        toShader.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        toShader.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &toShader);
+
+        deferredStaging[currentFrame].push_back(
+            {texture.stagingBuffer, texture.stagingMemory});
+        texture.stagingBuffer = VK_NULL_HANDLE;
+        texture.stagingMemory = VK_NULL_HANDLE;
+        texture.uploadPending = false;
     }
 
     Buffer createVertexBuffer(const std::vector<Vertex>& vertices) {
@@ -3200,11 +3947,11 @@ struct VulkanRenderer::Impl {
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {surfaceMapSampler, wallAoMap.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {environmentMapSampler, irradianceCube.view,
+                {environmentMapSampler, activeIbl->irradiance.sampled.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {environmentMapSampler, prefilteredEnvironment.view,
+                {environmentMapSampler, activeIbl->prefiltered.sampled.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {brdfLutSampler, brdfLookup.view,
+                {brdfLutSampler, brdfLookup.sampled.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {surfaceMapSampler, cubeAlphaMask.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
@@ -3229,6 +3976,7 @@ struct VulkanRenderer::Impl {
             vkUpdateDescriptorSets(
                 device, static_cast<std::uint32_t>(writes.size()),
                 writes.data(), 0, nullptr);
+            frameIbl[i] = activeIbl.get();
         }
     }
 
@@ -3319,45 +4067,259 @@ struct VulkanRenderer::Impl {
     }
 
     // ---- environment (sky light) baking -----------------------------------
-    // The irradiance / prefiltered cubes are baked from the lab Environment's
-    // SkyLight. With no sky light they are black: no ambient light at all.
+    void bindIblGenerationForFrame(std::size_t frameIndex) {
+        if (frameIbl[frameIndex] == activeIbl.get()) return;
+        const VkDescriptorImageInfo imageInfos[2] = {
+            {environmentMapSampler,
+             activeIbl->irradiance.sampled.view,
+             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {environmentMapSampler,
+             activeIbl->prefiltered.sampled.view,
+             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
+        };
+        VkWriteDescriptorSet writes[2] = {};
+        for (std::size_t i = 0; i < 2; ++i) {
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = lightingDescriptorSets[frameIndex];
+            writes[i].dstBinding = static_cast<std::uint32_t>(3 + i);
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType =
+                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &imageInfos[i];
+        }
+        vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        frameIbl[frameIndex] = activeIbl.get();
+    }
+
+    void collectRetiredIbl() {
+        auto generation = retiredIbl.begin();
+        while (generation != retiredIbl.end()) {
+            const bool referenced = std::any_of(
+                frameIbl.begin(), frameIbl.end(),
+                [&generation](const IblGeneration* frameGeneration) {
+                    return frameGeneration == generation->get();
+                });
+            if (referenced) {
+                ++generation;
+                continue;
+            }
+            destroyIblGeneration(**generation);
+            generation = retiredIbl.erase(generation);
+        }
+    }
+
     void refreshEnvironment(const Scene& scene) {
         const lighting::Environment& environment =
             scene.environment(TestMap::OpenLighting);
         const std::uint64_t revision = environment.skyRevision();
-        if (environmentBaked && environmentSkyRevision == revision) return;
-
-        checkVk(vkDeviceWaitIdle(device), "vkDeviceWaitIdle(environment)");
-        destroySampledImage(irradianceCube);
-        destroySampledImage(prefilteredEnvironment);
-        gBakeSky = environment.hasSky() ? environment.skyLight() : nullptr;
-        irradianceCube = createSampledImage(makeIrradianceCube());
-        prefilteredEnvironment = createSampledImage(makePrefilteredCube());
-        gBakeSky = nullptr;
-
-        for (std::size_t i = 0; i < lightingDescriptorSets.size(); ++i) {
-            const VkDescriptorImageInfo imageInfos[2] = {
-                {environmentMapSampler, irradianceCube.view,
-                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                {environmentMapSampler, prefilteredEnvironment.view,
-                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
-            };
-            std::array<VkWriteDescriptorSet, 2> writes = {};
-            for (std::size_t k = 0; k < 2; ++k) {
-                writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                writes[k].dstSet = lightingDescriptorSets[i];
-                writes[k].dstBinding = static_cast<std::uint32_t>(3 + k);
-                writes[k].descriptorCount = 1;
-                writes[k].descriptorType =
-                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                writes[k].pImageInfo = &imageInfos[k];
+        if (!environmentBaked || environmentSkyRevision != revision) {
+            const lighting::SkyLight* sky = environment.hasSky()
+                ? environment.skyLight()
+                : nullptr;
+            std::unique_ptr<IblGeneration> generation =
+                createIblGeneration(sky, revision);
+            if (activeIbl) {
+                activeIbl->retired = true;
+                retiredIbl.push_back(std::move(activeIbl));
             }
-            vkUpdateDescriptorSets(
-                device, static_cast<std::uint32_t>(writes.size()),
-                writes.data(), 0, nullptr);
+            activeIbl = std::move(generation);
+            environmentBaked = true;
+            environmentSkyRevision = revision;
         }
-        environmentBaked = true;
-        environmentSkyRevision = revision;
+        bindIblGenerationForFrame(currentFrame);
+        collectRetiredIbl();
+    }
+
+    void recordIblCompute(
+        VkCommandBuffer commandBuffer,
+        IblGeneration& generation) {
+        VkImageMemoryBarrier toCompute[2] = {};
+        const IblTexture* textures[2] = {
+            &generation.irradiance, &generation.prefiltered
+        };
+        for (std::size_t i = 0; i < 2; ++i) {
+            VkImageMemoryBarrier& barrier = toCompute[i];
+            barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            barrier.srcAccessMask = 0;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.image = textures[i]->sampled.image;
+            barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            barrier.subresourceRange.baseMipLevel = 0;
+            barrier.subresourceRange.levelCount = i == 0
+                ? 1u
+                : static_cast<std::uint32_t>(PREFILTER_MIP_LEVELS);
+            barrier.subresourceRange.baseArrayLayer = 0;
+            barrier.subresourceRange.layerCount = 6;
+        }
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, 2, toCompute);
+
+        vkCmdBindPipeline(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            irradianceComputePipeline);
+        vkCmdBindDescriptorSets(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            iblComputePipelineLayout,
+            0, 1, &generation.computeDescriptorSets[0], 0, nullptr);
+        IblPushConstants constants = generation.constants;
+        constants.meta[0] = 0.0f;
+        constants.meta[2] = static_cast<float>(IRRADIANCE_MAP_SIZE);
+        constants.sampleData[2] = 32.0f;
+        vkCmdPushConstants(
+            commandBuffer,
+            iblComputePipelineLayout,
+            VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(constants), &constants);
+        vkCmdDispatch(
+            commandBuffer,
+            (IRRADIANCE_MAP_SIZE + 7u) / 8u,
+            (IRRADIANCE_MAP_SIZE + 7u) / 8u,
+            6);
+
+        vkCmdBindPipeline(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            prefilterComputePipeline);
+        for (std::uint32_t mip = 0; mip < PREFILTER_MIP_LEVELS; ++mip) {
+            const std::uint32_t size =
+                std::max(1u, ENVIRONMENT_MAP_SIZE >> mip);
+            constants = generation.constants;
+            constants.meta[0] = 1.0f;
+            constants.meta[2] = static_cast<float>(size);
+            constants.sampleData[0] = static_cast<float>(mip);
+            constants.sampleData[1] = static_cast<float>(mip) /
+                static_cast<float>(PREFILTER_MIP_LEVELS - 1);
+            constants.sampleData[2] = 24.0f;
+            const VkDescriptorSet set =
+                generation.computeDescriptorSets[mip + 1];
+            vkCmdBindDescriptorSets(
+                commandBuffer,
+                VK_PIPELINE_BIND_POINT_COMPUTE,
+                iblComputePipelineLayout,
+                0, 1, &set, 0, nullptr);
+            vkCmdPushConstants(
+                commandBuffer,
+                iblComputePipelineLayout,
+                VK_SHADER_STAGE_COMPUTE_BIT,
+                0, sizeof(constants), &constants);
+            vkCmdDispatch(
+                commandBuffer, (size + 7u) / 8u,
+                (size + 7u) / 8u, 6);
+        }
+
+        VkImageMemoryBarrier toFragment[2] = {};
+        for (std::size_t i = 0; i < 2; ++i) {
+            toFragment[i] = toCompute[i];
+            toFragment[i].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            toFragment[i].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            toFragment[i].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+            toFragment[i].newLayout =
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, 2, toFragment);
+        generation.irradiance.computePending = false;
+        generation.prefiltered.computePending = false;
+    }
+
+    void recordBrdfCompute(VkCommandBuffer commandBuffer) {
+        VkImageMemoryBarrier toCompute = {};
+        toCompute.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        toCompute.srcAccessMask = 0;
+        toCompute.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        toCompute.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        toCompute.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        toCompute.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toCompute.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        toCompute.image = brdfLookup.sampled.image;
+        toCompute.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        toCompute.subresourceRange.levelCount = 1;
+        toCompute.subresourceRange.layerCount = 1;
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &toCompute);
+
+        vkCmdBindPipeline(
+            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+            brdfComputePipeline);
+        vkCmdBindDescriptorSets(
+            commandBuffer,
+            VK_PIPELINE_BIND_POINT_COMPUTE,
+            iblComputePipelineLayout,
+            0, 1, &iblBrdfDescriptorSet, 0, nullptr);
+        IblPushConstants constants = {};
+        constants.meta[0] = 2.0f;
+        constants.meta[2] = static_cast<float>(BRDF_LUT_SIZE);
+        vkCmdPushConstants(
+            commandBuffer,
+            iblComputePipelineLayout,
+            VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(constants), &constants);
+        vkCmdDispatch(
+            commandBuffer,
+            (BRDF_LUT_SIZE + 7u) / 8u,
+            (BRDF_LUT_SIZE + 7u) / 8u,
+            1);
+
+        VkImageMemoryBarrier toFragment = toCompute;
+        toFragment.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        toFragment.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        toFragment.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
+        toFragment.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        vkCmdPipelineBarrier(
+            commandBuffer,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            0, 0, nullptr, 0, nullptr, 1, &toFragment);
+        brdfComputePending = false;
+    }
+
+    void recordPendingIblWork(VkCommandBuffer commandBuffer) {
+        if (brdfComputePending) {
+            recordBrdfCompute(commandBuffer);
+        } else if (brdfLookup.uploadPending) {
+            recordIblUpload(commandBuffer, brdfLookup);
+        }
+
+        if (!activeIbl) return;
+        if (activeIbl->gpuCompute &&
+            activeIbl->irradiance.computePending) {
+            recordIblCompute(commandBuffer, *activeIbl);
+        } else {
+            if (activeIbl->irradiance.uploadPending) {
+                recordIblUpload(commandBuffer, activeIbl->irradiance);
+            }
+            if (activeIbl->prefiltered.uploadPending) {
+                recordIblUpload(commandBuffer, activeIbl->prefiltered);
+            }
+        }
+    }
+
+    void releaseDeferredStaging(std::size_t frameIndex) {
+        for (const DeferredStaging& staging :
+             deferredStaging[frameIndex]) {
+            if (staging.buffer != VK_NULL_HANDLE) {
+                vkDestroyBuffer(device, staging.buffer, nullptr);
+            }
+            if (staging.memory != VK_NULL_HANDLE) {
+                vkFreeMemory(device, staging.memory, nullptr);
+            }
+        }
+        deferredStaging[frameIndex].clear();
     }
 
     // ---- virtual (cluster LOD) terrain ------------------------------------
@@ -5627,6 +6589,10 @@ struct VulkanRenderer::Impl {
                 commandBuffer, queryPool, 0, GPU_TIMESTAMP_COUNT);
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
+        recordPendingIblWork(commandBuffer);
+        if (queryPool != VK_NULL_HANDLE) {
+            writeTimestamp(commandBuffer, currentFrame, 1);
+        }
         prepareTaauHistory(commandBuffer);
 
         VkClearValue clearValues[3] = {};
@@ -5967,7 +6933,7 @@ struct VulkanRenderer::Impl {
 
         vkCmdEndRenderPass(commandBuffer);
         endDebugLabel(commandBuffer);
-        writeTimestamp(commandBuffer, currentFrame, 1);
+        writeTimestamp(commandBuffer, currentFrame, 2);
 
         // Paso A: Acumulación TAAU (ping-pong a 2568x1448)
         // Lee sceneColorTargets[imageIndex], sceneVelocityTargets[imageIndex] y taauHistory[readIdx]
@@ -5976,7 +6942,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, imageIndex, readIdx, writeIdx,
             jitterX, jitterY, previousJitterX, previousJitterY);
 
-        writeTimestamp(commandBuffer, currentFrame, 2);
+        writeTimestamp(commandBuffer, currentFrame, 3);
         const bool usePostFx =
             taauDebugMode == 0u && !postFxPasses.empty();
         if (usePostFx) {
@@ -6054,7 +7020,7 @@ struct VulkanRenderer::Impl {
         }
         vkCmdEndRenderPass(commandBuffer);
         endDebugLabel(commandBuffer);
-        writeTimestamp(commandBuffer, currentFrame, 3);
+        writeTimestamp(commandBuffer, currentFrame, 4);
         uploadPrevMvps(currentFrame, framePrevMvps);
         checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     }
@@ -6116,6 +7082,7 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
             "vkWaitForFences");
+        releaseDeferredStaging(currentFrame);
         collectGpuTimings(currentFrame);
 
         std::uint32_t imageIndex = 0;

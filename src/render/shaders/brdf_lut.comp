@@ -1,0 +1,73 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0, rg8) uniform writeonly image2D outputLut;
+layout(set = 0, binding = 1, std430) readonly buffer UnusedSource {
+    float values[];
+} unusedSource;
+
+layout(push_constant) uniform IblPushConstants {
+    vec4 meta;
+    vec4 sampleData;
+    vec4 sunDirectionDisc;
+    vec4 sunColorAngular;
+    vec4 zenithShow;
+    vec4 horizonSharpness;
+    vec4 groundMie;
+    vec4 misc;
+} pc;
+
+const float PI = 3.14159265358979323846;
+const int SAMPLE_COUNT = 64;
+
+void main() {
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(outputLut);
+    if (pixel.x >= size.x || pixel.y >= size.y) return;
+
+    float roughness = (float(pixel.y) + 0.5) / float(size.y);
+    float alpha = roughness * roughness;
+    float alphaSquared = alpha * alpha;
+    float normalView = (float(pixel.x) + 0.5) / float(size.x);
+    vec3 view = vec3(
+        sqrt(max(0.0, 1.0 - normalView * normalView)),
+        0.0,
+        normalView);
+    float scaleTerm = 0.0;
+    float biasTerm = 0.0;
+    for (int i = 0; i < SAMPLE_COUNT; ++i) {
+        float xiX = (float(i) + 0.5) / float(SAMPLE_COUNT);
+        float xiY = fract(float(i) * 0.618033989);
+        float angle = 2.0 * PI * xiX;
+        float cosTheta = sqrt(
+            (1.0 - xiY) /
+            (1.0 + (alphaSquared - 1.0) * xiY));
+        float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+        vec3 halfVector = vec3(
+            sinTheta * cos(angle),
+            sinTheta * sin(angle),
+            cosTheta);
+        float viewHalf = max(dot(view, halfVector), 0.0);
+        vec3 light = halfVector * (2.0 * viewHalf) - view;
+        float normalLight = max(light.z, 0.0);
+        float normalHalf = max(halfVector.z, 0.0);
+        if (normalLight <= 0.0 || normalHalf <= 0.0) continue;
+
+        float geometryK = alpha * 0.5;
+        float geometryView = normalView /
+            max(normalView * (1.0 - geometryK) + geometryK, 1e-5);
+        float geometryLight = normalLight /
+            max(normalLight * (1.0 - geometryK) + geometryK, 1e-5);
+        float geometry = geometryView * geometryLight;
+        float visibility = geometry * viewHalf /
+            max(normalHalf * normalView, 1e-5);
+        float fresnel = pow(1.0 - viewHalf, 5.0);
+        scaleTerm += (1.0 - fresnel) * visibility;
+        biasTerm += fresnel * visibility;
+    }
+    imageStore(outputLut, pixel, vec4(
+        clamp(scaleTerm / float(SAMPLE_COUNT), 0.0, 1.0),
+        clamp(biasTerm / float(SAMPLE_COUNT), 0.0, 1.0),
+        0.0,
+        1.0));
+}
