@@ -13,6 +13,7 @@
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
 #include "lighting/Environment.h"
+#include "modules/postprocess/PostProcess.h"
 
 #include <algorithm>
 #include <array>
@@ -1914,6 +1915,21 @@ struct VulkanRenderer::Impl {
         VkImageView view = VK_NULL_HANDLE;
     };
 
+    struct PostFxTarget {
+        VkExtent2D extent = {};
+        std::vector<ColorTarget> frames;
+    };
+
+    struct PostFxPass {
+        postfx::PassDesc desc;
+        std::uint32_t descriptorBindingCount = 0;
+        VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
+        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
+        VkPipeline pipeline = VK_NULL_HANDLE;
+        std::vector<VkFramebuffer> framebuffers;
+        std::vector<VkDescriptorSet> descriptorSets;
+    };
+
     struct SampledImage {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -1958,6 +1974,9 @@ struct VulkanRenderer::Impl {
     std::vector<ColorTarget> sceneColorTargets;
     std::vector<ColorTarget> sceneVelocityTargets;
     std::array<ColorTarget, 2> taauHistory;
+    postfx::PostProcessStack postProcessStack;
+    std::unordered_map<std::string, PostFxTarget> postFxTargets;
+    std::vector<PostFxPass> postFxPasses;
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkFramebuffer> fxaaFramebuffers;
     std::array<VkFramebuffer, 2> taauFramebuffers = {};
@@ -1999,6 +2018,7 @@ struct VulkanRenderer::Impl {
     std::vector<VkDescriptorSet> taauDescriptorSets;
     VkPipelineLayout taauPipelineLayout = VK_NULL_HANDLE;
     VkSampler taauSampler = VK_NULL_HANDLE;
+    VkDescriptorPool postFxDescriptorPool = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline roomPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPipeline = VK_NULL_HANDLE;
@@ -3887,6 +3907,7 @@ struct VulkanRenderer::Impl {
         createDepthTargets();
         createFramebuffers();
         createTaauFramebuffers();
+        createPostFxResources();
         createFxaaDescriptorSets();
         createTaauDescriptorSets();
         createPipelines();
@@ -4025,15 +4046,285 @@ struct VulkanRenderer::Impl {
         }
     }
 
+    VkImageView postFxInputView(
+        const std::string& name,
+        std::size_t imageIndex,
+        std::size_t frameIndex,
+        std::uint32_t historyIndex) const {
+        if (name == "taauRaw") {
+            return taauHistory[historyIndex].view;
+        }
+        if (name == "depth") {
+            return depthTargets[imageIndex].sampledView;
+        }
+        const auto target = name == "sceneColor"
+            ? postFxTargets.find("postfxInput")
+            : postFxTargets.find(name);
+        if (target == postFxTargets.end() ||
+            frameIndex >= target->second.frames.size()) {
+            throw std::runtime_error(
+                "Unknown postprocess input resource: " + name);
+        }
+        return target->second.frames[frameIndex].view;
+    }
+
+    void createPostFxResources() {
+        postFxTargets.clear();
+        postFxPasses.clear();
+
+        PostFxPass cropPass;
+        cropPass.desc.name = "crop_taau";
+        cropPass.desc.shader = "crop_taau.frag";
+        cropPass.desc.inputs = {"taauRaw"};
+        cropPass.desc.output = "postfxInput";
+        cropPass.desc.resolutionScale = 1.0f;
+        postFxPasses.push_back(std::move(cropPass));
+        for (postfx::PassDesc& desc : postProcessStack.buildPassList()) {
+            PostFxPass pass;
+            pass.desc = std::move(desc);
+            postFxPasses.push_back(std::move(pass));
+        }
+        if (postFxPasses.empty()) {
+            throw std::runtime_error("Postprocess pass list is empty");
+        }
+
+        std::unordered_map<std::string, VkExtent2D> targetExtents;
+        for (const PostFxPass& pass : postFxPasses) {
+            const float scale = pass.desc.resolutionScale;
+            if (!std::isfinite(scale) || scale <= 0.0f || scale > 1.0f ||
+                pass.desc.output.empty() || pass.desc.inputs.empty() ||
+                pass.desc.pushCount < 0 ||
+                pass.desc.pushCount >
+                    static_cast<int>(pass.desc.push.size())) {
+                throw std::runtime_error(
+                    "Invalid postprocess pass description: " + pass.desc.name);
+            }
+            const VkExtent2D targetExtent = {
+                std::max(
+                    1u,
+                    static_cast<std::uint32_t>(
+                        std::ceil(static_cast<double>(extent.width) * scale))),
+                std::max(
+                    1u,
+                    static_cast<std::uint32_t>(
+                        std::ceil(static_cast<double>(extent.height) * scale)))
+            };
+            const auto inserted =
+                targetExtents.emplace(pass.desc.output, targetExtent);
+            if (!inserted.second &&
+                (inserted.first->second.width != targetExtent.width ||
+                 inserted.first->second.height != targetExtent.height)) {
+                throw std::runtime_error(
+                    "Postprocess output has inconsistent resolutions: " +
+                    pass.desc.output);
+            }
+        }
+
+        for (const auto& entry : targetExtents) {
+            PostFxTarget& target = postFxTargets[entry.first];
+            target.extent = entry.second;
+            target.frames.resize(MAX_FRAMES_IN_FLIGHT);
+            for (ColorTarget& frame : target.frames) {
+                createColorTarget(
+                    frame, target.extent, sceneColorFormat,
+                    entry.first.c_str());
+            }
+        }
+
+        std::uint32_t descriptorTotal = 0;
+        std::uint32_t descriptorSetTotal = 0;
+        for (PostFxPass& pass : postFxPasses) {
+            pass.descriptorBindingCount =
+                pass.desc.shader == "composite.frag"
+                    ? 3u
+                    : static_cast<std::uint32_t>(pass.desc.inputs.size());
+            if (pass.descriptorBindingCount == 0 ||
+                pass.descriptorBindingCount > 3) {
+                throw std::runtime_error(
+                    "Unsupported postprocess input count in pass: " +
+                    pass.desc.name);
+            }
+            if (pass.desc.inputs.size() > pass.descriptorBindingCount) {
+                throw std::runtime_error(
+                    "Postprocess pass has more inputs than shader bindings: " +
+                    pass.desc.name);
+            }
+
+            std::array<VkDescriptorSetLayoutBinding, 3> bindings = {};
+            for (std::uint32_t binding = 0;
+                 binding < pass.descriptorBindingCount;
+                 ++binding) {
+                bindings[binding].binding = binding;
+                bindings[binding].descriptorType =
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                bindings[binding].descriptorCount = 1;
+                bindings[binding].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo descriptorLayoutInfo = {};
+            descriptorLayoutInfo.sType =
+                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            descriptorLayoutInfo.bindingCount = pass.descriptorBindingCount;
+            descriptorLayoutInfo.pBindings = bindings.data();
+            checkVk(
+                vkCreateDescriptorSetLayout(
+                    device, &descriptorLayoutInfo, nullptr,
+                    &pass.descriptorSetLayout),
+                "vkCreateDescriptorSetLayout(postprocess)");
+
+            VkPipelineLayoutCreateInfo pipelineLayoutInfo = {};
+            pipelineLayoutInfo.sType =
+                VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            pipelineLayoutInfo.setLayoutCount = 1;
+            pipelineLayoutInfo.pSetLayouts = &pass.descriptorSetLayout;
+            VkPushConstantRange pushRange = {};
+            pushRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+            pushRange.offset = 0;
+            pushRange.size = static_cast<std::uint32_t>(
+                pass.desc.pushCount * sizeof(float));
+            if (pushRange.size > 0) {
+                pipelineLayoutInfo.pushConstantRangeCount = 1;
+                pipelineLayoutInfo.pPushConstantRanges = &pushRange;
+            }
+            checkVk(
+                vkCreatePipelineLayout(
+                    device, &pipelineLayoutInfo, nullptr,
+                    &pass.pipelineLayout),
+                "vkCreatePipelineLayout(postprocess)");
+
+            const std::uint32_t setVariants =
+                pass.desc.name == "crop_taau" ? 2u : 1u;
+            const std::uint32_t imageFrameCount =
+                static_cast<std::uint32_t>(
+                    swapchainImages.size() * MAX_FRAMES_IN_FLIGHT);
+            descriptorTotal += pass.descriptorBindingCount *
+                imageFrameCount * setVariants;
+            descriptorSetTotal += imageFrameCount * setVariants;
+        }
+
+        VkDescriptorPoolSize poolSize = {};
+        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        poolSize.descriptorCount = descriptorTotal;
+        VkDescriptorPoolCreateInfo poolInfo = {};
+        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        poolInfo.maxSets = descriptorSetTotal;
+        poolInfo.poolSizeCount = 1;
+        poolInfo.pPoolSizes = &poolSize;
+        checkVk(
+            vkCreateDescriptorPool(
+                device, &poolInfo, nullptr, &postFxDescriptorPool),
+            "vkCreateDescriptorPool(postprocess)");
+
+        for (PostFxPass& pass : postFxPasses) {
+            const auto output = postFxTargets.find(pass.desc.output);
+            if (output == postFxTargets.end()) {
+                throw std::runtime_error(
+                    "Postprocess pass has no output target: " +
+                    pass.desc.output);
+            }
+            pass.framebuffers.resize(MAX_FRAMES_IN_FLIGHT);
+            for (std::size_t frameIndex = 0;
+                 frameIndex < MAX_FRAMES_IN_FLIGHT;
+                 ++frameIndex) {
+                VkFramebufferCreateInfo framebufferInfo = {};
+                framebufferInfo.sType =
+                    VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+                framebufferInfo.renderPass = taauRenderPass;
+                framebufferInfo.attachmentCount = 1;
+                framebufferInfo.pAttachments =
+                    &output->second.frames[frameIndex].view;
+                framebufferInfo.width = output->second.extent.width;
+                framebufferInfo.height = output->second.extent.height;
+                framebufferInfo.layers = 1;
+                checkVk(
+                    vkCreateFramebuffer(
+                        device, &framebufferInfo, nullptr,
+                        &pass.framebuffers[frameIndex]),
+                    "vkCreateFramebuffer(postprocess)");
+            }
+
+            const std::size_t setVariants =
+                pass.desc.name == "crop_taau" ? 2u : 1u;
+            std::vector<VkDescriptorSetLayout> layouts(
+                swapchainImages.size() * MAX_FRAMES_IN_FLIGHT * setVariants,
+                pass.descriptorSetLayout);
+            pass.descriptorSets.resize(layouts.size());
+            VkDescriptorSetAllocateInfo allocation = {};
+            allocation.sType =
+                VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            allocation.descriptorPool = postFxDescriptorPool;
+            allocation.descriptorSetCount =
+                static_cast<std::uint32_t>(layouts.size());
+            allocation.pSetLayouts = layouts.data();
+            checkVk(
+                vkAllocateDescriptorSets(
+                    device, &allocation, pass.descriptorSets.data()),
+                "vkAllocateDescriptorSets(postprocess)");
+
+            for (std::size_t imageIndex = 0;
+                 imageIndex < swapchainImages.size();
+                 ++imageIndex) {
+                for (std::size_t frameIndex = 0;
+                     frameIndex < MAX_FRAMES_IN_FLIGHT;
+                     ++frameIndex) {
+                    for (std::size_t historyVariant = 0;
+                         historyVariant < setVariants;
+                         ++historyVariant) {
+                        const std::size_t setIndex =
+                            (imageIndex * MAX_FRAMES_IN_FLIGHT + frameIndex) *
+                                setVariants +
+                            historyVariant;
+                        std::array<VkDescriptorImageInfo, 3> imageInfos = {};
+                        std::array<VkWriteDescriptorSet, 3> writes = {};
+                        for (std::uint32_t binding = 0;
+                             binding < pass.descriptorBindingCount;
+                             ++binding) {
+                            const std::size_t inputIndex =
+                                std::min<std::size_t>(
+                                    binding, pass.desc.inputs.size() - 1);
+                            imageInfos[binding].sampler = fxaaSampler;
+                            imageInfos[binding].imageView = postFxInputView(
+                                pass.desc.inputs[inputIndex], imageIndex,
+                                frameIndex,
+                                static_cast<std::uint32_t>(historyVariant));
+                            imageInfos[binding].imageLayout =
+                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                            writes[binding].sType =
+                                VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                            writes[binding].dstSet =
+                                pass.descriptorSets[setIndex];
+                            writes[binding].dstBinding = binding;
+                            writes[binding].descriptorCount = 1;
+                            writes[binding].descriptorType =
+                                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                            writes[binding].pImageInfo = &imageInfos[binding];
+                        }
+                        vkUpdateDescriptorSets(
+                            device, pass.descriptorBindingCount, writes.data(),
+                            0, nullptr);
+                    }
+                }
+            }
+        }
+    }
+
     void createFxaaDescriptorSets() {
+        constexpr std::size_t SOURCES_PER_IMAGE = 3;
+        const std::size_t descriptorCount =
+            swapchainImages.size() * MAX_FRAMES_IN_FLIGHT *
+            SOURCES_PER_IMAGE;
+        const auto postColor = postFxTargets.find("postColor");
+        if (postColor == postFxTargets.end()) {
+            throw std::runtime_error(
+                "Postprocess pass list does not produce postColor");
+        }
         VkDescriptorPoolSize poolSize = {};
         poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         poolSize.descriptorCount =
-            static_cast<std::uint32_t>(taauHistory.size());
+            static_cast<std::uint32_t>(descriptorCount);
 
         VkDescriptorPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = static_cast<std::uint32_t>(taauHistory.size());
+        poolInfo.maxSets = static_cast<std::uint32_t>(descriptorCount);
         poolInfo.poolSizeCount = 1;
         poolInfo.pPoolSizes = &poolSize;
         checkVk(
@@ -4042,8 +4333,9 @@ struct VulkanRenderer::Impl {
             "vkCreateDescriptorPool(FXAA)");
 
         std::vector<VkDescriptorSetLayout> layouts(
-            taauHistory.size(), fxaaDescriptorSetLayout);
-        fxaaDescriptorSets.resize(taauHistory.size());
+            descriptorCount,
+            fxaaDescriptorSetLayout);
+        fxaaDescriptorSets.resize(layouts.size());
         VkDescriptorSetAllocateInfo allocation = {};
         allocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         allocation.descriptorPool = fxaaDescriptorPool;
@@ -4055,19 +4347,40 @@ struct VulkanRenderer::Impl {
                 device, &allocation, fxaaDescriptorSets.data()),
             "vkAllocateDescriptorSets(FXAA)");
 
-        for (std::size_t i = 0; i < taauHistory.size(); ++i) {
-            VkDescriptorImageInfo imageInfo = {};
-            imageInfo.sampler = fxaaSampler;
-            imageInfo.imageView = taauHistory[i].view;
-            imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            VkWriteDescriptorSet write = {};
-            write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet = fxaaDescriptorSets[i];
-            write.dstBinding = 0;
-            write.descriptorCount = 1;
-            write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.pImageInfo = &imageInfo;
-            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        for (std::size_t imageIndex = 0;
+             imageIndex < swapchainImages.size();
+             ++imageIndex) {
+            for (std::size_t frameIndex = 0;
+                 frameIndex < MAX_FRAMES_IN_FLIGHT;
+                 ++frameIndex) {
+                const VkImageView sourceViews[SOURCES_PER_IMAGE] = {
+                    postColor->second.frames[frameIndex].view,
+                    taauHistory[0].view,
+                    taauHistory[1].view
+                };
+                for (std::size_t sourceIndex = 0;
+                     sourceIndex < SOURCES_PER_IMAGE;
+                     ++sourceIndex) {
+                    const std::size_t descriptorIndex =
+                        (imageIndex * MAX_FRAMES_IN_FLIGHT + frameIndex) *
+                            SOURCES_PER_IMAGE +
+                        sourceIndex;
+                    VkDescriptorImageInfo imageInfo = {};
+                    imageInfo.sampler = fxaaSampler;
+                    imageInfo.imageView = sourceViews[sourceIndex];
+                    imageInfo.imageLayout =
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                    VkWriteDescriptorSet write = {};
+                    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    write.dstSet = fxaaDescriptorSets[descriptorIndex];
+                    write.dstBinding = 0;
+                    write.descriptorCount = 1;
+                    write.descriptorType =
+                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    write.pImageInfo = &imageInfo;
+                    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+                }
+            }
         }
     }
 
@@ -4688,9 +5001,107 @@ struct VulkanRenderer::Impl {
         }
         vkDestroyShaderModule(device, taauFragment, nullptr);
         vkDestroyShaderModule(device, taauVertex, nullptr);
+        createPostFxPipelines();
+    }
+
+    void createPostFxPipelines() {
+        const std::string shaderDir =
+            std::string(TFFSEL_SHADER_DIR) + "/postprocess";
+        const VkShaderModule vertex =
+            createShaderModule(
+                std::string(TFFSEL_SHADER_DIR) + "/fullscreen.vert.spv");
+        try {
+            for (PostFxPass& pass : postFxPasses) {
+                VkShaderModule fragment = VK_NULL_HANDLE;
+                try {
+                    fragment = createShaderModule(
+                        shaderDir + "/" + pass.desc.shader + ".spv");
+                    pass.pipeline = createGraphicsPipeline(
+                        vertex,
+                        fragment,
+                        false,
+                        false,
+                        false,
+                        true,
+                        false,
+                        false,
+                        pass.pipelineLayout,
+                        0,
+                        false,
+                        taauRenderPass,
+                        false);
+                } catch (...) {
+                    if (fragment != VK_NULL_HANDLE) {
+                        vkDestroyShaderModule(device, fragment, nullptr);
+                    }
+                    throw;
+                }
+                vkDestroyShaderModule(device, fragment, nullptr);
+            }
+        } catch (...) {
+            vkDestroyShaderModule(device, vertex, nullptr);
+            throw;
+        }
+        vkDestroyShaderModule(device, vertex, nullptr);
+    }
+
+    void destroyPostFxResources() {
+        for (PostFxPass& pass : postFxPasses) {
+            for (VkFramebuffer framebuffer : pass.framebuffers) {
+                if (framebuffer != VK_NULL_HANDLE) {
+                    vkDestroyFramebuffer(device, framebuffer, nullptr);
+                }
+            }
+            pass.framebuffers.clear();
+            if (pass.pipeline != VK_NULL_HANDLE) {
+                vkDestroyPipeline(device, pass.pipeline, nullptr);
+                pass.pipeline = VK_NULL_HANDLE;
+            }
+        }
+
+        if (postFxDescriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, postFxDescriptorPool, nullptr);
+            postFxDescriptorPool = VK_NULL_HANDLE;
+        }
+        for (PostFxPass& pass : postFxPasses) {
+            pass.descriptorSets.clear();
+            if (pass.pipelineLayout != VK_NULL_HANDLE) {
+                vkDestroyPipelineLayout(device, pass.pipelineLayout, nullptr);
+                pass.pipelineLayout = VK_NULL_HANDLE;
+            }
+            if (pass.descriptorSetLayout != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(
+                    device, pass.descriptorSetLayout, nullptr);
+                pass.descriptorSetLayout = VK_NULL_HANDLE;
+            }
+        }
+
+        if (fxaaDescriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, fxaaDescriptorPool, nullptr);
+            fxaaDescriptorPool = VK_NULL_HANDLE;
+        }
+        fxaaDescriptorSets.clear();
+
+        for (auto& entry : postFxTargets) {
+            for (ColorTarget& target : entry.second.frames) {
+                if (target.view != VK_NULL_HANDLE) {
+                    vkDestroyImageView(device, target.view, nullptr);
+                }
+                if (target.image != VK_NULL_HANDLE) {
+                    vkDestroyImage(device, target.image, nullptr);
+                }
+                if (target.memory != VK_NULL_HANDLE) {
+                    vkFreeMemory(device, target.memory, nullptr);
+                }
+                target = {};
+            }
+        }
+        postFxTargets.clear();
+        postFxPasses.clear();
     }
 
     void destroySwapchainResources() {
+        destroyPostFxResources();
         for (VkFramebuffer framebuffer : framebuffers) {
             if (framebuffer != VK_NULL_HANDLE) {
                 vkDestroyFramebuffer(device, framebuffer, nullptr);
@@ -5101,6 +5512,82 @@ struct VulkanRenderer::Impl {
         vkCmdEndRenderPass(commandBuffer);
     }
 
+    void recordPostFxPasses(
+        VkCommandBuffer commandBuffer,
+        std::uint32_t imageIndex,
+        std::uint32_t historyIndex,
+        float exposure) {
+        const std::uint32_t frameIndex =
+            static_cast<std::uint32_t>(taaFrameCounter);
+        for (PostFxPass& pass : postFxPasses) {
+            if (pass.desc.name == "ssao" && pass.desc.pushCount > 4) {
+                pass.desc.push[4] = static_cast<float>(frameIndex & 15u);
+            } else if (pass.desc.name == "composite" &&
+                       pass.desc.pushCount > 6) {
+                pass.desc.push[0] = exposure;
+                pass.desc.push[6] = static_cast<float>(frameIndex & 1023u);
+            }
+
+            const auto output = postFxTargets.find(pass.desc.output);
+            if (output == postFxTargets.end()) {
+                throw std::runtime_error(
+                    "Postprocess output disappeared: " + pass.desc.output);
+            }
+            VkRenderPassBeginInfo renderBegin = {};
+            renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            renderBegin.renderPass = taauRenderPass;
+            renderBegin.framebuffer = pass.framebuffers[currentFrame];
+            renderBegin.renderArea.extent = output->second.extent;
+            vkCmdBeginRenderPass(
+                commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
+
+            VkViewport viewport = {};
+            viewport.width = static_cast<float>(output->second.extent.width);
+            viewport.height = static_cast<float>(output->second.extent.height);
+            viewport.minDepth = 0.0f;
+            viewport.maxDepth = 1.0f;
+            VkRect2D scissor = {};
+            scissor.extent = output->second.extent;
+            vkCmdSetViewport(commandBuffer, 0, 1, &viewport);
+            vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
+            vkCmdBindPipeline(
+                commandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pass.pipeline);
+            const std::size_t variants =
+                pass.desc.name == "crop_taau" ? 2u : 1u;
+            const std::size_t descriptorIndex =
+                (imageIndex * MAX_FRAMES_IN_FLIGHT + currentFrame) *
+                    variants +
+                (variants == 2 ? historyIndex : 0u);
+            const VkDescriptorSet descriptorSet =
+                pass.descriptorSets[descriptorIndex];
+            vkCmdBindDescriptorSets(
+                commandBuffer,
+                VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pass.pipelineLayout,
+                0,
+                1,
+                &descriptorSet,
+                0,
+                nullptr);
+            const std::uint32_t pushSize =
+                static_cast<std::uint32_t>(
+                    pass.desc.pushCount * sizeof(float));
+            if (pushSize > 0) {
+                vkCmdPushConstants(
+                    commandBuffer,
+                    pass.pipelineLayout,
+                    VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0,
+                    pushSize,
+                    pass.desc.push.data());
+            }
+            vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+            vkCmdEndRenderPass(commandBuffer);
+        }
+    }
+
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
@@ -5497,15 +5984,21 @@ struct VulkanRenderer::Impl {
             jitterX, jitterY, previousJitterX, previousJitterY);
 
         writeTimestamp(commandBuffer, currentFrame, 2);
+        const bool usePostFx =
+            taauDebugMode == 0u && !postFxPasses.empty();
+        if (usePostFx) {
+            recordPostFxPasses(
+                commandBuffer, imageIndex, writeIdx, scene.exposure());
+        }
 
-        // Paso B: Presentación (recorte de 4px de margen en 2568x1448 -> swapchain 2560x1440) + HUD
+        // Presentación y HUD; los diagnósticos TAAU mantienen el camino directo.
         renderBegin.renderPass = fxaaRenderPass;
         renderBegin.framebuffer = fxaaFramebuffers[imageIndex];
         renderBegin.renderArea.extent = extent;
         renderBegin.clearValueCount = 0;
         renderBegin.pClearValues = nullptr;
         beginDebugLabel(
-            commandBuffer, "Tone map + FXAA + HUD", {0.8f, 0.4f, 0.1f, 1.0f});
+            commandBuffer, "Postprocess + FXAA + HUD", {0.8f, 0.4f, 0.1f, 1.0f});
         vkCmdBeginRenderPass(commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
         viewport.width = static_cast<float>(extent.width);
         viewport.height = static_cast<float>(extent.height);
@@ -5520,7 +6013,9 @@ struct VulkanRenderer::Impl {
             fxaaPipelineLayout,
             0,
             1,
-            &fxaaDescriptorSets[writeIdx],
+            &fxaaDescriptorSets[
+            (imageIndex * MAX_FRAMES_IN_FLIGHT + currentFrame) * 3u +
+                (usePostFx ? 0u : writeIdx + 1u)],
             0,
             nullptr);
         const EditorLayout editorLayout = EditorLayout::compute(
@@ -5533,7 +6028,8 @@ struct VulkanRenderer::Impl {
             static_cast<float>(scene.exposure()),
             taauDebugMode,
             fxaaEnabled ? 1u : 0u,
-            editorViewportEnabled ? 1u : 0u,
+            (editorViewportEnabled ? 1u : 0u) |
+                (usePostFx ? 2u : 0u),
             {
                 static_cast<float>(viewportRect.x) /
                     static_cast<float>(extent.width),
