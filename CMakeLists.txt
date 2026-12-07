@@ -107,6 +107,15 @@ if(MINGW)
 endif()
 
 include(CTest)
+
+# Módulos hot-reload (nav, shadergraph, postproceso, física extendida, ...).
+# Se compilan como bibliotecas dinámicas aparte: cambiar un módulo no recompila el motor.
+option(REPHOGE_BUILD_MODULES "Compilar src/modules" ON)
+if(REPHOGE_BUILD_MODULES)
+    include(cmake/RePhoGEModules.cmake)
+    add_subdirectory(src/modules)
+    target_link_libraries(Game3DBase PRIVATE rephoge_host_core)   # ModuleHost disponible para Engine
+endif()
 if(BUILD_TESTING)
     add_executable(PortalSystemTests
         tests/PortalSystemTests.cpp

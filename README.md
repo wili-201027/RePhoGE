@@ -118,6 +118,7 @@ y reportes se guardan en `%LOCALAPPDATA%\RePhoGE\Logs`.
 - `src/Systems/`: `TFFSELSystem`, `PortalSystem`, `CameraMath`, `GravityConfig` y `Chemistry`.
 - `src/render/`: Renderer Vulkan (`VulkanRenderer.cpp`) y shaders GLSL (`render.*`, `fxaa.*`).
 - `src/TFFSEL/`: **Prototipo inicial archivado** para Unreal Engine (no se compila ni se usa en el ejecutable Vulkan).
+- `src/modules/`: Módulos hot-reload (navegación, shader graph, postproceso, física, partículas, fluidos, animación, acústica, streaming, scripting). Ver [`docs/MODULES.md`](docs/MODULES.md).
 - `tests/`: Tests unitarios CTest.
 - `config/`: Configuración en tiempo de ejecución (`gravity.cfg`).
 

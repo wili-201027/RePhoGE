@@ -1732,11 +1732,37 @@ void applySurfaceLighting(
     }
 }
 
+// Posiciones del fotograma RENDERIZADO anterior de los objetos dinámicos. Se
+// guardan en el renderer (no en la simulación) para que el motion vector sea
+// correcto aunque la simulación corra a otra frecuencia que el render.
+struct ObjectMotionHistory {
+    std::vector<Vec3> propCenters;
+    std::vector<Vec3> lightPositions;
+    bool valid = false;
+};
+
+void setPositionDelta(
+    std::vector<Vertex>& vertices,
+    std::size_t first,
+    const Vec3& current,
+    const Vec3& previous) {
+    const float dx = static_cast<float>(current.x - previous.x);
+    const float dy = static_cast<float>(current.y - previous.y);
+    const float dz = static_cast<float>(current.z - previous.z);
+    if (dx == 0.0f && dy == 0.0f && dz == 0.0f) return;
+    for (std::size_t i = first; i < vertices.size(); ++i) {
+        vertices[i].positionDelta[0] = dx;
+        vertices[i].positionDelta[1] = dy;
+        vertices[i].positionDelta[2] = dz;
+    }
+}
+
 std::vector<Vertex> buildDynamicSceneMesh(
     const Scene& scene,
     const SurfaceLightingState& lighting,
     int room,
-    bool translucent) {
+    bool translucent,
+    const ObjectMotionHistory& motion) {
     std::vector<Vertex> vertices;
     MeshBuilder builder;
     if (!translucent) {
@@ -1764,7 +1790,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
     }
-    for (const MovingTestProp& prop : scene.movingProps()) {
+    const std::vector<MovingTestProp>& movingProps = scene.movingProps();
+    for (std::size_t propIndex = 0; propIndex < movingProps.size();
+         ++propIndex) {
+        const MovingTestProp& prop = movingProps[propIndex];
         if (prop.room != room) continue;
         const bool propIsTranslucent =
             prop.surfaceMaterial.opacity < 0.999f ||
@@ -1772,6 +1801,11 @@ std::vector<Vertex> buildDynamicSceneMesh(
         if (propIsTranslucent != translucent) continue;
         const std::size_t firstVertex = vertices.size();
         builder.box(vertices, prop.center, prop.size, prop.color);
+        if (motion.valid && propIndex < motion.propCenters.size()) {
+            setPositionDelta(
+                vertices, firstVertex, prop.center,
+                motion.propCenters[propIndex]);
+        }
         const float roughnessVariation = 0.72f + 0.28f * hashUnit(
             static_cast<float>(prop.center.x),
             static_cast<float>(prop.center.y),
@@ -1794,15 +1828,25 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
     }
     if (!translucent) {
-        for (const MovingTestLight& light : scene.movingLights()) {
+        const std::vector<MovingTestLight>& movingLights =
+            scene.movingLights();
+        for (std::size_t lightIndex = 0; lightIndex < movingLights.size();
+             ++lightIndex) {
+            const MovingTestLight& light = movingLights[lightIndex];
             if (light.room != room) continue;
             const std::array<float, 3> color = {
                 static_cast<float>(light.color.x),
                 static_cast<float>(light.color.y),
                 static_cast<float>(light.color.z)
             };
+            const std::size_t firstVertex = vertices.size();
             builder.box(
                 vertices, light.position, Vec3(0.28, 0.28, 0.28), color, 1.0f);
+            if (motion.valid && lightIndex < motion.lightPositions.size()) {
+                setPositionDelta(
+                    vertices, firstVertex, light.position,
+                    motion.lightPositions[lightIndex]);
+            }
         }
     }
     for (Vertex& vertex : vertices) {
@@ -1993,6 +2037,9 @@ struct VulkanRenderer::Impl {
     Vec3 previousCameraPosition;
     CameraFrame previousCameraFrame;
     bool hasPreviousCamera = false;
+    ObjectMotionHistory objectMotion;   // posiciones del fotograma anterior
+    PortalSystem previousPortals;       // pose de los portales en el fotograma anterior
+    bool hasPreviousPortals = false;
     float previousCameraCompensationX = 0.0f;
     float previousCameraCompensationY = 0.0f;
     float pendingCameraCompensationX = 0.0f;
@@ -3635,7 +3682,8 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), false);
+                    scene, surfaceLighting, static_cast<int>(room), false,
+                    objectMotion);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
                 const std::size_t first = dynamicMesh.size();
                 dynamicMesh.insert(
@@ -3657,7 +3705,8 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), true);
+                    scene, surfaceLighting, static_cast<int>(room), true,
+                    objectMotion);
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
@@ -3846,6 +3895,8 @@ struct VulkanRenderer::Impl {
         taauHistoryValid = false;
         taauHistoryInitialized = false;
         hasPreviousCamera = false;
+        objectMotion.valid = false;
+        hasPreviousPortals = false;
         previousCameraCompensationX = 0.0f;
         previousCameraCompensationY = 0.0f;
         pendingCameraCompensationX = 0.0f;
@@ -4414,7 +4465,7 @@ struct VulkanRenderer::Impl {
         binding.binding = 0;
         binding.stride = sizeof(Vertex);
         binding.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-        std::array<VkVertexInputAttributeDescription, 10> attributes = {};
+        std::array<VkVertexInputAttributeDescription, 11> attributes = {};
         attributes[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, position)};
         attributes[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, normal)};
         attributes[2] = {2, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, color)};
@@ -4433,6 +4484,9 @@ struct VulkanRenderer::Impl {
         attributes[9] = {
             9, 0, VK_FORMAT_R32G32B32_SFLOAT,
             offsetof(Vertex, textureOrigin)};
+        attributes[10] = {
+            10, 0, VK_FORMAT_R32G32B32_SFLOAT,
+            offsetof(Vertex, positionDelta)};
 
         VkPipelineVertexInputStateCreateInfo vertexInput = {};
         vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -5351,12 +5405,17 @@ struct VulkanRenderer::Impl {
                 projection.width, projection.height),
                 jitterX, jitterY, renderExtent,
                 currentCameraCompensation[0], currentCameraCompensation[1]);
+            // Cámara virtual del portal en el fotograma anterior: usa la pose
+            // ANTERIOR de los portales (si se han movido, la velocidad
+            // aparente de lo visto a través de ellos sigue siendo correcta).
+            const PortalSystem& previousPortalPose =
+                hasPreviousPortals ? previousPortals : scene.portals;
             const Vec3 previousRemotePosition =
-                scene.portals.mapPosition(temporalPreviousPosition, i);
+                previousPortalPose.mapPosition(temporalPreviousPosition, i);
             const CameraFrame previousRemoteCamera = {
-                scene.portals.mapDirection(temporalPreviousCamera.forward, i),
-                scene.portals.mapDirection(temporalPreviousCamera.right, i),
-                scene.portals.mapDirection(temporalPreviousCamera.up, i)
+                previousPortalPose.mapDirection(temporalPreviousCamera.forward, i),
+                previousPortalPose.mapDirection(temporalPreviousCamera.right, i),
+                previousPortalPose.mapDirection(temporalPreviousCamera.up, i)
             };
             const Mat4 previousRemoteViewProjection = applyJitter(
                 makeViewProjection(
@@ -5650,6 +5709,18 @@ struct VulkanRenderer::Impl {
         previousCameraCompensationX = pendingCameraCompensationX;
         previousCameraCompensationY = pendingCameraCompensationY;
         hasPreviousCamera = true;
+        // Historial de objetos dinámicos y portales para los motion vectors.
+        objectMotion.propCenters.clear();
+        for (const MovingTestProp& prop : scene.movingProps()) {
+            objectMotion.propCenters.push_back(prop.center);
+        }
+        objectMotion.lightPositions.clear();
+        for (const MovingTestLight& light : scene.movingLights()) {
+            objectMotion.lightPositions.push_back(light.position);
+        }
+        objectMotion.valid = taauDebugMode == 0u;
+        previousPortals = scene.portals;
+        hasPreviousPortals = true;
 
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;

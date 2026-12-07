@@ -13,6 +13,8 @@ struct Vertex {
     float pbrProperties[4];
     float surfaceEffects[4];
     float textureOrigin[3];
+    // position - previousPosition (mundo), para motion vectors. Cero = estático.
+    float positionDelta[3];
 };
 
 struct Mat4 {

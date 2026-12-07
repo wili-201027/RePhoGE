@@ -15,6 +15,8 @@ layout(location = 6) flat in int roomId;
 layout(location = 7) in vec4 pbrProperties;
 layout(location = 8) in vec4 surfaceEffects;
 layout(location = 9) in vec3 textureOrigin;
+layout(location = 10) in vec4 currentClip;
+layout(location = 11) in vec4 previousClip;
 
 struct LightData {
     vec4 positionEnergy;
@@ -609,10 +611,10 @@ vec3 applyFog(vec3 color, vec3 position, int room) {
     return color * transmittance + scattered;
 }
 
-vec2 motionVector(vec3 position) {
-    vec4 currentClip = drawConstants.mvp * vec4(position, 1.0);
-    vec4 previousClip =
-        lighting.prevMvps[drawConstants.passIndex] * vec4(position, 1.0);
+// Velocidad en espacio UV [0,1]. Las posiciones clip llegan interpoladas desde
+// render.vert (lineales en clip space => interpolación exacta, sin matmul por
+// pixel).
+vec2 motionVector() {
     if (currentClip.w <= 1e-6 || previousClip.w <= 1e-6) {
         return vec2(2.0);
     }
@@ -648,7 +650,7 @@ void main() {
         outColor = vec4(1.0, 0.0, 1.0, 1.0);
         return;
     }
-    outVelocity = motionVector(worldPosition);
+    outVelocity = motionVector();
 
     vec3 normal = derivativeNormal;
     vec3 viewDirection = normalize(

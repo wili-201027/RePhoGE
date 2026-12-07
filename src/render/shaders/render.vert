@@ -11,6 +11,14 @@ layout(location = 6) in float inRoomId;
 layout(location = 7) in vec4 inPbrProperties;
 layout(location = 8) in vec4 inSurfaceEffects;
 layout(location = 9) in vec3 inTextureOrigin;
+// position - previousPosition (mundo). (0,0,0) para geometría estática.
+layout(location = 10) in vec3 inPositionDelta;
+
+// Solo se declara el inicio del bloque de iluminación (std140, offset 0): las
+// matrices viewProj+jitter del fotograma anterior, una por pasada de cámara.
+layout(set = 0, binding = 0, std140) uniform LightingBlock {
+    mat4 prevMvps[8];
+} lighting;
 
 layout(push_constant) uniform DrawConstants {
     mat4 mvp;       // Con jitter (para dibujar)
@@ -33,6 +41,8 @@ layout(location = 6) flat out int roomId;
 layout(location = 7) out vec4 pbrProperties;
 layout(location = 8) out vec4 surfaceEffects;
 layout(location = 9) out vec3 textureOrigin;
+layout(location = 10) out vec4 currentClip;   // clip actual (con jitter)
+layout(location = 11) out vec4 previousClip;  // clip anterior (con jitter previo)
 
 void main() {
     worldPosition = inPosition;
@@ -48,4 +58,13 @@ void main() {
     
     vec4 pos = vec4(inPosition, 1.0);
     gl_Position = drawConstants.mvp * pos;
+
+    // Motion vector completo: el vértice se proyecta con la matriz actual y
+    // con la del fotograma anterior aplicada a SU posición anterior. Así los
+    // objetos que se mueven (y los portales, vía prevMvps[passIndex]) dejan
+    // de heredar la velocidad de la cámara. El jitter de ambas matrices se
+    // cancela en taau.frag.
+    currentClip = gl_Position;
+    previousClip = lighting.prevMvps[drawConstants.passIndex] *
+        vec4(inPosition - inPositionDelta, 1.0);
 }

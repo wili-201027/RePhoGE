@@ -1,0 +1,82 @@
+#version 450
+// Emisión: cada invocación saca un índice libre de la free-list (pila atómica)
+// y escribe una partícula nueva.
+layout(local_size_x = 64) in;
+
+struct Particle {
+    vec4 posLife;   // xyz, w vida total (0 = muerta)
+    vec4 velAge;    // xyz, w edad
+    vec4 color;
+    vec4 sizeSeed;  // x tamaño inicial, y final, z semilla
+};
+
+layout(std430, binding = 0) buffer Particles { Particle particles[]; };
+layout(std430, binding = 1) buffer FreeList {
+    int count;          // elementos libres en la pila
+    int pad0, pad1, pad2;
+    uint indices[];
+} freeList;
+
+layout(push_constant) uniform EmitParams {
+    vec4 origin;        // xyz, w radio
+    vec4 velocity;      // xyz dirección base, w velocidad mínima
+    vec4 lifeSpeed;     // x vida min, y vida max, z velocidad max, w semilla
+    vec4 colorStart;
+    vec4 sizes;         // x inicial, y final
+    uint count;
+    uint shape;         // 0 punto, 1 esfera, 2 cono
+    uint pad0, pad1;
+} emit;
+
+uint pcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+float rand01(inout uint seed) {
+    seed = pcg(seed);
+    return float(seed & 0xFFFFFFu) / 16777216.0;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.x;
+    if (gid >= emit.count) return;
+
+    // Pop atómico de la free-list. Si estaba vacía se devuelve el decremento.
+    int previous = atomicAdd(freeList.count, -1);
+    if (previous <= 0) {
+        atomicAdd(freeList.count, 1);
+        return;
+    }
+    uint slot = freeList.indices[previous - 1];
+
+    uint seed = pcg(gid ^ floatBitsToUint(emit.lifeSpeed.w));
+    vec3 dir = normalize(emit.velocity.xyz + vec3(1e-6));
+    vec3 position = emit.origin.xyz;
+    if (emit.shape == 1u) {
+        float z = rand01(seed) * 2.0 - 1.0;
+        float a = rand01(seed) * 6.2831853;
+        float r = sqrt(max(0.0, 1.0 - z * z));
+        vec3 s = vec3(r * cos(a), z, r * sin(a));
+        position += s * emit.origin.w * pow(rand01(seed), 1.0 / 3.0);
+        dir = s;
+    } else if (emit.shape == 2u) {
+        vec3 helper = abs(dir.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 t = normalize(cross(dir, helper));
+        vec3 b = cross(dir, t);
+        float cosA = cos(emit.origin.w);
+        float cz = cosA + (1.0 - cosA) * rand01(seed);
+        float sz = sqrt(max(0.0, 1.0 - cz * cz));
+        float a = rand01(seed) * 6.2831853;
+        dir = dir * cz + (t * cos(a) + b * sin(a)) * sz;
+    }
+    float speed = mix(emit.velocity.w, emit.lifeSpeed.z, rand01(seed));
+    float life = mix(emit.lifeSpeed.x, emit.lifeSpeed.y, rand01(seed));
+
+    Particle p;
+    p.posLife = vec4(position, life);
+    p.velAge = vec4(dir * speed, 0.0);
+    p.color = emit.colorStart;
+    p.sizeSeed = vec4(emit.sizes.x, emit.sizes.y, float(seed & 0xFFFFu), 0.0);
+    particles[slot] = p;
+}

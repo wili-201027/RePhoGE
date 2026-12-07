@@ -1,0 +1,59 @@
+#include "modules/fluids/Fluids.h"
+
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
+#include <cassert>
+#include <cmath>
+#include <iostream>
+
+using namespace fluids;
+
+int main() {
+    // SPH: bloque que cae en un tanque, se asienta sin perder partículas ni salirse
+    SphParams sp;
+    sp.boundsMin = {0, 0, 0}; sp.boundsMax = {0.6f, 1.0f, 0.6f};
+    SphFluid sph(sp);
+    sph.addBlock({0.05f, 0.05f, 0.05f}, {0.35f, 0.4f, 0.35f}, 0.05f);
+    const std::size_t n = sph.count();
+    assert(n > 300);
+    float e0 = 0;
+    for (int i = 0; i < 4000; ++i) {
+        sph.step(0.0005f);
+        if (i == 400) e0 = sph.kineticEnergy();
+    }
+    assert(sph.count() == n);
+    float maxY = 0, meanY = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const V3 p = sph.position(i);
+        assert(p.x >= 0 && p.x <= 0.6f && p.y >= 0 && p.y <= 1.0f && p.z >= 0 && p.z <= 0.6f);
+        assert(std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z));
+        maxY = std::max(maxY, p.y); meanY += p.y / n;
+    }
+    assert(sph.kineticEnergy() < e0 * 0.5f + 1e-3f);        // se amortigua: se asienta
+    assert(meanY < 0.3f);                                    // cayó al fondo (no es una nube dispersa)
+    assert(sph.averageDensity() > 500.0f && sph.averageDensity() < 1600.0f);   // densidad cerca de la de reposo
+
+    // Rejilla: la proyección elimina la divergencia
+    SmokeGrid g(24, 24, 24, 0.1f);
+    for (int z = 4; z < 20; ++z) for (int y = 4; y < 20; ++y) for (int x = 4; x < 20; ++x)
+        g.setVelocity(x, y, z, {std::sin(0.7f * x) * std::cos(0.5f * y), std::cos(0.9f * y) * std::sin(0.3f * z), std::sin(0.4f * z + x * 0.2f)});
+    const float before = g.maxDivergence();
+    g.pressureIterations = 120;
+    g.project();
+    const float after = g.maxDivergence();
+    assert(before > 0.1f && after < before * 0.4f);
+
+    // Penacho: con fuente caliente el humo asciende y se conserva (con disipación)
+    SmokeGrid plume(20, 40, 20, 0.1f);
+    float y0 = -1;
+    for (int i = 0; i < 120; ++i) {
+        for (int dz = -1; dz <= 1; ++dz) for (int dx = -1; dx <= 1; ++dx) plume.addSource(10 + dx, 3, 10 + dz, 1.0f, 3.0f);
+        plume.step(0.05f);
+        if (i == 20) y0 = plume.densityCentroid().y;
+    }
+    assert(plume.densityCentroid().y > y0 + 1.0f);           // sube con el tiempo
+    assert(plume.totalDensity() > 1.0f);
+    assert(std::isfinite(plume.totalDensity()));
+    std::cout << "FluidsTests OK (n=" << n << ", div " << before << " -> " << after << ")\n";
+}
