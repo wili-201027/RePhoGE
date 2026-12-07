@@ -4,12 +4,29 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <stdexcept>
 #include <GLFW/glfw3.h>
 
 namespace {
 using mapmove::crossesDoorway;
 using mapmove::clampValue;
 double clamp(double v, double lo, double hi) { return clampValue(v, lo, hi); }
+
+Vec3 axisVector(const std::string& axis) {
+    if (axis == "X") return Vec3(1.0, 0.0, 0.0);
+    if (axis == "Y") return Vec3(0.0, 1.0, 0.0);
+    if (axis == "Z") return Vec3(0.0, 0.0, 1.0);
+    return Vec3();
+}
+
+std::filesystem::path projectContentDirectory() {
+#ifdef REPHOGE_PROJECT_CONTENT_DIR
+    return std::filesystem::path(REPHOGE_PROJECT_CONTENT_DIR);
+#else
+    return std::filesystem::current_path() / "Project" / "Content";
+#endif
+}
 }
 
 Scene::Scene() {
@@ -18,17 +35,6 @@ Scene::Scene() {
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
     buildEnvironments();
     physics.gravity = gravityConfig.acceleration();
-    movingProps_ = {
-        // Keep the translucent test cube above room B's y=0 floor plane.
-        {Vec3(8.2, 0.73, -2.0), Vec3(1.2, 1.4, 1.2), {0.18f, 0.56f, 0.72f}, 1, SurfaceMaterial{0.8f, 0.0f, 1.0f, 0.035f, 0.62f, 0.55f, true}},
-        {Vec3(30.0, 0.8, 0.0), Vec3(1.0, 1.6, 1.0), {0.78f, 0.55f, 0.16f}, 3, SurfaceMaterial{1.0f, 0.0f, 1.0f}},
-        {Vec3(40.0, 0.8, 0.0), Vec3(1.0, 1.6, 1.0), {0.62f, 0.62f, 0.66f}, 4},
-        {Vec3(50.0, 0.7, 0.0), Vec3(1.2, 1.4, 1.2), {0.34f, 0.58f, 0.82f}, 5, SurfaceMaterial{0.0f, 1.0f, 1.0f}}
-    };
-    movingLights_ = {
-        {Vec3(30.0, 2.5, 0.0), Vec3(0.55, 0.75, 1.0), 2.8, 3},
-        {Vec3(50.0, 2.5, 0.0), Vec3(1.0, 0.72, 0.36), 2.8, 5}
-    };
 
     bodyA.pos.x = -1;
     bodyB.pos.x = 1;
@@ -42,114 +48,127 @@ Scene::Scene() {
 }
 
 void Scene::buildEnvironments() {
-    using namespace lighting;
-    // Portal rooms: deliberately NO sky light. Ambient is zero there; the rooms
-    // are lit only by their own lights.
+    const std::filesystem::path levels = projectContentDirectory() / "Levels";
+    if (!portalWorld_.load((levels / "FirstPersonMap.world").string()) ||
+        !lightingWorld_.load((levels / "ThirdPersonMap.world").string())) {
+        throw std::runtime_error(
+            "Could not load runtime test worlds from " + levels.string());
+    }
 
-    // Open lighting lab (room 8) + fog chamber (room 9).
-    SunLight* sun = labEnvironment_.create<SunLight>("Sun");
-    sun->room = 8;
-    sun->position = Vec3(80.0, 0.0, 0.0);
-    sun->intensity = 2.4;
-    sun->color = Vec3(1.0, 0.93, 0.82);
-    sun->setAzimuthElevation(40.0, 42.0);
+    const auto collectWorldObjects = [&](const World& world) {
+        for (const auto& object : world.geometryObjects()) {
+            if (object->type == "MovingCube") {
+                MovingTestProp prop;
+                prop.center = object->position;
+                prop.baseCenter = object->position;
+                prop.size = object->size;
+                prop.color = {
+                    static_cast<float>(object->color.x),
+                    static_cast<float>(object->color.y),
+                    static_cast<float>(object->color.z)
+                };
+                prop.room = object->room;
+                prop.surfaceMaterial = SurfaceMaterial{
+                    static_cast<float>(object->roughness),
+                    static_cast<float>(object->metallic),
+                    static_cast<float>(object->ambientOcclusion),
+                    0.035f,
+                    static_cast<float>(object->opacity),
+                    static_cast<float>(object->transmission),
+                    object->opacity < 0.999
+                };
+                prop.motionAxis = axisVector(object->motionAxis);
+                prop.motionAmplitude = object->motionAmplitude;
+                prop.motionFrequency = object->motionFrequency;
+                prop.motionPhase = object->motionPhase;
+                prop.material = object->material;
+                movingProps_.push_back(prop);
+            } else if (object->type == "MovingLight") {
+                MovingTestLight light;
+                light.position = object->position;
+                light.basePosition = object->position;
+                light.color = object->color;
+                light.energy = object->energy;
+                light.room = object->room;
+                light.motionAxis = axisVector(object->motionAxis);
+                light.motionAmplitude = object->motionAmplitude;
+                light.motionFrequency = object->motionFrequency;
+                light.motionPhase = object->motionPhase;
+                movingLights_.push_back(light);
+            }
+        }
+    };
+    collectWorldObjects(portalWorld_);
+    collectWorldObjects(lightingWorld_);
 
-    auto sky = std::make_unique<SkyDomeLight>();
-    sky->name = "Sky";
-    sky->intensity = 0.6;
-    labEnvironment_.setSkyLight(std::move(sky), 1u << 8);  // only the open lab sees the sky
-    labEnvironment_.syncSkyWithSun();
-
-    PointLight* beacon = labEnvironment_.create<PointLight>("LabBeacon");
-    beacon->room = 8;
-    beacon->role = 2;
-    beacon->position = Vec3(82.0, 2.0, -1.0);
-    beacon->color = Vec3(0.08, 0.72, 1.0);
-    beacon->intensity = 4.5;
-    beacon->radius = 18.0;
-    beacon->sourceRadius = 0.22;
-
-    PointLight* lamp = labEnvironment_.create<PointLight>("ChamberLamp");
-    lamp->room = 9;
-    lamp->role = 2;
-    lamp->position = Vec3(105.0, 2.35, 0.0);
-    lamp->color = Vec3(0.10, 0.72, 1.0);
-    lamp->intensity = 3.2;
-    lamp->radius = 14.0;
-    lamp->sourceRadius = 0.75;
-
-    SpotLight* spot = labEnvironment_.create<SpotLight>("ChamberSpot");
-    spot->room = 9;
-    spot->position = Vec3(105.0, 2.9, 0.0);
-    spot->rotation = Quat::lookRotation(Vec3(0.0, -1.0, 0.0), Vec3(1.0, 0.0, 0.0));
-    spot->color = Vec3(1.0, 0.86, 0.62);
-    spot->intensity = 9.0;
-    spot->radius = 16.0;
-    spot->innerAngleDeg = 16.0;
-    spot->outerAngleDeg = 30.0;
-
-    chamberSweep_ = labEnvironment_.create<SpotLight>("ChamberSweep");
-    chamberSweep_->room = 9;
-    chamberSweep_->position = Vec3(109.4, 2.6, 0.0);
-    chamberSweepBase_ = Quat::lookRotation(Vec3(-1.0, -0.22, 0.0), Vec3(0.0, 1.0, 0.0));
-    chamberSweep_->rotation = chamberSweepBase_;
-    chamberSweep_->color = Vec3(0.88, 0.95, 1.0);
-    chamberSweep_->intensity = 7.0;
-    chamberSweep_->radius = 18.0;
-    chamberSweep_->innerAngleDeg = 7.0;
-    chamberSweep_->outerAngleDeg = 15.0;
-
-    FogVolume chamber = FogVolume::preset(FogDensityType::Exponential, 9);
-    chamber.name = "ChamberFog";
-    chamberFog_ = labEnvironment_.addFog(chamber);
-
-    FogVolume mist = FogVolume::preset(FogDensityType::Layer, 8);
-    mist.name = "LabMist";
-    mist.baseHeight = 0.3;
-    mist.thickness = 0.9;
-    mist.density = 0.09;
-    mist.albedo = Vec3(0.85, 0.88, 0.95);
-    labEnvironment_.addFog(mist);
+    chamberFog_ = lightingWorld_.environment.fogForRoom(9);
 }
 
 void Scene::cycleChamberFog() {
-    if (!chamberFog_) return;
+    lighting::Environment* target = editorEnvironment_
+        ? editorEnvironment_
+        : &lightingWorld_.environment;
+    lighting::FogVolume* fog = editorEnvironment_
+        ? editorEnvironment_->fogForRoom(8)
+        : chamberFog_;
+    if (!fog) return;
     using lighting::FogDensityType;
     static const FogDensityType order[] = {
         FogDensityType::Exponential, FogDensityType::ExponentialSquared,
         FogDensityType::Linear, FogDensityType::Height, FogDensityType::Layer,
         FogDensityType::None};
     std::size_t index = 0;
-    for (std::size_t i = 0; i < 6; ++i) if (order[i] == chamberFog_->type) index = i;
-    lighting::FogVolume next = lighting::FogVolume::preset(order[(index + 1) % 6], chamberFog_->room);
-    next.name = chamberFog_->name;
-    next.albedo = chamberFog_->albedo;
-    next.anisotropy = chamberFog_->anisotropy;
-    next.absorption = chamberFog_->absorption;
+    for (std::size_t i = 0; i < 6; ++i) if (order[i] == fog->type) index = i;
+    lighting::FogVolume next =
+        lighting::FogVolume::preset(order[(index + 1) % 6], fog->room);
+    next.name = fog->name;
+    next.albedo = fog->albedo;
+    next.anisotropy = fog->anisotropy;
+    next.absorption = fog->absorption;
     next.enabled = true;
-    *chamberFog_ = next;
-    labEnvironment_.markDirty();
+    *fog = next;
+    target->markDirty();
 }
 
 void Scene::update(double dt) {
     simulationTime_ += dt;
-    if (chamberSweep_) {
-        // Sweep the spot with a quaternion yaw about the world up axis.
-        chamberSweep_->rotation = (Quat::fromAxisAngle(
-            Vec3(0.0, 1.0, 0.0), std::sin(simulationTime_ * 0.6) * 0.9) *
-            chamberSweepBase_).normalized();
+    for (MovingTestProp& prop : movingProps_) {
+        const double offset = std::sin(
+            simulationTime_ * prop.motionFrequency + prop.motionPhase) *
+            prop.motionAmplitude;
+        prop.center = Vec3(
+            prop.baseCenter.x + prop.motionAxis.x * offset,
+            prop.baseCenter.y + prop.motionAxis.y * offset,
+            prop.baseCenter.z + prop.motionAxis.z * offset);
     }
-    movingProps_[0].center.z = -2.0 + std::sin(simulationTime_ * 0.8) * 1.3;
-    movingProps_[1].center.z = std::sin(simulationTime_ * 0.65) * 2.2;
-    movingProps_[2].center.z = std::sin(simulationTime_ * 0.9) * 2.0;
-    movingProps_[3].center.z = std::sin(simulationTime_ * 0.55) * 2.3;
-    movingLights_[0].position.z = std::sin(simulationTime_ * 0.45) * 2.4;
-    movingLights_[1].position.z = std::sin(simulationTime_ * 0.7 + 1.0) * 2.2;
+    for (MovingTestLight& light : movingLights_) {
+        const double offset = std::sin(
+            simulationTime_ * light.motionFrequency + light.motionPhase) *
+            light.motionAmplitude;
+        light.position = Vec3(
+            light.basePosition.x + light.motionAxis.x * offset,
+            light.basePosition.y + light.motionAxis.y * offset,
+            light.basePosition.z + light.motionAxis.z * offset);
+    }
 
     std::vector<RigidBody*> bodies = {&bodyA, &bodyB};
     physics.step(bodies, dt);
     chem.step(dt);
     tffsel.update(bodies, dt);
+}
+
+Portal Scene::mirrorSurface() const {
+    for (const auto& object : portalWorld_.geometryObjects()) {
+        if (object->type != "Mirror") continue;
+        Portal mirror;
+        mirror.center = object->position;
+        mirror.yaw = object->yaw * lighting::kDegToRad;
+        mirror.halfWidth = object->size.x * 0.5;
+        mirror.halfHeight = object->size.y * 0.5;
+        return mirror;
+    }
+
+    throw std::runtime_error("Portal-room world has no Mirror object.");
 }
 
 void Scene::processInput(GLFWwindow* window, double dt) {

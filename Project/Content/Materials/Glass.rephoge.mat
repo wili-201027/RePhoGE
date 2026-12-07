@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "Glass",
+  "baseColor": "#8CCFE0",
+  "metallic": 0.0,
+  "roughness": 0.04,
+  "opacity": 0.32,
+  "transmission": 0.85,
+  "previewShape": "Cube",
+  "stlPath": ""
+}

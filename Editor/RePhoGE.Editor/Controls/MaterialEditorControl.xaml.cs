@@ -143,8 +143,12 @@ public partial class MaterialEditorControl : UserControl
             (byte)(baseColor.G * metallic + 218 * (1 - metallic)),
             (byte)(baseColor.B * metallic + 230 * (1 - metallic)));
         var shininess = 2 + (1 - preview.Roughness) * (1 - preview.Roughness) * 126;
+        var diffuseColor = Color.FromArgb(
+            (byte)Math.Round(
+                preview.Opacity * (1 - 0.6 * preview.Transmission) * 255),
+            baseColor.R, baseColor.G, baseColor.B);
         var modelMaterial = new MaterialGroup();
-        modelMaterial.Children.Add(new DiffuseMaterial(new SolidColorBrush(baseColor)));
+        modelMaterial.Children.Add(new DiffuseMaterial(new SolidColorBrush(diffuseColor)));
         modelMaterial.Children.Add(new SpecularMaterial(new SolidColorBrush(specularColor), shininess));
         _previewModel.Material = modelMaterial;
         _previewModel.BackMaterial = modelMaterial;

@@ -118,7 +118,11 @@ public sealed class MaterialGraphNode : INotifyPropertyChanged
             };
             foreach (var input in _inputDefaults.Keys.ToArray())
             {
-                if (_inputDefaults[input] is "0" or "0, 0" or "0, 0, 0" or "0, 0, 0, 0")
+                if (_inputDefaults[input] == "1")
+                {
+                    _inputDefaults[input] = OneFor(MaterialGraph.ParseValueType(value));
+                }
+                else if (_inputDefaults[input] is "0" or "0, 0" or "0, 0, 0" or "0, 0, 0, 0")
                 {
                     _inputDefaults[input] = zero;
                 }
@@ -145,6 +149,11 @@ public sealed class MaterialGraphNode : INotifyPropertyChanged
         _inputDefaults[name] = value;
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(InputDefaults)));
     }
+
+    private static string OneFor(MaterialValueType type) =>
+        type == MaterialValueType.Scalar ? "1" :
+        type == MaterialValueType.Vector2 ? "1, 1" :
+        type == MaterialValueType.Vector4 ? "1, 1, 1, 1" : "1, 1, 1";
 
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
@@ -194,7 +203,12 @@ public sealed class MaterialGraph
     public event EventHandler? StructureChanged;
     public event Action<MaterialGraphNode, string>? NodeChanged;
 
-    public static MaterialGraph CreateDefault(string baseColor, double metallic, double roughness)
+    public static MaterialGraph CreateDefault(
+        string baseColor,
+        double metallic,
+        double roughness,
+        double opacity = 1.0,
+        double transmission = 0.0)
     {
         var graph = new MaterialGraph();
         var color = CreateNode("VectorParameter", 80, 90);
@@ -206,6 +220,12 @@ public sealed class MaterialGraph
         var rough = CreateNode("ScalarParameter", 80, 370);
         rough.ParameterName = "Roughness";
         rough.Value = roughness.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var opacityNode = CreateNode("ScalarParameter", 80, 510);
+        opacityNode.ParameterName = "Opacity";
+        opacityNode.Value = opacity.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var transmissionNode = CreateNode("ScalarParameter", 80, 650);
+        transmissionNode.ParameterName = "Transmission";
+        transmissionNode.Value = transmission.ToString(System.Globalization.CultureInfo.InvariantCulture);
         var output = graph.Nodes.Single(node => node.Type == "MaterialOutput");
         output.X = 650;
         output.Y = 230;
@@ -213,9 +233,14 @@ public sealed class MaterialGraph
         graph.Nodes.Add(color);
         graph.Nodes.Add(metal);
         graph.Nodes.Add(rough);
+        graph.Nodes.Add(opacityNode);
+        graph.Nodes.Add(transmissionNode);
         graph.AddConnection(new MaterialGraphConnection(color.Id, "Value", output.Id, "Base Color"));
         graph.AddConnection(new MaterialGraphConnection(metal.Id, "Value", output.Id, "Metallic"));
         graph.AddConnection(new MaterialGraphConnection(rough.Id, "Value", output.Id, "Roughness"));
+        graph.AddConnection(new MaterialGraphConnection(opacityNode.Id, "Value", output.Id, "Opacity"));
+        graph.AddConnection(new MaterialGraphConnection(
+            transmissionNode.Id, "Value", output.Id, "Transmission"));
         return graph;
     }
 
@@ -241,6 +266,9 @@ public sealed class MaterialGraph
             case "VectorConstant":
                 node.Value = "0.5, 0.5, 0.5";
                 break;
+            case "Vector2Constant":
+                node.Value = "0, 0";
+                break;
             case "TextureCoordinate":
             case "Time":
             case "PixelNormal":
@@ -258,8 +286,24 @@ public sealed class MaterialGraph
             case "Subtract":
             case "Multiply":
             case "Divide":
+            case "Lerp":
                 node.SetInputDefault("A", "0");
                 node.SetInputDefault("B", "0");
+                if (type == "Lerp")
+                {
+                    node.SetInputDefault("Alpha", "0.5");
+                }
+                break;
+            case "Clamp":
+                node.SetInputDefault("Value", "0");
+                node.SetInputDefault("Min", "0");
+                node.SetInputDefault("Max", "1");
+                break;
+            case "Fresnel":
+                node.SetInputDefault("Normal", "0, 0, 1");
+                node.SetInputDefault("View Direction", "0, 0, 1");
+                node.SetInputDefault("Exponent", "5");
+                node.SetInputDefault("Base", "0");
                 break;
             case "OneMinus":
                 node.SetInputDefault("A", "0");
@@ -290,7 +334,9 @@ public sealed class MaterialGraph
                 [
                     Pin("Base Color", vector3, "Surface base color."),
                     Pin("Metallic", scalar, "Metallic response from 0 (dielectric) to 1 (metal)."),
-                    Pin("Roughness", scalar, "Surface roughness from 0 (smooth) to 1 (rough).")
+                    Pin("Roughness", scalar, "Surface roughness from 0 (smooth) to 1 (rough)."),
+                    Pin("Opacity", scalar, "Surface opacity from 0 (transparent) to 1 (opaque)."),
+                    Pin("Transmission", scalar, "Fraction of light transmitted through the surface.")
                 ], []),
             "ScalarParameter" => Descriptor(node, "Scalar Parameter", "Parameters", "#55C98B",
                 "An editable scalar material-instance variable.",
@@ -304,6 +350,9 @@ public sealed class MaterialGraph
             "VectorConstant" => Descriptor(node, "Vector Constant", "Inputs", "#65B7D8",
                 "A fixed three-component vector.",
                 [], [Pin("Value", vector3, "Three numeric components.")]),
+            "Vector2Constant" => Descriptor(node, "Vector2 Constant", "Inputs", "#65B7D8",
+                "A fixed two-component vector, useful for UV coordinates and panner speeds.",
+                [], [Pin("Value", vector2, "Two numeric components.")]),
             "TextureCoordinate" => Descriptor(node, "Texture Coordinate", "Coordinates", "#42C5C5",
                 "Mesh UV coordinates. UVs have two components.",
                 [], [Pin("UV", vector2, "Two-dimensional texture coordinates.")]),
@@ -330,6 +379,28 @@ public sealed class MaterialGraph
             "Subtract" => MathDescriptor(node, "Subtract", type),
             "Multiply" => MathDescriptor(node, "Multiply", type),
             "Divide" => MathDescriptor(node, "Divide", type),
+            "Lerp" => Descriptor(node, $"Lerp ({type})", "Math", "#658AE5",
+                "Blends two values component by component using a scalar alpha.",
+                [
+                    Pin("A", type, "Value at alpha zero.", ZeroFor(type)),
+                    Pin("B", type, "Value at alpha one.", ZeroFor(type)),
+                    Pin("Alpha", scalar, "Blend amount; values outside 0-1 extrapolate.", "0.5")
+                ], [Pin("Result", type, "Interpolated value.")]),
+            "Clamp" => Descriptor(node, $"Clamp ({type})", "Math", "#658AE5",
+                "Restricts each component to the supplied minimum and maximum.",
+                [
+                    Pin("Value", type, "Input value.", ZeroFor(type)),
+                    Pin("Min", type, "Minimum component value.", ZeroFor(type)),
+                    Pin("Max", type, "Maximum component value.", OneFor(type))
+                ], [Pin("Result", type, "Clamped value.")]),
+            "Fresnel" => Descriptor(node, "Fresnel", "Surface", "#E6A94A",
+                "Approximates edge reflectance from the surface normal and view direction.",
+                [
+                    Pin("Normal", vector3, "Surface normal.", "0, 0, 1"),
+                    Pin("View Direction", vector3, "Direction toward the viewer.", "0, 0, 1"),
+                    Pin("Exponent", scalar, "Controls the width of the edge response.", "5"),
+                    Pin("Base", scalar, "Minimum response facing the viewer.", "0")
+                ], [Pin("Value", scalar, "Edge response from the base toward one.")]),
             "OneMinus" => Descriptor(node, $"One Minus ({type})", "Math", "#658AE5",
                 "Subtracts the input from one, component by component.",
                 [Pin("A", type, "Input value.", ZeroFor(type))],
@@ -346,8 +417,10 @@ public sealed class MaterialGraph
     new[]
     {
         "ScalarParameter", "VectorParameter", "Constant", "VectorConstant",
+        "Vector2Constant",
         "TextureCoordinate", "Time", "PixelNormal", "Panner", "Noise",
-        "Add", "Subtract", "Multiply", "Divide", "OneMinus", "Reroute"
+        "Add", "Subtract", "Multiply", "Divide", "Lerp", "Clamp", "Fresnel",
+        "OneMinus", "Reroute"
     }
     .Select(type => Describe(CreateNode(type, 0, 0)))
     .ToArray();
@@ -461,6 +534,11 @@ public sealed class MaterialGraph
         type == MaterialValueType.Scalar ? "0" :
         type == MaterialValueType.Vector2 ? "0, 0" :
         type == MaterialValueType.Vector4 ? "0, 0, 0, 0" : "0, 0, 0";
+
+    private static string OneFor(MaterialValueType type) =>
+        type == MaterialValueType.Scalar ? "1" :
+        type == MaterialValueType.Vector2 ? "1, 1" :
+        type == MaterialValueType.Vector4 ? "1, 1, 1, 1" : "1, 1, 1";
 
     private void OnNodesChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
