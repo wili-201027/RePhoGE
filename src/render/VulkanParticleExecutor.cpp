@@ -126,8 +126,7 @@ void VulkanParticleExecutor::createComputeResources(
     std::memset(mapped, 0, static_cast<std::size_t>(freeList_.size));
     auto* header = static_cast<particles::GpuFreeListHeader*>(mapped);
     header->count = static_cast<std::int32_t>(maxParticles_);
-    auto* indices = reinterpret_cast<std::uint32_t*>(
-        static_cast<std::uint8_t*>(mapped) + sizeof(*header));
+    auto* indices = reinterpret_cast<std::uint32_t*>(header + 1);
     for (std::uint32_t i = 0; i < maxParticles_; ++i) indices[i] = i;
     vkUnmapMemory(device_, freeList_.memory);
 
