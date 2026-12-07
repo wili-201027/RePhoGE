@@ -7,8 +7,6 @@
 #include "render/VulkanRendererMath.h"
 #include "render/VulkanRendererGeometry.h"
 #include "render/VulkanRendererTypes.h"
-#include "editor/EditorLayout.h"
-#include "editor/EditorOverlay.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
@@ -1966,7 +1964,6 @@ struct VulkanRenderer::Impl {
     bool fxaaToggleKeyWasDown = false;
     std::uint32_t taauDebugMode = 0;
     bool fxaaEnabled = false;
-    bool editorViewportEnabled = false;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
@@ -3426,19 +3423,7 @@ struct VulkanRenderer::Impl {
     }
 
     VkExtent2D cameraProjectionExtent() const {
-        if (!editorViewportEnabled || extent.width == 0 || extent.height == 0) {
-            return renderExtent;
-        }
-        const EditorLayout layout = EditorLayout::compute(
-            static_cast<int>(extent.width), static_cast<int>(extent.height));
-        const float scaleX = static_cast<float>(renderExtent.width) / extent.width;
-        const float scaleY = static_cast<float>(renderExtent.height) / extent.height;
-        return {
-            std::max(1u, static_cast<std::uint32_t>(
-                std::lround(layout.viewport.width * scaleX))),
-            std::max(1u, static_cast<std::uint32_t>(
-                std::lround(layout.viewport.height * scaleY)))
-        };
+        return renderExtent;
     }
 
     // Selects the clusters whose projected error fits the pixel threshold and
@@ -3735,8 +3720,7 @@ struct VulkanRenderer::Impl {
     void updateOverlay(
         const Scene& scene,
         int fps,
-        std::size_t frameIndex,
-        const EditorOverlayModel* editorOverlay) {
+        std::size_t frameIndex) {
         std::string extra = " | RES " +
             std::string(INTERNAL_RENDER_SCALE_LABELS[internalRenderScaleIndex]) +
             " R | TAAU ";
@@ -3757,7 +3741,7 @@ struct VulkanRenderer::Impl {
                 std::to_string(terrainStats.totalTriangles) + " TRIS";
         }
         const std::vector<Vertex> overlay = VulkanRendererInternal::buildOverlayMesh(
-            scene, fps, extent.width, extent.height, extra, editorOverlay);
+            scene, fps, extent.width, extent.height, extra, nullptr);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -4935,7 +4919,7 @@ struct VulkanRenderer::Impl {
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
-                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
+                true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPortalPipeline = createGraphicsPipeline(
                 vertex, fragment, true, false, false, true,
                 true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
@@ -6018,28 +6002,12 @@ struct VulkanRenderer::Impl {
                 (usePostFx ? 0u : writeIdx + 1u)],
             0,
             nullptr);
-        const EditorLayout editorLayout = EditorLayout::compute(
-            static_cast<int>(extent.width), static_cast<int>(extent.height));
-        const EditorRect viewportRect = editorViewportEnabled
-            ? editorLayout.viewport
-            : EditorRect{0, 0, static_cast<int>(extent.width),
-                        static_cast<int>(extent.height)};
         const PostProcessPushConstants postProcessConstants = {
             static_cast<float>(scene.exposure()),
             taauDebugMode,
             fxaaEnabled ? 1u : 0u,
-            (editorViewportEnabled ? 1u : 0u) |
-                (usePostFx ? 2u : 0u),
-            {
-                static_cast<float>(viewportRect.x) /
-                    static_cast<float>(extent.width),
-                static_cast<float>(viewportRect.y) /
-                    static_cast<float>(extent.height),
-                static_cast<float>(viewportRect.width) /
-                    static_cast<float>(extent.width),
-                static_cast<float>(viewportRect.height) /
-                    static_cast<float>(extent.height)
-            }
+            usePostFx ? 2u : 0u,
+            {0.0f, 0.0f, 1.0f, 1.0f}
         };
         vkCmdPushConstants(
             commandBuffer,
@@ -6100,10 +6068,8 @@ struct VulkanRenderer::Impl {
         const Scene& scene,
         int framebufferWidth,
         int framebufferHeight,
-        int fps,
-        const EditorOverlayModel* editorOverlay) {
+        int fps) {
         if (!initialized || framebufferWidth <= 0 || framebufferHeight <= 0) return;
-        editorViewportEnabled = editorOverlay && editorOverlay->visible;
 
         const bool resolutionKeyDown =
             glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
@@ -6175,7 +6141,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(scene, currentFrame);
         refreshEnvironment(scene);
         updateLightingBuffer(scene, currentFrame);
-        updateOverlay(scene, fps, currentFrame, editorOverlay);
+        updateOverlay(scene, fps, currentFrame);
         recordCommands(frame.commandBuffer, imageIndex, scene);
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
@@ -6214,7 +6180,7 @@ struct VulkanRenderer::Impl {
         for (const MovingTestLight& light : scene.movingLights()) {
             objectMotion.lightPositions.push_back(light.position);
         }
-        objectMotion.valid = taauDebugMode == 0u;
+        objectMotion.valid = true;
         previousPortals = scene.portals;
         hasPreviousPortals = true;
 
@@ -6250,7 +6216,6 @@ void VulkanRenderer::draw(
     const Scene& scene,
     int framebufferWidth,
     int framebufferHeight,
-    int fps,
-    const EditorOverlayModel* editorOverlay) {
-    impl_->draw(scene, framebufferWidth, framebufferHeight, fps, editorOverlay);
+    int fps) {
+    impl_->draw(scene, framebufferWidth, framebufferHeight, fps);
 }

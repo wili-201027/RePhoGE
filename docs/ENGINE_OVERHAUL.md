@@ -109,29 +109,29 @@ by `LightingTests`. General scene, material, script, automation, and rig import
 pipelines remain future work; the current Vulkan renderer still has its test
 geometry authored in C++.
 
-## 8. Modular visual world editor
+## 8. Separate C# editor and C++ runtime
 
-The application starts in the DREAMCORE editor and loads the demo world into
-its integrated viewport. The toolbar, hierarchy, inspector, and status footer
-are separate regions around that viewport. Use `Up`/`Down` to select, `A` to
-add a point light, `X` to remove, `Left`/`Right` to adjust the selected light
-intensity or fog density, and `Ctrl+S` to save. `F2` toggles between the editor
-and the game view. The hierarchy is selectable with the visible mouse cursor;
-toolbar buttons also add, delete, and save.
+The C++ executable starts directly in the runtime and does not embed an editor
+UI. The independent WPF application in `Editor/RePhoGE.Editor/` opens project
+manifests and starts its content browser at `Content/`. It lists only the
+current folder's immediate files and directories; double-clicking a directory
+navigates into it without recursively loading its contents. The project
+manifest is identified separately from `.world` scene files, and editing is
+restricted to assets under `Content/`. New-project creation rejects existing project
+roots, Git working trees, and protected system locations. The `.mat` editor
+stores a versioned JSON material graph (migrating version 1 files on load),
+with parameters, constants, UV, Time, Pixel Normal, Panner, Noise, math,
+reroute, and a required Material Output node. Its searchable palette supports
+adding nodes; typed pins can be connected or disconnected, and selected-node
+inputs are editable. A CPU graph evaluator drives a WPF 3D preview of primitive
+shapes or ASCII/binary STL meshes. The preview remains an approximation and is
+not connected to the C++ renderer. Animation editing, script
+diagnostics/debugging, and runtime viewport integration remain future work.
 
-The editor code is divided into `src/editor/EditorSession.*` (world operations
-and serialization), `EditorInput.*` (keyboard actions), `EditorLayout.h`
-(shared panel and viewport geometry), and `EditorOverlay.*` (view model).
-The Vulkan implementation is split by responsibility: `VulkanRenderer.cpp`
-owns device/frame orchestration, `VulkanRendererGeometry.*` builds test meshes,
-`VulkanRendererMath.*` contains camera/matrix helpers, and
-`VulkanRendererOverlay.*` composes the editor HUD. The shared GPU vertex/matrix
-types are in `VulkanRendererTypes.h`. `Scene` routes the loaded environment to
-the viewport. The editor is not yet a free-form docking UI. The cursor is
-visible in editor mode and hidden for game-view camera control. Layout and text
-scale with framebuffer resolution. The viewport uses the existing lab
-geometry; DREAMCORE does not yet provide general mesh, material, script, or
-automation importers.
+The `src/editor/` C++ sources are retained for `WorldEditorTests`, but are not
+compiled into `Game3DBase`. `VulkanRenderer.cpp` owns device/frame orchestration,
+`VulkanRendererGeometry.*` builds test meshes, `VulkanRendererMath.*` contains
+camera/matrix helpers, and `VulkanRendererOverlay.*` renders the runtime HUD.
 
 ## 9. Runtime error reports
 

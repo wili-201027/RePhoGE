@@ -1,0 +1,206 @@
+<UserControl x:Class="RePhoGE.Editor.Controls.MaterialEditorControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:controls="clr-namespace:RePhoGE.Editor.Controls">
+    <Grid Background="{StaticResource CanvasBrush}" Margin="12">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="320" />
+        </Grid.ColumnDefinitions>
+
+        <TabControl Grid.Column="0" Margin="0,0,10,0"
+                    Background="{StaticResource PanelBrush}"
+                    BorderBrush="{StaticResource LineBrush}">
+            <TabItem Header="GRAPH" FontSize="9">
+                <controls:MaterialGraphEditor x:Name="GraphEditor"
+                                              Material="{Binding Material}"
+                                              IsEnabled="{Binding CanEdit}" />
+            </TabItem>
+            <TabItem Header="PREVIEW" FontSize="9">
+                <Border Background="#14161D" BorderBrush="{StaticResource LineBrush}"
+                        BorderThickness="1" CornerRadius="7" Padding="12">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <DockPanel Margin="2,0,2,10">
+                            <TextBlock Text="LIVE MATERIAL PREVIEW"
+                                       Foreground="{StaticResource TextSecondaryBrush}"
+                                       FontSize="9" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            <ComboBox DockPanel.Dock="Right" Width="140"
+                                      Style="{StaticResource DarkComboBox}"
+                                      SelectedValuePath="Content"
+                                      SelectedValue="{Binding Material.PreviewShape, UpdateSourceTrigger=PropertyChanged}"
+                                      IsEnabled="{Binding CanEdit}">
+                                <ComboBoxItem Content="Sphere" />
+                                <ComboBoxItem Content="Cube" />
+                                <ComboBoxItem Content="Cylinder" />
+                                <ComboBoxItem Content="Cone" />
+                                <ComboBoxItem Content="STL" />
+                            </ComboBox>
+                        </DockPanel>
+
+                        <Viewport3D x:Name="PreviewViewport" Grid.Row="1" ClipToBounds="True"
+                                    MouseLeftButtonDown="Preview_OnMouseLeftButtonDown"
+                                    MouseLeftButtonUp="Preview_OnMouseLeftButtonUp"
+                                    MouseMove="Preview_OnMouseMove">
+                            <Viewport3D.Camera>
+                                <PerspectiveCamera Position="3,2.1,3" LookDirection="-3,-1.2,-3"
+                                                   UpDirection="0,1,0" FieldOfView="42" />
+                            </Viewport3D.Camera>
+                        </Viewport3D>
+
+                        <TextBlock x:Name="PreviewStatus" Grid.Row="2"
+                                   Foreground="{StaticResource TextMutedBrush}" FontSize="9"
+                                   Text="Drag to rotate the preview mesh" Margin="2,9,0,0" />
+                    </Grid>
+                </Border>
+            </TabItem>
+        </TabControl>
+
+        <Border Grid.Column="1" Background="{StaticResource PanelBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="7" Padding="16">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel>
+                    <TextBlock Text="MATERIAL INSTANCE" Foreground="{StaticResource AccentBrush}"
+                               FontSize="9" FontWeight="Bold" />
+                    <TextBlock Text="{Binding Title}" Foreground="{StaticResource TextPrimaryBrush}"
+                               FontSize="18" FontWeight="SemiBold" Margin="0,5,0,18" />
+
+                    <TextBlock Text="NAME" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" FontWeight="SemiBold" />
+                    <TextBox Text="{Binding Material.Name, UpdateSourceTrigger=PropertyChanged}"
+                             Style="{StaticResource DarkTextBox}" Margin="0,5,0,15"
+                             IsReadOnly="{Binding IsReadOnly}" />
+
+                    <TextBlock Text="BASE COLOR" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" FontWeight="SemiBold" />
+                    <Grid Margin="0,5,0,15">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="35" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Border x:Name="ColorSwatch" BorderBrush="{StaticResource LineBrush}"
+                                BorderThickness="1" CornerRadius="3" Margin="0,0,7,0" />
+                        <TextBox Grid.Column="1"
+                                 Text="{Binding Material.BaseColor, UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource DarkTextBox}" IsReadOnly="{Binding IsReadOnly}" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,14">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="ROUGHNESS" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Material.Roughness, StringFormat={}{0:F2}}"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="9" />
+                        <Slider Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                Minimum="0" Maximum="1" TickFrequency="0.01"
+                                Value="{Binding Material.Roughness, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanEdit}" />
+                    </Grid>
+
+                    <Grid Margin="0,0,0,17">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Text="METALLIC" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding Material.Metallic, StringFormat={}{0:F2}}"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontSize="9" />
+                        <Slider Grid.Row="1" Grid.ColumnSpan="2" Margin="0,8,0,0"
+                                Minimum="0" Maximum="1" TickFrequency="0.01"
+                                Value="{Binding Material.Metallic, UpdateSourceTrigger=PropertyChanged}"
+                                IsEnabled="{Binding CanEdit}" />
+                    </Grid>
+
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,0,0,15" />
+                    <TextBlock Text="SELECTED NODE" Foreground="{StaticResource AccentBrush}"
+                               FontSize="9" FontWeight="Bold" />
+                    <TextBlock Text="{Binding ElementName=GraphEditor, Path=SelectedNode.Type,
+                                              TargetNullValue=Select a node in the graph}"
+                               Foreground="{StaticResource TextPrimaryBrush}" FontSize="13"
+                               FontWeight="SemiBold" Margin="0,5,0,12" />
+
+                    <StackPanel IsEnabled="{Binding CanEdit}">
+                        <TextBlock Text="PARAMETER NAME" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBox Text="{Binding ElementName=GraphEditor, Path=SelectedNode.ParameterName,
+                                                UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource DarkTextBox}" Margin="0,5,0,12" />
+
+                        <TextBlock Text="VALUE" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <TextBox Text="{Binding ElementName=GraphEditor, Path=SelectedNode.Value,
+                                                UpdateSourceTrigger=PropertyChanged}"
+                                 Style="{StaticResource DarkTextBox}" Margin="0,5,0,12" />
+
+                        <TextBlock Text="MATH / REROUTE DIMENSIONS"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="8" FontWeight="SemiBold" />
+                        <ComboBox Style="{StaticResource DarkComboBox}" Margin="0,5,0,12"
+                                  SelectedValuePath="Content"
+                                  IsEnabled="{Binding ElementName=GraphEditor,
+                                      Path=SelectedNodeCanChooseValueType}"
+                                  SelectedValue="{Binding ElementName=GraphEditor,
+                                      Path=SelectedNode.ValueType, UpdateSourceTrigger=PropertyChanged}">
+                            <ComboBoxItem Content="Scalar" />
+                            <ComboBoxItem Content="Vector2" />
+                            <ComboBoxItem Content="Vector3" />
+                            <ComboBoxItem Content="Vector4" />
+                        </ComboBox>
+
+                        <ItemsControl ItemsSource="{Binding ElementName=GraphEditor, Path=SelectedInputs}">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="0,0,0,10">
+                                        <DockPanel>
+                                            <TextBlock Text="{Binding Type}" DockPanel.Dock="Right"
+                                                       Foreground="{StaticResource TextMutedBrush}"
+                                                       FontSize="7" />
+                                            <TextBlock Text="{Binding Name}"
+                                                       Foreground="{StaticResource TextMutedBrush}"
+                                                       FontSize="8" FontWeight="SemiBold" />
+                                        </DockPanel>
+                                        <TextBox Text="{Binding Value, UpdateSourceTrigger=PropertyChanged}"
+                                                 Style="{StaticResource DarkTextBox}" Margin="0,4,0,0"
+                                                 ToolTip="{Binding Description}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </StackPanel>
+
+                    <Border Height="1" Background="{StaticResource LineBrush}" Margin="0,2,0,15" />
+                    <TextBlock Text="CUSTOM STL PREVIEW" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" FontWeight="SemiBold" />
+                    <TextBlock Text="{Binding Material.StlPath, TargetNullValue=No STL selected}"
+                               Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
+                               TextWrapping="Wrap" Margin="0,7,0,9" />
+                    <Button Content="CHOOSE STL…" Style="{StaticResource QuietButton}"
+                            HorizontalAlignment="Left" Click="ChooseStl_OnClick"
+                            IsEnabled="{Binding CanEdit}" />
+                    <TextBlock Text="Supports binary and ASCII STL. The file path is stored relative to this material."
+                               Foreground="{StaticResource TextMutedBrush}" FontSize="8"
+                               TextWrapping="Wrap" Margin="0,10,0,0" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+    </Grid>
+</UserControl>

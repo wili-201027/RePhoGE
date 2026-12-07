@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 
@@ -79,7 +80,234 @@ public sealed class WorldProperty(string name, string value, int sourceLine) : I
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed record AssetEntry(string Name, string Kind, string Glyph, string Color, string Detail, string FullPath);
+public sealed record AssetEntry(
+    string Name,
+    string Kind,
+    string Glyph,
+    string Color,
+    string Detail,
+    string FullPath,
+    bool IsReadOnly = false);
+
+public sealed class ProjectTreeEntry(
+    string name,
+    string kind,
+    string glyph,
+    string color,
+    string fullPath,
+    bool isDirectory,
+    bool isReadOnly)
+{
+    public string Name { get; } = name;
+    public string Kind { get; } = kind;
+    public string Glyph { get; } = glyph;
+    public string Color { get; } = color;
+    public string FullPath { get; } = fullPath;
+    public bool IsDirectory { get; } = isDirectory;
+    public bool IsReadOnly { get; } = isReadOnly;
+    public string AccessLabel => IsReadOnly ? "READ ONLY" : "EDITABLE";
+    public bool IsExpanded { get; set; }
+    public ObservableCollection<ProjectTreeEntry> Children { get; } = [];
+}
+
+public sealed class MaterialDefinition : INotifyPropertyChanged
+{
+    private string _name;
+    private string _baseColor;
+    private double _metallic;
+    private double _roughness;
+    private string _previewShape;
+    private string _stlPath;
+
+    public MaterialDefinition(
+        string name,
+        string baseColor,
+        double metallic,
+        double roughness,
+        string previewShape,
+        string stlPath,
+        bool isReadOnly,
+        MaterialGraph? graph = null)
+    {
+        _name = name;
+        _baseColor = baseColor;
+        _metallic = metallic;
+        _roughness = roughness;
+        _previewShape = previewShape;
+        _stlPath = stlPath;
+        IsReadOnly = isReadOnly;
+        Graph = graph ?? MaterialGraph.CreateDefault(baseColor, metallic, roughness);
+        Graph.Changed += OnGraphChanged;
+        SyncInstanceValuesFromGraph();
+    }
+
+    public MaterialGraph Graph { get; }
+    public bool IsReadOnly { get; }
+
+    public string Name
+    {
+        get => _name;
+        set => SetField(ref _name, value);
+    }
+
+    public string BaseColor
+    {
+        get => _baseColor;
+        set
+        {
+            if (SetField(ref _baseColor, value))
+            {
+                Graph.SetParameterValue("BaseColor", value);
+            }
+        }
+    }
+
+    public double Metallic
+    {
+        get => _metallic;
+        set
+        {
+            if (SetField(ref _metallic, Math.Clamp(value, 0, 1)))
+            {
+                Graph.SetParameterValue("Metallic", _metallic.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+    }
+
+    public double Roughness
+    {
+        get => _roughness;
+        set
+        {
+            if (SetField(ref _roughness, Math.Clamp(value, 0, 1)))
+            {
+                Graph.SetParameterValue("Roughness", _roughness.ToString(CultureInfo.InvariantCulture));
+            }
+        }
+    }
+
+    public string PreviewShape
+    {
+        get => _previewShape;
+        set => SetField(ref _previewShape, value);
+    }
+
+    public string StlPath
+    {
+        get => _stlPath;
+        set => SetField(ref _stlPath, value);
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    private void OnGraphChanged(object? sender, EventArgs e)
+    {
+        SyncInstanceValuesFromGraph();
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Graph)));
+    }
+
+    private void SyncInstanceValuesFromGraph()
+    {
+        var color = Graph.FindParameter("BaseColor");
+        if (color is not null)
+        {
+            SetField(ref _baseColor, color.Value, nameof(BaseColor));
+        }
+
+        var metallic = Graph.FindParameter("Metallic");
+        if (metallic is not null &&
+            double.TryParse(metallic.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var metallicValue) &&
+            double.IsFinite(metallicValue))
+        {
+            SetField(ref _metallic, Math.Clamp(metallicValue, 0, 1), nameof(Metallic));
+        }
+
+        var roughness = Graph.FindParameter("Roughness");
+        if (roughness is not null &&
+            double.TryParse(roughness.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var roughnessValue) &&
+            double.IsFinite(roughnessValue))
+        {
+            SetField(ref _roughness, Math.Clamp(roughnessValue, 0, 1), nameof(Roughness));
+        }
+    }
+
+    private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value))
+        {
+            return false;
+        }
+
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
+        return true;
+    }
+}
+
+public sealed class AssetDocument(
+    string path,
+    string text,
+    bool isReadOnly = false,
+    MaterialDefinition? material = null) : INotifyPropertyChanged
+{
+    private string _text = text;
+    private bool _isDirty;
+
+    public string Path { get; } = path;
+    public string Title => System.IO.Path.GetFileName(Path);
+    public string TabTitle => IsDirty ? $"{Title} *" : Title;
+    public bool IsReadOnly { get; } = isReadOnly;
+    public bool CanEdit => !IsReadOnly;
+    public MaterialDefinition? Material { get; } = material;
+
+    public AssetDocument(string path, string text, MaterialDefinition material)
+        : this(path, text, material.IsReadOnly, material)
+    {
+        material.PropertyChanged += OnMaterialPropertyChanged;
+    }
+
+    public string Text
+    {
+        get => _text;
+        set
+        {
+            if (_text == value)
+            {
+                return;
+            }
+
+            _text = value;
+            IsDirty = true;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Text)));
+        }
+    }
+
+    public bool IsDirty
+    {
+        get => _isDirty;
+        private set
+        {
+            if (_isDirty == value)
+            {
+                return;
+            }
+
+            _isDirty = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDirty)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TabTitle)));
+        }
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public void MarkSaved() => IsDirty = false;
+
+    private void OnMaterialPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        IsDirty = true;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Material)));
+    }
+}
 
 public sealed record LogEntry(string Time, string Level, string Message, string Color);
 
