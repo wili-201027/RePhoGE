@@ -115,6 +115,15 @@ if(REPHOGE_BUILD_MODULES)
     include(cmake/RePhoGEModules.cmake)
     add_subdirectory(src/modules)
     target_link_libraries(Game3DBase PRIVATE rephoge_host_core)   # ModuleHost disponible para Engine
+    target_compile_definitions(Game3DBase PRIVATE
+        REPHOGE_BUILD_MODULES=1
+        REPHOGE_MODULE_DIR="${CMAKE_BINARY_DIR}/modules"
+    )
+    foreach(module postprocess particles)
+        if(TARGET ${module}_shaders)
+            add_dependencies(GameShaders ${module}_shaders)
+        endif()
+    endforeach()
 endif()
 if(BUILD_TESTING)
     add_executable(PortalSystemTests

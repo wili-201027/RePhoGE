@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <typeindex>
 #include <unordered_map>
 #include <utility>
@@ -17,6 +18,9 @@ class Scene;
 class VulkanRenderer;
 class EditorSession;
 class EditorInput;
+namespace rpge {
+class ModuleHost;
+}
 
 class Engine {
 public:
@@ -29,6 +33,8 @@ public:
     void render();
     bool isRunning() const;
     void stop() { m_running = false; }
+    void* queryModuleService(
+        const std::string& name, std::uint32_t minimumVersion = 0) const;
 
     EntityID createEntity();
     void destroyEntity(EntityID id);
@@ -70,6 +76,9 @@ private:
     std::unique_ptr<EditorSession> editorSession_;
     std::unique_ptr<EditorInput> editorInput_;
     std::unique_ptr<VulkanRenderer> renderer_;
+#ifdef REPHOGE_BUILD_MODULES
+    std::unique_ptr<rpge::ModuleHost> moduleHost_;
+#endif
     double fixedStepAccumulator_ = 0.0;
     double fpsLastUpdate_ = 0.0;
     std::uint64_t fpsFrameCount_ = 0;
