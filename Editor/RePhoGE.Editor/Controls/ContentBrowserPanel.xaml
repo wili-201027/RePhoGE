@@ -18,51 +18,79 @@
 
         <Grid Grid.Row="1" Margin="13,0,13,4">
             <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="190" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="Files found under the selected Content directory"
+            <Button Content="UP" Grid.Column="0" Margin="0,0,9,0"
+                    Style="{StaticResource QuietButton}"
+                    Command="{Binding NavigateToParentCommand}" />
+            <TextBlock Grid.Column="1" Text="Double-click a folder to browse; double-click an asset to open"
                        Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
                        VerticalAlignment="Center" />
-            <TextBox Grid.Column="1" Text="{Binding AssetFilter, UpdateSourceTrigger=PropertyChanged}"
+            <TextBox Grid.Column="2" Text="{Binding AssetFilter, UpdateSourceTrigger=PropertyChanged}"
                      Style="{StaticResource DarkTextBox}" Padding="7,3" />
         </Grid>
 
         <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding AssetsView}" Margin="12,2,12,10">
-                <ItemsControl.ItemsPanel>
+            <ListBox x:Name="ContentGrid" ItemsSource="{Binding AssetsView}" Margin="12,2,12,10"
+                     Background="Transparent" BorderThickness="0"
+                     MouseDoubleClick="ContentGrid_OnMouseDoubleClick">
+                <ListBox.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <WrapPanel />
+                        <WrapPanel ItemWidth="142" ItemHeight="126" />
                     </ItemsPanelTemplate>
-                </ItemsControl.ItemsPanel>
-                <ItemsControl.ItemTemplate>
+                </ListBox.ItemsPanel>
+                <ListBox.ItemContainerStyle>
+                    <Style TargetType="ListBoxItem">
+                        <Setter Property="Padding" Value="0" />
+                        <Setter Property="Margin" Value="0" />
+                        <Setter Property="BorderThickness" Value="0" />
+                        <Setter Property="Background" Value="Transparent" />
+                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                        <Setter Property="VerticalContentAlignment" Value="Stretch" />
+                        <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="ListBoxItem">
+                                    <ContentPresenter />
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ListBox.ItemContainerStyle>
+                <ListBox.ItemTemplate>
                     <DataTemplate>
-                        <Button Width="164" Height="86" Margin="0,0,8,7" Padding="0"
-                                Background="{StaticResource PanelRaisedBrush}" BorderBrush="{StaticResource LineBrush}"
-                                BorderThickness="1" Cursor="Hand"
-                                Command="{Binding DataContext.OpenContentItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                CommandParameter="{Binding}">
-                            <Grid Margin="9">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="40" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Border Width="34" Height="34" CornerRadius="7" Background="{StaticResource CanvasBrush}">
-                                    <TextBlock Text="{Binding Glyph}" Foreground="{Binding Color}" FontSize="18"
-                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        <Border Margin="4" Padding="8" CornerRadius="6"
+                                Background="{StaticResource PanelRaisedBrush}"
+                                BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                                Cursor="Hand">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Border Width="48" Height="48" CornerRadius="11"
+                                        Background="{StaticResource CanvasBrush}"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock Text="{Binding Glyph}" Foreground="{Binding Color}"
+                                               FontSize="25" HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
                                 </Border>
-                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="8,0,0,0">
-                                    <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}"
-                                               FontSize="10" TextTrimming="CharacterEllipsis" />
-                                    <TextBlock Text="{Binding Kind}" Foreground="{Binding Color}" FontSize="8" Margin="0,3,0,0" />
-                                    <TextBlock Text="{Binding Detail}" Foreground="{StaticResource TextMutedBrush}"
-                                               FontSize="8" Margin="0,3,0,0" TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
+                                <TextBlock Grid.Row="1" Text="{Binding Name}"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="9" FontWeight="SemiBold"
+                                           HorizontalAlignment="Center" TextAlignment="Center"
+                                           TextTrimming="CharacterEllipsis" Margin="0,7,0,0" />
+                                <TextBlock Grid.Row="2" Text="{Binding Kind}"
+                                           Foreground="{Binding Color}" FontSize="7"
+                                           HorizontalAlignment="Center" Margin="0,3,0,0" />
                             </Grid>
-                        </Button>
+                        </Border>
                     </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+                </ListBox.ItemTemplate>
+            </ListBox>
         </ScrollViewer>
     </Grid>
 </UserControl>

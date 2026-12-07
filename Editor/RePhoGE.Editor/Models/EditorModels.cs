@@ -79,7 +79,14 @@ public sealed class WorldProperty(string name, string value, int sourceLine) : I
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 
-public sealed record AssetEntry(string Name, string Kind, string Glyph, string Color, string Detail, string FullPath);
+public sealed record AssetEntry(
+    string Name,
+    string Kind,
+    string Glyph,
+    string Color,
+    string Detail,
+    string FullPath,
+    bool IsDirectory = false);
 
 public sealed record LogEntry(string Time, string Level, string Message, string Color);
 

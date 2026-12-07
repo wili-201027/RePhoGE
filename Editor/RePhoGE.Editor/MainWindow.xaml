@@ -133,7 +133,44 @@
             <controls:HierarchyPanel Grid.Column="0" />
             <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"
                           Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
-            <controls:ViewportPanel Grid.Column="2" />
+            <Grid Grid.Column="2">
+                <controls:ViewportPanel>
+                    <controls:ViewportPanel.Style>
+                        <Style TargetType="controls:ViewportPanel">
+                            <Setter Property="Visibility" Value="Visible" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSceneOpen}" Value="True">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </controls:ViewportPanel.Style>
+                </controls:ViewportPanel>
+                <TabControl ItemsSource="{Binding OpenWorlds}"
+                            SelectedItem="{Binding ActiveWorld, Mode=TwoWay}"
+                            ItemContainerStyle="{StaticResource EditorTabItem}">
+                    <TabControl.Style>
+                        <Style TargetType="TabControl" BasedOn="{StaticResource EditorTabControl}">
+                            <Setter Property="Visibility" Value="Collapsed" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsSceneOpen}" Value="True">
+                                    <Setter Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TabControl.Style>
+                    <TabControl.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding TabTitle}" />
+                        </DataTemplate>
+                    </TabControl.ItemTemplate>
+                    <TabControl.ContentTemplate>
+                        <DataTemplate>
+                            <controls:ViewportPanel />
+                        </DataTemplate>
+                    </TabControl.ContentTemplate>
+                </TabControl>
+            </Grid>
             <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"
                           Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
             <controls:InspectorPanel Grid.Column="4" />
