@@ -88,6 +88,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool HasProject => _projectPath is not null;
     public bool HasPendingEdits => IsDirty || OpenDocuments.Any(document => document.IsDirty);
     public bool IsSceneOpen => _worldDocument is not null;
+    public bool CanNavigateUp =>
+        _currentContentPath is not null &&
+        _contentRoot is not null &&
+        !Path.GetFullPath(_currentContentPath).Equals(
+            Path.GetFullPath(_contentRoot),
+            StringComparison.OrdinalIgnoreCase);
+    public WorldTab? ActiveWorld
+    {
+        get => _activeWorld;
+        set => ActivateWorld(value);
+    }
     public string ProjectName
     {
         get => _projectName;
@@ -145,6 +156,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand SaveAssetDocumentCommand { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+    public event Action<AssetEntry>? AssetOpenRequested;
 
     public bool OpenProject(string manifestPath)
     {
@@ -173,11 +185,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             _currentContentPath = project.ContentPath;
             _projectManifestPath = project.ManifestPath;
             ProjectName = project.Name;
-            Assets.Clear();
-            foreach (var asset in files)
-            {
-                Assets.Add(asset);
-            }
+            ClearOpenWorlds();
+            LoadCurrentContent();
 
             ProjectTreeRoots.Clear();
             foreach (var entry in contentEntries)
@@ -207,11 +216,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(SceneName));
             OnPropertyChanged(nameof(SceneObjectCount));
 
-            var firstWorld = files.FirstOrDefault(asset =>
-                Path.GetExtension(asset.FullPath).Equals(".world", StringComparison.OrdinalIgnoreCase));
+            var firstWorld = files.FirstOrDefault(path =>
+                Path.GetExtension(path).Equals(".world", StringComparison.OrdinalIgnoreCase));
             if (firstWorld is not null)
             {
-                OpenWorld(firstWorld.FullPath);
+                OpenWorld(firstWorld);
             }
             else
             {
@@ -539,20 +548,116 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             IsDirty = false;
             _isLoadingScene = false;
             Status = $"Loaded {Path.GetFileName(path)}";
-            OnPropertyChanged(nameof(IsSceneOpen));
-            OnPropertyChanged(nameof(SceneFileName));
-            OnPropertyChanged(nameof(ScenePath));
-            OnPropertyChanged(nameof(SceneName));
-            OnPropertyChanged(nameof(SceneObjectCount));
             AddLog("SCENE", $"Loaded {Path.GetFileName(path)} ({root.Children.Count} objects)", "#5ED6A1");
         }
         catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
+            exception is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             _isLoadingScene = false;
             Status = $"Could not load scene: {exception.Message}";
             AddLog("ERROR", Status, "#F07878");
         }
+    }
+
+    private void NavigateToParent()
+    {
+        if (!CanNavigateUp || _currentContentPath is null)
+        {
+            return;
+        }
+
+        _currentContentPath = Directory.GetParent(_currentContentPath)?.FullName ?? _contentRoot;
+        LoadCurrentContent();
+    }
+
+    private void LoadCurrentContent()
+    {
+        if (_contentRoot is null || _currentContentPath is null)
+        {
+            return;
+        }
+
+        var entries = new List<AssetEntry>();
+        entries.AddRange(Directory.EnumerateDirectories(_currentContentPath)
+            .Where(IsNotReparsePoint)
+            .Select(path => CreateAssetEntry(_contentRoot, path, isDirectory: true)));
+        entries.AddRange(Directory.EnumerateFiles(_currentContentPath)
+            .Where(IsNotReparsePoint)
+            .Select(path => CreateAssetEntry(_contentRoot, path, isDirectory: false)));
+
+        Assets.Clear();
+        foreach (var entry in entries
+                     .OrderByDescending(entry => entry.IsDirectory)
+                     .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            Assets.Add(entry);
+        }
+
+        AssetsView.Refresh();
+        OnPropertyChanged(nameof(ContentLocation));
+        OnPropertyChanged(nameof(CanNavigateUp));
+        (NavigateToParentCommand as RelayCommand)?.Refresh();
+    }
+
+    private void ActivateWorld(WorldTab? world)
+    {
+        if (ReferenceEquals(_activeWorld, world))
+        {
+            return;
+        }
+
+        if (_activeWorld is not null)
+        {
+            _activeWorld.IsDirty = IsDirty;
+            SubscribeToWorld(_activeWorld.Document, subscribe: false);
+        }
+
+        _activeWorld = world;
+        _worldDocument = world?.Document;
+        _isLoadingScene = true;
+        RootNodes.Clear();
+        if (world is not null)
+        {
+            RootNodes.Add(world.Root);
+            SelectedObject = world.Root.Children.FirstOrDefault() ?? world.Root;
+            SubscribeToWorld(world.Document, subscribe: true);
+        }
+        else
+        {
+            SelectedObject = null;
+        }
+
+        IsDirty = world?.IsDirty ?? false;
+        _isLoadingScene = false;
+        OnPropertyChanged(nameof(ActiveWorld));
+        OnPropertyChanged(nameof(IsSceneOpen));
+        OnPropertyChanged(nameof(SceneFileName));
+        OnPropertyChanged(nameof(ScenePath));
+        OnPropertyChanged(nameof(SceneName));
+        OnPropertyChanged(nameof(SceneObjectCount));
+    }
+
+    private void SubscribeToWorld(WorldDocument document, bool subscribe)
+    {
+        foreach (var property in document.Sections.SelectMany(section => section.Properties))
+        {
+            if (subscribe)
+            {
+                property.PropertyChanged += OnScenePropertyChanged;
+            }
+            else
+            {
+                property.PropertyChanged -= OnScenePropertyChanged;
+            }
+        }
+    }
+
+    private void ClearActiveWorld() => ActivateWorld(null);
+
+    private void ClearOpenWorlds()
+    {
+        ClearActiveWorld();
+        OpenWorlds.Clear();
     }
 
     private void SaveScene()
@@ -566,6 +671,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             File.WriteAllText(_worldDocument.Path, _worldFileService.Serialize(_worldDocument));
             IsDirty = false;
+            if (_activeWorld is not null)
+            {
+                _activeWorld.IsDirty = false;
+            }
             Status = $"Saved {Path.GetFileName(_worldDocument.Path)}";
             AddLog("SAVE", $"Saved scene to {_worldDocument.Path}", "#5ED6A1");
         }
@@ -623,6 +732,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         if (!_isLoadingScene && e.PropertyName == nameof(WorldProperty.Value))
         {
             IsDirty = true;
+            if (_activeWorld is not null)
+            {
+                _activeWorld.IsDirty = true;
+            }
             Status = "Scene has unsaved changes";
             OnPropertyChanged(nameof(SceneObjectCount));
         }
@@ -644,6 +757,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             ".world" => ("SCENE", "◈", "#9B7BFF"),
             ".mat" => ("MATERIAL", "◉", "#59D7E8"),
             ".md" => ("DOCUMENT", "≡", "#A5A8B5"),
+            ".cs" => ("SCRIPT", "⌘", "#65B7D8"),
             _ => (string.IsNullOrEmpty(extension) ? "FILE" : extension.TrimStart('.').ToUpperInvariant(),
                 "◇", "#59D7E8")
         };
