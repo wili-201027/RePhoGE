@@ -19,7 +19,7 @@ void SphFluid::calibrateMass(float spacing) {
     const int r = static_cast<int>(std::ceil(h / spacing));
     for (int k = -r; k <= r; ++k) for (int j = -r; j <= r; ++j) for (int i = -r; i <= r; ++i) {
         const float r2 = (i * i + j * j + k * k) * spacing * spacing;
-        if (r2 < h2) { const float t = h2 - r2; sum += poly6 * t * t * t; }
+        if (r2 < h2) { const float t = h2 - r2; sum += static_cast<double>(poly6) * t * t * t; }
     }
     params.particleMass = static_cast<float>(params.restDensity / sum);
 }
