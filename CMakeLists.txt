@@ -178,6 +178,14 @@ if(BUILD_TESTING)
     target_include_directories(WorldEditorTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    # El test carga el mapa demo desde la carpeta del ejecutable: no depender de que Game3DBase se haya compilado.
+    add_custom_command(TARGET WorldEditorTests POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:WorldEditorTests>/Project/Content/Demo"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Demo/DREAMCORE.world"
+            "$<TARGET_FILE_DIR:WorldEditorTests>/Project/Content/Demo/DREAMCORE.world"
+        VERBATIM
+    )
     add_test(NAME WorldEditorTests COMMAND WorldEditorTests)
 
     add_executable(ErrorReporterTests

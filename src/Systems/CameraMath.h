@@ -3,6 +3,7 @@
 #include "math/Quat.h"
 #include "physics/Vec3.h"
 
+#include <cstdint>
 #include <algorithm>
 #include <cmath>
 #include <utility>
