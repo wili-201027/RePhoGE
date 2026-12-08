@@ -84,7 +84,9 @@ int roomForPosition(vec3 position) {
 
 
 vec3 fresnelSchlick(float cosine, vec3 baseReflectance) {
-    float factor = pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+    float m = clamp(1.0 - cosine, 0.0, 1.0);
+    float m2 = m * m;
+    float factor = m2 * m2 * m;   // (1-cos)^5 sin pow()
     return baseReflectance + (1.0 - baseReflectance) * factor;
 }
 
@@ -92,20 +94,26 @@ vec3 fresnelSchlickRoughness(
     float cosine,
     vec3 baseReflectance,
     float roughness) {
-    float factor = pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+    float m = clamp(1.0 - cosine, 0.0, 1.0);
+    float m2 = m * m;
+    float factor = m2 * m2 * m;   // (1-cos)^5 sin pow()
     vec3 grazing = max(vec3(1.0 - roughness), baseReflectance);
     return baseReflectance + (grazing - baseReflectance) * factor;
 }
 
+const float WALL_UV_SCALE = 0.45;
+
+// Proyección planar por eje dominante. Es LINEAL en `position`, así que
+// parallaxOcclusionUv la reutiliza para convertir vectores a incrementos de UV.
 vec2 wallTextureCoordinates(vec3 position, vec3 normal) {
     vec3 axisWeights = abs(normal);
     if (axisWeights.x >= axisWeights.y && axisWeights.x >= axisWeights.z) {
-        return position.zy * 0.45;
+        return position.zy * WALL_UV_SCALE;
     }
     if (axisWeights.y >= axisWeights.z) {
-        return position.xz * 0.45;
+        return position.xz * WALL_UV_SCALE;
     }
-    return position.xy * 0.45;
+    return position.xy * WALL_UV_SCALE;
 }
 
 mat3 surfaceTangentFrame(
@@ -623,6 +631,61 @@ vec2 motionVector() {
     return currentUv - previousUv;
 }
 
+// ---------------------------------------------------------------------------
+// Parallax Occlusion Mapping (referencia CPU y tests: src/render/ParallaxMath.h)
+// El canal alfa de wallNormalMap es la altura h in [0,1]; h = 0.5 coincide con
+// el polígono y el relieve total mide `reliefDepth` metros. El rayo de visión se
+// recorre en capas (más capas en ángulos rasantes) y la intersección se refina
+// por interpolación lineal. Todo en espacio mundo: no depende de la orientación
+// del frame tangente. Sin escritura de profundidad (conserva early-Z).
+// ---------------------------------------------------------------------------
+const int POM_MIN_LAYERS = 8;
+const int POM_MAX_LAYERS = 40;
+const float POM_FADE_START = 12.0;   // metros: el efecto se desvanece con la distancia
+const float POM_FADE_END = 30.0;
+
+float pomHeight(vec2 uv, vec2 uvDx, vec2 uvDy) {
+    return textureGrad(wallNormalMap, uv, uvDx, uvDy).a;
+}
+
+vec2 parallaxOcclusionUv(
+    vec2 uv,
+    vec3 normal,
+    vec3 viewDirection,
+    float reliefDepth,
+    vec2 uvDx,
+    vec2 uvDy) {
+    float nv = dot(normal, viewDirection);
+    if (nv <= 0.0 || reliefDepth <= 0.0) return uv;
+    // UV por metro de altura a lo largo del rayo: uv(Q - N*H), Q = P0 + V*H/(V.N)
+    vec2 uvPerHeight = wallTextureCoordinates(
+        viewDirection / max(nv, 0.12) - normal, normal);
+    float layers = mix(
+        float(POM_MAX_LAYERS), float(POM_MIN_LAYERS), clamp(nv, 0.0, 1.0));
+    float layerDepth = 1.0 / layers;
+    vec2 layerUv = -uvPerHeight * (reliefDepth * layerDepth);
+    vec2 currentUv = uv + uvPerHeight * (reliefDepth * 0.5);   // plano superior
+    float rayDepth = 0.0;
+    float surfaceDepth = 1.0 - pomHeight(currentUv, uvDx, uvDy);
+    vec2 previousUv = currentUv;
+    float previousRay = 0.0;
+    float previousSurface = surfaceDepth;
+    for (int i = 0; i < POM_MAX_LAYERS; ++i) {
+        if (float(i) >= layers || rayDepth >= surfaceDepth) break;
+        previousUv = currentUv;
+        previousRay = rayDepth;
+        previousSurface = surfaceDepth;
+        rayDepth += layerDepth;
+        currentUv += layerUv;
+        surfaceDepth = 1.0 - pomHeight(currentUv, uvDx, uvDy);
+    }
+    float before = previousSurface - previousRay;   // > 0: el rayo aún está sobre la superficie
+    float after = surfaceDepth - rayDepth;          // <= 0: ya la ha cruzado
+    float denominator = before - after;
+    float t = denominator > 1e-5 ? clamp(before / denominator, 0.0, 1.0) : 1.0;
+    return mix(previousUv, currentUv, t);
+}
+
 void main() {
     outVelocity = vec2(0.0);
     vec3 derivativeNormal = normalize(worldNormal);
@@ -663,12 +726,15 @@ void main() {
         mat3 tangentFrame = surfaceTangentFrame(
             normal, positionDx, positionDy, wallUvDx, wallUvDy);
         if (pbrProperties.w > 1.5 && surfaceEffects.x > 0.0) {
-            vec3 tangentView = transpose(tangentFrame) * viewDirection;
-            float height = textureGrad(
-                wallNormalMap, wallUv, wallUvDx, wallUvDy).a;
-            wallUv -= tangentView.xy /
-                max(abs(tangentView.z), 0.2) *
-                (height - 0.5) * surfaceEffects.x;
+            // surfaceEffects.x: amplitud histórica en UV; relieve en metros = x / escala UV.
+            float cameraDistance = length(
+                drawConstants.cameraPosition.xyz - worldPosition);
+            float reliefFade = 1.0 -
+                smoothstep(POM_FADE_START, POM_FADE_END, cameraDistance);
+            wallUv = parallaxOcclusionUv(
+                wallUv, normal, viewDirection,
+                surfaceEffects.x / WALL_UV_SCALE * reliefFade,
+                wallUvDx, wallUvDy);
         }
         if (surfaceEffects.w > 0.5 &&
             textureGrad(
@@ -759,6 +825,7 @@ void main() {
     }
     if (roomId >= 0 &&
         (drawConstants.debugMode == 0u || drawConstants.debugMode == 2u)) {
+        FogParams roomFog = fogParamsForRoom(roomId);   // invariante del bucle
         for (int i = 0; i < lighting.counts.x; ++i) {
             LightData light = lighting.lights[i];
             if (light.metadata.x != roomId) continue;
@@ -779,11 +846,6 @@ void main() {
             }
             float normalLight = max(0.0, dot(normal, direction));
             if (normalLight <= 0.0) continue;
-            float visibility = selectedPixelVisibility(
-                worldPosition + normal * 0.015,
-                lightPosition,
-                light.metadata.y,
-                light.colorRadius.w);
             float attenuation;
             if (lightType == 1) {
                 attenuation = light.positionEnergy.w *
@@ -804,6 +866,14 @@ void main() {
                         light.parameters.w, light.parameters.z, cosAngle);
                 }
             }
+            // Atenuación exactamente 0 (fuera del radio de corte o del cono):
+            // evita la visibilidad por píxel, la parte más cara del bucle.
+            if (attenuation == 0.0) continue;
+            float visibility = selectedPixelVisibility(
+                worldPosition + normal * 0.015,
+                lightPosition,
+                light.metadata.y,
+                light.colorRadius.w);
             vec3 brdf = directBrdf(
                 albedo, normal, viewDirection, direction,
                 roughness, metallic);
@@ -811,7 +881,6 @@ void main() {
                 (normalLight * attenuation * visibility);
             // Fog between the light and the surface dims and tints the light;
             // how much depends on the fog's density model.
-            FogParams roomFog = fogParamsForRoom(roomId);
             if (roomFog.type != 0 && attenuation > 0.0) {
                 vec3 pathEnd = lightType == 1
                     ? worldPosition + direction * 30.0

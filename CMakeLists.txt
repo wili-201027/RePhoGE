@@ -289,6 +289,10 @@ if(BUILD_TESTING)
     )
     add_test(NAME MapMovementTests COMMAND MapMovementTests)
 
+    add_executable(ParallaxMathTests tests/ParallaxMathTests.cpp)
+    target_include_directories(ParallaxMathTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME ParallaxMathTests COMMAND ParallaxMathTests)
+
     add_executable(CameraMathTests tests/CameraMathTests.cpp)
     target_include_directories(CameraMathTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
