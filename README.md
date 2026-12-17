@@ -41,7 +41,7 @@ Motor gráfico experimental en **C++17 y Vulkan** enfocado en pruebas de ilumina
 
 - **Partículas:** la escena alimenta la ruta Vulkan compute de almacenamiento, dibujo indirecto y fade dependiente de profundidad. No hay una ruta CPU de billboards integrada en el renderer.
 - **Módulos:** `StreamingTests` integra agentes de navegación, cruce de portales y carga/descarga de chunks; faltan mapas de producción y más cargas de agentes.
-- **Scripting:** existe un ABI nativo consumible desde C#, un servicio .NET, una ventana WPF y un smoke test de ida y vuelta. El build completo del editor sigue bloqueado por declaraciones duplicadas preexistentes en `MainWindowViewModel`.
+- **Scripting:** existe un ABI nativo consumible desde C#, un servicio .NET y un smoke test de ida y vuelta. El editor WPF solo es compatible con Windows; el runtime C++ se compila por separado en Linux y Windows.
 - **Física:** cloth XPBD, fractura y vehículo se actualizan desde `ModuleHost`; el servicio `physicsx.runtime` permite conducir, fracturar y consultar tiempos/estado. Falta integrar sus resultados visuales con la escena del renderer.
 - **Animación:** el renderer dibuja un mesh esquelético de demostración con skinning compute y motion vectors; si compute no está disponible, usa el skinning CPU. La gestión genérica de assets/esqueletos sigue pendiente.
 

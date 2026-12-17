@@ -167,6 +167,8 @@ else()
     )
 endif()
 target_link_libraries(Game3DBase PRIVATE rephoge_animation_core)
+# physicsx: Scene usa PhysicsShowcase (tela/coche/fractura); Cloth.cpp y Constraints.cpp van en el core.
+target_link_libraries(Game3DBase PRIVATE rephoge_physicsx_core)
 if(TARGET animation_shaders)
     add_dependencies(GameShaders animation_shaders)
 endif()
@@ -356,6 +358,7 @@ if(BUILD_TESTING)
     )
     target_link_libraries(SceneControlsTests PRIVATE glfw)
     target_link_libraries(SceneControlsTests PRIVATE rephoge_animation_core)
+    target_link_libraries(SceneControlsTests PRIVATE rephoge_physicsx_core)
     target_compile_definitions(SceneControlsTests PRIVATE
         TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"

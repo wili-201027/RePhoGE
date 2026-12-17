@@ -22,6 +22,8 @@ anim::SkinMatrix identitySkinMatrix() {
         0, 0, 0, 1
     };
     return matrix;
+}
+
 Vec3 axisVector(const std::string& axis) {
     if (axis == "X") return Vec3(1.0, 0.0, 0.0);
     if (axis == "Y") return Vec3(0.0, 1.0, 0.0);
@@ -215,6 +217,9 @@ void Scene::cycleChamberFog() {
 
 void Scene::update(double dt) {
     simulationTime_ += dt;
+    if (map_ == TestMap::OpenLighting) {
+        physicsShowcase_.step(dt);
+    }
     particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
     particleEmitTemplate_.origin[0] =
         map_ == TestMap::OpenLighting ? 82.0f : 0.0f;
@@ -241,11 +246,6 @@ void Scene::update(double dt) {
         previousSkinningPalette_ = skinningPalette_;
     }
 
-    if (chamberSweep_) {
-        // Sweep the spot with a quaternion yaw about the world up axis.
-        chamberSweep_->rotation = (Quat::fromAxisAngle(
-            Vec3(0.0, 1.0, 0.0), std::sin(simulationTime_ * 0.6) * 0.9) *
-            chamberSweepBase_).normalized();
     for (MovingTestProp& prop : movingProps_) {
         const double offset = std::sin(
             simulationTime_ * prop.motionFrequency + prop.motionPhase) *
@@ -283,6 +283,8 @@ void Scene::consumeGpuParticleFrameInput(
     update.dt = static_cast<float>(particlePendingDelta_);
     update.curl[2] = static_cast<float>(simulationTime_);
     particlePendingDelta_ = 0.0;
+}
+
 Portal Scene::mirrorSurface() const {
     for (const auto& object : portalWorld_.geometryObjects()) {
         if (object->type != "Mirror") continue;
