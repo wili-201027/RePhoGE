@@ -54,7 +54,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     }
 
     public ObservableCollection<SceneNode> RootNodes { get; } = [];
-    public ObservableCollection<AssetEntry> Assets { get; } = [];
     public ObservableCollection<ProjectTreeEntry> ProjectTreeRoots { get; } = [];
     public ObservableCollection<AssetDocument> OpenDocuments { get; } = [];
     public ObservableCollection<LogEntry> Logs { get; } = [];
@@ -88,17 +87,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool HasProject => _projectPath is not null;
     public bool HasPendingEdits => IsDirty || OpenDocuments.Any(document => document.IsDirty);
     public bool IsSceneOpen => _worldDocument is not null;
-    public bool CanNavigateUp =>
-        _currentContentPath is not null &&
-        _contentRoot is not null &&
-        !Path.GetFullPath(_currentContentPath).Equals(
-            Path.GetFullPath(_contentRoot),
-            StringComparison.OrdinalIgnoreCase);
-    public WorldTab? ActiveWorld
-    {
-        get => _activeWorld;
-        set => ActivateWorld(value);
-    }
     public string ProjectName
     {
         get => _projectName;
@@ -114,10 +102,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         ? "No project manifest"
         : Path.GetFileName(_projectManifestPath);
     public string ProjectManifestPath => _projectManifestPath ?? string.Empty;
-    public bool CanNavigateUp =>
-        _currentContentPath is not null &&
-        _projectPath is not null &&
-        !string.Equals(_currentContentPath, _projectPath, StringComparison.OrdinalIgnoreCase);
     public string SceneFileName => _worldDocument is null ? "No scene open" : Path.GetFileName(_worldDocument.Path);
     public string SceneName => RootNodes.FirstOrDefault()?.Name ?? "No scene open";
     public string ScenePath => _worldDocument?.Path ?? string.Empty;
@@ -156,7 +140,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand SaveAssetDocumentCommand { get; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
-    public event Action<AssetEntry>? AssetOpenRequested;
 
     public bool OpenProject(string manifestPath)
     {
@@ -175,18 +158,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 project.ContentPath,
                 project.RootPath,
                 project.ManifestPath);
-            var files = contentEntries
-                .Where(entry => !entry.IsDirectory)
-                .Select(entry => CreateAssetEntry(project.ContentPath, entry.FullPath))
-                .ToList();
-
             _projectPath = project.RootPath;
             _contentRoot = project.ContentPath;
             _currentContentPath = project.ContentPath;
             _projectManifestPath = project.ManifestPath;
             ProjectName = project.Name;
-            ClearOpenWorlds();
-            LoadCurrentContent();
+            if (_worldDocument is not null)
+            {
+                SubscribeToWorld(_worldDocument, subscribe: false);
+            }
 
             ProjectTreeRoots.Clear();
             foreach (var entry in contentEntries)
@@ -216,11 +196,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(SceneName));
             OnPropertyChanged(nameof(SceneObjectCount));
 
-            var firstWorld = files.FirstOrDefault(path =>
-                Path.GetExtension(path).Equals(".world", StringComparison.OrdinalIgnoreCase));
+            var firstWorld = contentEntries.FirstOrDefault(entry =>
+                !entry.IsDirectory &&
+                Path.GetExtension(entry.FullPath).Equals(".world", StringComparison.OrdinalIgnoreCase));
             if (firstWorld is not null)
             {
-                OpenWorld(firstWorld);
+                OpenWorld(firstWorld.FullPath);
             }
             else
             {
@@ -315,20 +296,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OpenContentItem(CreateAssetEntry(_projectPath, entry.FullPath, entry.IsReadOnly));
     }
 
-    private void NavigateToParent()
-    {
-        if (!CanNavigateUp || _currentContentPath is null)
-        {
-            return;
-        }
-
-        var parentPath = Path.GetDirectoryName(_currentContentPath);
-        if (parentPath is not null)
-        {
-            NavigateToDirectory(parentPath);
-        }
-    }
-
     private void NavigateToDirectory(string path)
     {
         if (_projectPath is null || _contentRoot is null || _projectManifestPath is null)
@@ -354,6 +321,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 _projectPath,
                 _projectManifestPath);
             _currentContentPath = fullPath;
+            if (IsWithinPath(fullPath, _contentRoot))
+            {
+                LoadCurrentContent();   // mantiene Assets en sincronía con el árbol
+            }
             ProjectTreeRoots.Clear();
             foreach (var entry in entries)
             {
@@ -531,19 +502,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             var root = WorldFileService.CreateSceneTree(document);
 
             SelectedDocument = null;
+            if (_worldDocument is not null)
+            {
+                SubscribeToWorld(_worldDocument, subscribe: false);
+            }
             _isLoadingScene = true;
             _worldDocument = document;
             _worldIsReadOnly = false;
+            SubscribeToWorld(document, subscribe: true);
             RootNodes.Clear();
             RootNodes.Add(root);
             SelectedObject = root.Children.FirstOrDefault() ?? root;
-            foreach (var section in document.Sections)
-            {
-                foreach (var property in section.Properties)
-                {
-                    property.PropertyChanged += OnScenePropertyChanged;
-                }
-            }
 
             IsDirty = false;
             _isLoadingScene = false;
@@ -559,82 +528,26 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
-    private void NavigateToParent()
+    private void SaveScene()
     {
-        if (!CanNavigateUp || _currentContentPath is null)
+        if (_worldDocument is null)
         {
             return;
         }
 
-        _currentContentPath = Directory.GetParent(_currentContentPath)?.FullName ?? _contentRoot;
-        LoadCurrentContent();
-    }
-
-    private void LoadCurrentContent()
-    {
-        if (_contentRoot is null || _currentContentPath is null)
+        try
         {
-            return;
+            File.WriteAllText(_worldDocument.Path, _worldFileService.Serialize(_worldDocument));
+            IsDirty = false;
+            Status = $"Saved {Path.GetFileName(_worldDocument.Path)}";
+            AddLog("SAVE", $"Saved scene to {_worldDocument.Path}", "#5ED6A1");
         }
-
-        var entries = new List<AssetEntry>();
-        entries.AddRange(Directory.EnumerateDirectories(_currentContentPath)
-            .Where(IsNotReparsePoint)
-            .Select(path => CreateAssetEntry(_contentRoot, path, isDirectory: true)));
-        entries.AddRange(Directory.EnumerateFiles(_currentContentPath)
-            .Where(IsNotReparsePoint)
-            .Select(path => CreateAssetEntry(_contentRoot, path, isDirectory: false)));
-
-        Assets.Clear();
-        foreach (var entry in entries
-                     .OrderByDescending(entry => entry.IsDirectory)
-                     .ThenBy(entry => entry.Name, StringComparer.OrdinalIgnoreCase))
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException)
         {
-            Assets.Add(entry);
+            Status = $"Could not save scene: {exception.Message}";
+            AddLog("ERROR", Status, "#F07878");
         }
-
-        AssetsView.Refresh();
-        OnPropertyChanged(nameof(ContentLocation));
-        OnPropertyChanged(nameof(CanNavigateUp));
-        (NavigateToParentCommand as RelayCommand)?.Refresh();
-    }
-
-    private void ActivateWorld(WorldTab? world)
-    {
-        if (ReferenceEquals(_activeWorld, world))
-        {
-            return;
-        }
-
-        if (_activeWorld is not null)
-        {
-            _activeWorld.IsDirty = IsDirty;
-            SubscribeToWorld(_activeWorld.Document, subscribe: false);
-        }
-
-        _activeWorld = world;
-        _worldDocument = world?.Document;
-        _isLoadingScene = true;
-        RootNodes.Clear();
-        if (world is not null)
-        {
-            RootNodes.Add(world.Root);
-            SelectedObject = world.Root.Children.FirstOrDefault() ?? world.Root;
-            SubscribeToWorld(world.Document, subscribe: true);
-        }
-        else
-        {
-            SelectedObject = null;
-        }
-
-        IsDirty = world?.IsDirty ?? false;
-        _isLoadingScene = false;
-        OnPropertyChanged(nameof(ActiveWorld));
-        OnPropertyChanged(nameof(IsSceneOpen));
-        OnPropertyChanged(nameof(SceneFileName));
-        OnPropertyChanged(nameof(ScenePath));
-        OnPropertyChanged(nameof(SceneName));
-        OnPropertyChanged(nameof(SceneObjectCount));
     }
 
     private void SubscribeToWorld(WorldDocument document, bool subscribe)
@@ -652,40 +565,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
-    private void ClearActiveWorld() => ActivateWorld(null);
-
-    private void ClearOpenWorlds()
-    {
-        ClearActiveWorld();
-        OpenWorlds.Clear();
-    }
-
-    private void SaveScene()
-    {
-        if (_worldDocument is null)
-        {
-            return;
-        }
-
-        try
-        {
-            File.WriteAllText(_worldDocument.Path, _worldFileService.Serialize(_worldDocument));
-            IsDirty = false;
-            if (_activeWorld is not null)
-            {
-                _activeWorld.IsDirty = false;
-            }
-            Status = $"Saved {Path.GetFileName(_worldDocument.Path)}";
-            AddLog("SAVE", $"Saved scene to {_worldDocument.Path}", "#5ED6A1");
-        }
-        catch (Exception exception) when (
-            exception is IOException or UnauthorizedAccessException)
-        {
-            Status = $"Could not save scene: {exception.Message}";
-            AddLog("ERROR", Status, "#F07878");
-        }
-    }
-
     private void CloseProject()
     {
         if (HasUnsavedChanges())
@@ -695,6 +574,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             return;
         }
 
+        if (_worldDocument is not null)
+        {
+            SubscribeToWorld(_worldDocument, subscribe: false);
+        }
+
         _projectPath = null;
         _contentRoot = null;
         _currentContentPath = null;
@@ -702,7 +586,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _worldDocument = null;
         _worldIsReadOnly = false;
         ProjectName = "No project open";
-        Assets.Clear();
         ProjectTreeRoots.Clear();
         RootNodes.Clear();
         CloseAllDocuments();
@@ -732,10 +615,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         if (!_isLoadingScene && e.PropertyName == nameof(WorldProperty.Value))
         {
             IsDirty = true;
-            if (_activeWorld is not null)
-            {
-                _activeWorld.IsDirty = true;
-            }
             Status = "Scene has unsaved changes";
             OnPropertyChanged(nameof(SceneObjectCount));
         }

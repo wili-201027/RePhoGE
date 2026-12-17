@@ -150,11 +150,6 @@ public sealed class MaterialGraphNode : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(InputDefaults)));
     }
 
-    private static string OneFor(MaterialValueType type) =>
-        type == MaterialValueType.Scalar ? "1" :
-        type == MaterialValueType.Vector2 ? "1, 1" :
-        type == MaterialValueType.Vector4 ? "1, 1, 1, 1" : "1, 1, 1";
-
     private bool SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
         if (EqualityComparer<T>.Default.Equals(field, value))
