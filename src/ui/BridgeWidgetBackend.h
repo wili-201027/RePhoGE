@@ -21,6 +21,8 @@ public:
     bool setBinding(WidgetHandle,std::string_view,std::string_view,std::string& error)override;
     bool dispatchEvent(WidgetHandle,std::string_view,std::string_view,std::string& error)override;
     bool render(WidgetHandle,WidgetFrame&,std::string& error)override;
+    bool renderComposition(std::uint32_t width,std::uint32_t height,
+                           WidgetFrame& output,std::string& error)override;
     bool handleMessage(const rpge::json::Value& message);
     void flush();
     bool compose(std::uint32_t width,std::uint32_t height,WidgetFrame& output) const;
