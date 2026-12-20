@@ -3,57 +3,96 @@
 #include <cmath>
 #include <utility>
 
-void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
-    // Semi-implicit Euler integration
-    for (auto b : bodies) {
-        if (!b) continue;
-        // apply gravity
-        b->vel.x += gravity.x * dt;
-        b->vel.y += gravity.y * dt;
-        b->vel.z += gravity.z * dt;
+namespace {
+bool finiteVec3(const Vec3& value) {
+    return std::isfinite(value.x) && std::isfinite(value.y) &&
+           std::isfinite(value.z);
+}
 
-        // integrate position
-        b->pos.x += b->vel.x * dt;
-        b->pos.y += b->vel.y * dt;
-        b->pos.z += b->vel.z * dt;
+struct SweepEntry {
+    std::size_t bodyIndex;
+    double minX;
+    double maxX;
+    double radius;
+};
+} // namespace
+
+void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
+    lastBroadPhaseCandidateCount_ = 0;
+    if (!std::isfinite(dt) || dt < 0.0) return;
+
+    const Vec3 safeGravity(
+        std::isfinite(gravity.x) ? gravity.x : 0.0,
+        std::isfinite(gravity.y) ? gravity.y : 0.0,
+        std::isfinite(gravity.z) ? gravity.z : 0.0);
+
+    // Semi-implicit Euler integration. Static bodies are never integrated;
+    // clear their stored velocities even on dt==0 collision-only steps.
+    for (RigidBody* body : bodies) {
+        if (!body) continue;
+        if (!body->isDynamic()) {
+            body->vel = Vec3();
+            body->angularVelocity = Vec3();
+            continue;
+        }
+        if (dt <= 0.0 || !finiteVec3(body->pos) || !finiteVec3(body->vel) ||
+            !finiteVec3(body->angularVelocity)) {
+            continue;
+        }
+
+        const Vec3 nextVelocity(
+            body->vel.x + safeGravity.x * dt,
+            body->vel.y + safeGravity.y * dt,
+            body->vel.z + safeGravity.z * dt);
+        if (!finiteVec3(nextVelocity)) continue;
+        body->vel = nextVelocity;
+        body->integrate(dt);
     }
 
-    std::vector<std::size_t> sweepOrder;
+    // Sweep-and-prune over only finite, representable bounds. Invalid bodies
+    // are ignored rather than poisoning the sort comparator with NaNs.
+    std::vector<SweepEntry> sweepOrder;
     sweepOrder.reserve(bodies.size());
     for (std::size_t i = 0; i < bodies.size(); ++i) {
-        if (bodies[i]) sweepOrder.push_back(i);
+        const RigidBody* body = bodies[i];
+        if (!body || !finiteVec3(body->pos) || !finiteVec3(body->vel) ||
+            !std::isfinite(body->radius)) {
+            continue;
+        }
+        const double radius = std::abs(body->radius);
+        const double minX = body->pos.x - radius;
+        const double maxX = body->pos.x + radius;
+        if (!std::isfinite(radius) || !std::isfinite(minX) || !std::isfinite(maxX)) {
+            continue;
+        }
+        sweepOrder.push_back({i, minX, maxX, radius});
     }
-    const auto minX = [&bodies](std::size_t index) {
-        const RigidBody& body = *bodies[index];
-        return body.pos.x - std::abs(body.radius);
-    };
     std::sort(
-        sweepOrder.begin(),
-        sweepOrder.end(),
-        [&](std::size_t a, std::size_t b) {
-            const double leftA = minX(a);
-            const double leftB = minX(b);
-            return leftA == leftB ? a < b : leftA < leftB;
+        sweepOrder.begin(), sweepOrder.end(),
+        [](const SweepEntry& a, const SweepEntry& b) {
+            return a.minX == b.minX
+                ? a.bodyIndex < b.bodyIndex
+                : a.minX < b.minX;
         });
 
     std::vector<std::pair<std::size_t, std::size_t>> candidatePairs;
     for (std::size_t i = 0; i < sweepOrder.size(); ++i) {
-        const std::size_t indexA = sweepOrder[i];
-        const RigidBody& a = *bodies[indexA];
-        const double radiusA = std::abs(a.radius);
-        const double maxXA = a.pos.x + radiusA;
+        const SweepEntry& entryA = sweepOrder[i];
+        const RigidBody& a = *bodies[entryA.bodyIndex];
         for (std::size_t j = i + 1; j < sweepOrder.size(); ++j) {
-            const std::size_t indexB = sweepOrder[j];
-            const RigidBody& b = *bodies[indexB];
-            if (minX(indexB) > maxXA) break;
-
-            const double radiusSum = radiusA + std::abs(b.radius);
-            if (std::abs(a.pos.y - b.pos.y) > radiusSum ||
-                std::abs(a.pos.z - b.pos.z) > radiusSum) {
+            const SweepEntry& entryB = sweepOrder[j];
+            if (entryB.minX > entryA.maxX) break;
+            const RigidBody& b = *bodies[entryB.bodyIndex];
+            const double radiusSum = entryA.radius + entryB.radius;
+            const double deltaY = std::abs(a.pos.y - b.pos.y);
+            const double deltaZ = std::abs(a.pos.z - b.pos.z);
+            if (!std::isfinite(radiusSum) || !std::isfinite(deltaY) ||
+                !std::isfinite(deltaZ) || deltaY > radiusSum || deltaZ > radiusSum) {
                 continue;
             }
             candidatePairs.emplace_back(
-                std::min(indexA, indexB), std::max(indexA, indexB));
+                std::min(entryA.bodyIndex, entryB.bodyIndex),
+                std::max(entryA.bodyIndex, entryB.bodyIndex));
         }
     }
     std::sort(candidatePairs.begin(), candidatePairs.end());
@@ -63,59 +102,6 @@ void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
         RigidBody* a = bodies[pair.first];
         RigidBody* b = bodies[pair.second];
         if (!Collision::sphereSphere(*a, *b)) continue;
-
-        // compute normal
-        double nx = b->pos.x - a->pos.x;
-        double ny = b->pos.y - a->pos.y;
-        double nz = b->pos.z - a->pos.z;
-        double dist2 = nx*nx + ny*ny + nz*nz;
-        double dist = std::sqrt(dist2);
-        if (dist < 1e-8) {
-            // jitter to avoid division by zero
-            nx = 1.0; ny = 0.0; nz = 0.0; dist = 1.0;
-        } else {
-            nx /= dist; ny /= dist; nz /= dist;
-        }
-
-        // relative velocity along normal
-        double rv =
-            (b->vel.x - a->vel.x) * nx +
-            (b->vel.y - a->vel.y) * ny +
-            (b->vel.z - a->vel.z) * nz;
-
-        // compute restitution from materials
-        double e = std::min(a->material.restitution, b->material.restitution);
-
-        double invMassA = (a->mass > 0.0) ? (1.0 / a->mass) : 0.0;
-        double invMassB = (b->mass > 0.0) ? (1.0 / b->mass) : 0.0;
-        const double inverseMassSum = invMassA + invMassB;
-        if (inverseMassSum <= 0.0) continue;
-
-        double j_impulse = 0.0;
-        if (rv < 0.0) {
-            j_impulse = -(1.0 + e) * rv / inverseMassSum;
-        }
-
-        // apply normal impulse
-        Vec3 impulse(nx * j_impulse, ny * j_impulse, nz * j_impulse);
-        a->applyImpulse(Vec3(-impulse.x, -impulse.y, -impulse.z));
-        b->applyImpulse(impulse);
-
-        // basic positional correction to avoid sinking
-        double percent = 0.2; // baumgarte
-        double penetration = std::max(0.0, (a->radius + b->radius) - dist);
-        double correction = penetration / inverseMassSum * percent;
-        if (correction > 0.0) {
-            if (invMassA > 0.0) {
-                a->pos.x -= nx * correction * invMassA;
-                a->pos.y -= ny * correction * invMassA;
-                a->pos.z -= nz * correction * invMassA;
-            }
-            if (invMassB > 0.0) {
-                b->pos.x += nx * correction * invMassB;
-                b->pos.y += ny * correction * invMassB;
-                b->pos.z += nz * correction * invMassB;
-            }
-        }
+        Collision::resolve(*a, *b);
     }
 }

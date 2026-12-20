@@ -16,12 +16,24 @@ struct RigidBody {
     void integrate(double dt);
     void applyImpulse(const Vec3& imp);
 
+    // A non-positive or non-finite mass represents an immovable body.
+    // Keeping this rule here prevents the collision and integration paths
+    // from disagreeing about which bodies are static.
+    double inverseMass() const {
+        if (!std::isfinite(mass) || mass <= 0.0) return 0.0;
+        const double value = 1.0 / mass;
+        return std::isfinite(value) ? value : 0.0;
+    }
+    bool isDynamic() const { return inverseMass() > 0.0; }
+
     // Helper: set material and update mass from material density (sphere volume)
     void setMaterial(const Material& m) {
         material = m;
         constexpr double pi = 3.14159265358979323846;
-        double volume = (4.0 / 3.0) * pi * radius * radius * radius;
-        mass = material.density * volume;
-        if (mass <= 0) mass = 1.0;
+        const double safeRadius = std::isfinite(radius) ? std::abs(radius) : 0.0;
+        const double volume = (4.0 / 3.0) * pi * safeRadius * safeRadius * safeRadius;
+        const double calculatedMass = material.density * volume;
+        mass = std::isfinite(calculatedMass) && calculatedMass > 0.0
+            ? calculatedMass : 1.0;
     }
 };
