@@ -4,6 +4,7 @@
 // procedural generation, CPU visual effects and dynamic character movement.
 // Deterministic systems use explicit seeds and fixed-step deltas.
 #include "physics/CollisionQueries.h"
+#include "core/EntityRegistry.h"
 #include "modules/particles/ParticleGpuLayout.h"
 
 #include <algorithm>
@@ -23,7 +24,7 @@
 
 namespace rpge::runtime {
 
-using rpge::physics::Vec3;
+using ::Vec3;
 using rpge::physics::CollisionWorld;
 using rpge::physics::CharacterController;
 using rpge::physics::CharacterControllerConfig;
@@ -504,7 +505,7 @@ public:
             if(into<0.0)velocity=sub(velocity,mul(moved.lastBlockingNormal,into));
         }
         const Vec3 probeCenter=add(state_.position,Vec3(0,-capsule_.height*0.5+capsule_.radius+config_.groundProbe*0.5,0));
-        const auto ground=world.overlapSphere(probeCenter,config_.radius*0.25);
+        const auto ground=world.overlapSphere(probeCenter,capsule_.radius*0.25);
         state_.grounded=moved.grounded||!ground.empty();
         if(state_.grounded&&velocity.y<0.0){velocity.y=0.0;state_.jumping=false;}
         state_.groundNormal=moved.grounded?moved.lastBlockingNormal:Vec3(0,1,0);
