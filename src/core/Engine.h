@@ -14,7 +14,11 @@
 #include "core/EntityRegistry.h"
 #include "core/InputSystem.h"
 #include "ui/WidgetRuntime.h"
+#include "ui/BridgeWidgetBackend.h"
 #include "core/LocalEditorBridge.h"
+#include "physics/SpatialCollisionWorld.h"
+#include "render/DynamicVirtualGeometry.h"
+#include "runtime/RuntimeSystems.h"
 
 using EntityID = std::size_t;
 
@@ -47,6 +51,14 @@ public:
     IGameLayer* gameLayer() noexcept { return gameLayer_.get(); }
     InputSystem& input() noexcept { return inputSystem_; }
     rpge::core::LocalEditorBridge& bridge() noexcept { return bridge_; }
+    rpge::physics::SpatialCollisionWorld& collisionWorld() noexcept { return collisionWorld_; }
+    rpge::runtime::AISystem& ai() noexcept { return aiSystem_; }
+    rpge::runtime::AIToolRegistry& aiTools() noexcept { return aiTools_; }
+    rpge::runtime::AdaptiveNavMesh& navigation() noexcept { return navigation_; }
+    rpge::runtime::ProceduralGenerator& procedural() noexcept { return procedural_; }
+    rpge::runtime::VisualEffectsSystem& effects() noexcept { return effects_; }
+    rpge::runtime::RuntimeScheduler& scheduler() noexcept { return scheduler_; }
+    rpge::render::DynamicVirtualGeometry& dynamicGeometry() noexcept { return dynamicGeometry_; }
     const rpge::core::LocalEditorBridge& bridge() const noexcept { return bridge_; }
     void configureWidgets(std::unique_ptr<rpge::ui::IWidgetBackend> backend, const rpge::ui::WidgetBackendInfo& info);
     rpge::ui::WidgetRuntime& widgets() noexcept { return widgetRuntime_; }
@@ -93,6 +105,15 @@ private:
     EntityRegistry entityRegistry_;
     InputSystem inputSystem_;
     rpge::core::LocalEditorBridge bridge_;
+    rpge::ui::BridgeWidgetBackend* bridgeWidgetBackend_ = nullptr;
+    rpge::physics::SpatialCollisionWorld collisionWorld_;
+    rpge::runtime::AISystem aiSystem_;
+    rpge::runtime::AIToolRegistry aiTools_;
+    rpge::runtime::AdaptiveNavMesh navigation_;
+    rpge::runtime::ProceduralGenerator procedural_{1};
+    rpge::runtime::VisualEffectsSystem effects_{1};
+    rpge::runtime::RuntimeScheduler scheduler_;
+    rpge::render::DynamicVirtualGeometry dynamicGeometry_;
     rpge::ui::WidgetRuntime widgetRuntime_;
     std::unique_ptr<rpge::ui::IWidgetBackend> pendingWidgetBackend_;
     rpge::ui::WidgetBackendInfo widgetBackendInfo_;
