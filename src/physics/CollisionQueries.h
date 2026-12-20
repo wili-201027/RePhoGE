@@ -246,7 +246,7 @@ private:
             t=-b-std::sqrt(discriminant);
             if(t<0.0)t=-b+std::sqrt(discriminant);
             if(t<0.0||t>maxDistance)return false;
-            normal=normalized(sub(add(origin,scale(direction,t)),c.center));
+            normal=normalized(sub(rpge::physics::add(origin,scale(direction,t)),c.center));
         } else {
             const bool oriented=c.kind==ColliderKind::OBB;
             const Quat inverse=oriented?c.orientation.inverse():Quat();
@@ -256,7 +256,7 @@ private:
                         maxDistance,t,normal))return false;
             if(oriented)normal=c.orientation.rotate(normal);
         }
-        hit.distance=t;hit.point=add(origin,scale(direction,t));hit.normal=normalized(normal);
+        hit.distance=t;hit.point=rpge::physics::add(origin,scale(direction,t));hit.normal=normalized(normal);
         return true;
     }
     static bool sphereColliderOverlap(const Vec3& center,double radius,const Collider& c) {
@@ -273,7 +273,7 @@ private:
     }
     static bool aabbColliderOverlap(const Vec3& center,const Vec3& half,const Collider& c) {
         if(c.kind==ColliderKind::Sphere) {
-            const Vec3 closest=clampPoint(c.center,sub(center,half),add(center,half));
+            const Vec3 closest=clampPoint(c.center,sub(center,half),rpge::physics::add(center,half));
             const Vec3 d=sub(c.center,closest);
             return dot(d,d)<=c.radius*c.radius;
         }
