@@ -1,6 +1,7 @@
 MD/*
 Build/*
 build-shadowfix/*
+build-clang64/*
 
 Editor/**/bin/
 Editor/**/obj/

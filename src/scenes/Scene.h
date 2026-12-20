@@ -12,6 +12,7 @@
 #include "lighting/Environment.h"
 #include "modules/animation/Skinning.h"
 #include "modules/particles/ParticleGpuLayout.h"
+#include "modules/physicsx/PhysicsShowcase.h"
 #include "world/world.h"
 #include <array>
 #include <cstdint>
@@ -118,6 +119,12 @@ public:
     const std::vector<anim::SkinMatrix>& previousSkinningPalette() const {
         return previousSkinningPalette_;
     }
+    // Tela XPBD, coche raycast y fragmentos de fractura (módulo physicsx).
+    // Su mesh (bit-compatible con el Vertex del renderer) se añade al mesh
+    // dinámico de la sala indicada por physicsShowcase().room().
+    const physicsx::PhysicsShowcase& physicsShowcase() const {
+        return physicsShowcase_;
+    }
     // Lighting environments (lights, sky light, fog) per test map. The
     // renderer and a future editor both go through these objects.
     const lighting::Environment& environment() const {
@@ -189,6 +196,7 @@ private:
     particles::GpuEmitParams particleEmitTemplate_{};
     particles::GpuUpdateParams particleUpdateTemplate_{};
     double particleSpawnAccumulator_ = 0.0;
+    physicsx::PhysicsShowcase physicsShowcase_;
     double particlePendingDelta_ = 0.0;
     bool particlesEnabled_ = true;
     bool particlesKeyWasDown_ = false;

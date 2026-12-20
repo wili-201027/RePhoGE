@@ -42,6 +42,8 @@ constexpr std::size_t MAX_FRAMES_IN_FLIGHT = 2;
 constexpr std::size_t MAX_RENDER_ROOMS = 10;
 constexpr std::size_t TERRAIN_ROOM = 8;
 constexpr std::size_t TERRAIN_TRIANGLE_BUDGET = 24000;
+// Vértices reservados en el buffer dinámico de la sala para physicsx.
+constexpr std::size_t PHYSICS_SHOWCASE_VERTEX_BUDGET = 12288;
 constexpr float PI = 3.14159265358979323846f;
 constexpr float TFF_INDIRECT_INTENSITY = 3.0f;
 constexpr double RENDER_CHUNK_SIZE = 4.0;
@@ -2144,7 +2146,6 @@ struct VulkanRenderer::Impl {
         createLightingDescriptorSetLayout();
         createPipelineLayout();
         createFxaaResources();
-        createTaauResources();
         createGeometryBuffers(scene);
         createLightingResources();
         createSwapchainResources();
@@ -4594,7 +4595,8 @@ struct VulkanRenderer::Impl {
                 }
                 dynamicBuffers[i][room] = createDynamicVertexBuffer(
                     room == TERRAIN_ROOM
-                        ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3
+                        ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3 +
+                        PHYSICS_SHOWCASE_VERTEX_BUDGET
                         : 4096);
                 translucentBuffers[i][room] =
                     createDynamicVertexBuffer(4096);
@@ -4740,6 +4742,32 @@ struct VulkanRenderer::Impl {
                     v.indirectColor[1] = indirectGain * v.color[1] *
                         static_cast<float>(bounce.y);
                     v.indirectColor[2] = indirectGain * v.color[2] *
+                        static_cast<float>(bounce.z);
+                }
+            }
+            if (scene.map() == TestMap::OpenLighting &&
+                static_cast<int>(room) == scene.physicsShowcase().room()) {
+                static_assert(
+                    sizeof(physicsx::RenderVertex) == sizeof(Vertex),
+                    "physicsx::RenderVertex must match the renderer Vertex");
+                const std::vector<physicsx::RenderVertex>& physicsMesh =
+                    scene.physicsShowcase().mesh();
+                const std::size_t count = std::min(
+                    physicsMesh.size() - physicsMesh.size() % 3,
+                    PHYSICS_SHOWCASE_VERTEX_BUDGET);
+                const std::size_t first = dynamicMesh.size();
+                dynamicMesh.resize(first + count);
+                std::memcpy(
+                    dynamicMesh.data() + first, physicsMesh.data(),
+                    count * sizeof(Vertex));
+                const Vec3& bounce = surfaceLighting.roomIndirectRadiance[room];
+                for (std::size_t i = first; i < dynamicMesh.size(); ++i) {
+                    Vertex& v = dynamicMesh[i];
+                    v.indirectColor[0] = TFF_INDIRECT_INTENSITY * v.color[0] *
+                        static_cast<float>(bounce.x);
+                    v.indirectColor[1] = TFF_INDIRECT_INTENSITY * v.color[1] *
+                        static_cast<float>(bounce.y);
+                    v.indirectColor[2] = TFF_INDIRECT_INTENSITY * v.color[2] *
                         static_cast<float>(bounce.z);
                 }
             }
