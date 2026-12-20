@@ -40,6 +40,10 @@
 #include <vector>
 
 namespace {
+using rpge::render::DynamicMeshSelection;
+using rpge::render::DynamicMeshSource;
+using rpge::render::DynamicVirtualGeometry;
+
 constexpr std::size_t MAX_FRAMES_IN_FLIGHT = 2;
 constexpr std::size_t MAX_RENDER_ROOMS = 10;
 constexpr std::size_t TERRAIN_ROOM = 8;
