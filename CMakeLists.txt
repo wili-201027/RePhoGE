@@ -154,7 +154,7 @@ option(REPHOGE_BUILD_MODULES "Compilar src/modules" ON)
 if(REPHOGE_BUILD_MODULES)
     include(cmake/RePhoGEModules.cmake)
     add_subdirectory(src/modules)
-    target_link_libraries(Game3DBase PRIVATE rephoge_host_core)   # ModuleHost disponible para Engine
+    target_link_libraries(Game3DBase PRIVATE rephoge_host_core rephoge_scripting_core)   # ModuleHost + ScriptRuntime
     target_compile_definitions(Game3DBase PRIVATE
         REPHOGE_BUILD_MODULES=1
         REPHOGE_MODULE_DIR="${CMAKE_BINARY_DIR}/modules"
@@ -182,6 +182,8 @@ else()
                 src/modules/animation/shaders/skinning_draw.vert
                 src/modules/animation/shaders/skinning_draw.frag
     )
+    rephoge_add_module(scripting SOURCES src/modules/scripting/VisualScript.cpp)
+    target_link_libraries(Game3DBase PRIVATE rephoge_scripting_core)
 endif()
 target_link_libraries(Game3DBase PRIVATE rephoge_animation_core)
 # physicsx: Scene usa PhysicsShowcase (tela/coche/fractura); Cloth.cpp y Constraints.cpp van en el core.

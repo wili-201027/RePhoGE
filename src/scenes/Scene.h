@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -25,7 +26,8 @@ struct GLFWwindow;
 
 enum class TestMap : std::uint32_t {
     PortalRooms = 0,
-    OpenLighting = 1
+    OpenLighting = 1,
+    EditorWorld = 2
 };
 
 enum class RenderDebugView : std::uint32_t {
@@ -101,6 +103,22 @@ public:
 
     Scene();
     void update(double dt);
+
+    // Live editor world. The renderer consumes the same props/lights and
+    // lighting::Environment as the standalone runtime.
+    bool loadEditorWorld(const std::string& path);
+    bool unloadEditorWorld();
+    bool saveEditorWorld() const;
+    bool hasEditorWorld() const noexcept { return editorWorld_ != nullptr; }
+    std::size_t editorObjectCount() const;
+    std::string editorObjectNameAt(std::size_t index) const;
+    bool setEditorObjectProperty(const std::string& objectName,
+                                 const std::string& property,
+                                 const std::string& value);
+    bool addEditorObject(const std::string& className,
+                         const std::string& objectName);
+    bool removeEditorObject(const std::string& objectName);
+    void setEditorSelection(const std::string& objectName);
     void consumeGpuParticleFrameInput(
         particles::GpuEmitParams& emit,
         particles::GpuUpdateParams& update);
@@ -137,6 +155,10 @@ public:
         return movingLights_;
     }
     const std::vector<anim::SkinVertex>& skinningVertices() const {
+        if (editorWorld_) {
+            static const std::vector<anim::SkinVertex> empty;
+            return empty;
+        }
         return skinningVertices_;
     }
     const std::vector<anim::SkinMatrix>& skinningPalette() const {
@@ -157,14 +179,16 @@ public:
         return environment(map_);
     }
     const lighting::Environment& environment(TestMap map) const {
-        if (map == TestMap::OpenLighting && editorEnvironment_)
+        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
+            editorEnvironment_)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment
             : portalWorld_.environment;
     }
     lighting::Environment& editableEnvironment(TestMap map) {
-        if (map == TestMap::OpenLighting && editorEnvironment_)
+        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
+            editorEnvironment_)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment
@@ -235,7 +259,13 @@ private:
     void buildEnvironments();
     World portalWorld_;
     World lightingWorld_;
+    std::unique_ptr<World> editorWorld_;
+    std::string editorWorldPath_;
+    std::string selectedEditorObject_;
+    std::uint64_t editorWorldRevision_ = 0;
     lighting::Environment* editorEnvironment_ = nullptr;
+
+    void rebuildEditorSceneView();
     lighting::FogVolume* chamberFog_ = nullptr;
     bool fogKeyWasDown_ = false;
 };

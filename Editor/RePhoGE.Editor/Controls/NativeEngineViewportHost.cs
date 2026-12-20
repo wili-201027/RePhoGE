@@ -115,6 +115,9 @@ public sealed class NativeEngineViewportHost : HwndHost
     private static extern bool IsWindow(IntPtr hwnd);                                                
 
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]                                           
     private static extern IntPtr GetModuleHandle(string? moduleName);                                
 }
