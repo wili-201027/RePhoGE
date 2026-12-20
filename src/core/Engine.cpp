@@ -221,6 +221,9 @@ bool Engine::init() {
 #endif
     ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
+    scene_->setMap(TestMap::EditorWorld);
+    editorPreviewOnly_ = embeddedEditor;
+    scene_->setPreviewOnly(editorPreviewOnly_);
     scene_->setCameraMouseLookEnabled(true);
     inputSystem_.setPointerHandler([this](double x, double y) { if (scene_) scene_->onMouseMove(x, y); });
     inputSystem_.setScrollHandler([this](double, double y) { if (scene_) scene_->onScroll(y); });
@@ -284,14 +287,36 @@ bool Engine::init() {
     return true;
 }
 
+bool Engine::loadWorldFile(const std::string& path, bool previewOnly) {
+    if (!scene_ || path.empty() || !scene_->loadEditorWorld(path)) return false;
+    editorWorldPath_ = path;
+    editorPreviewOnly_ = previewOnly;
+    scene_->setPreviewOnly(previewOnly);
+    editorScriptLoaded_ = false;
+    editorScriptStarted_ = false;
+    const std::string scriptPath = scene_->editorVisualScriptPath();
+    if (!scriptPath.empty() && std::filesystem::exists(std::filesystem::u8path(scriptPath))) {
+        if (!scriptRuntime_.load(std::filesystem::u8path(scriptPath))) {
+            ErrorReporter::logInfo("[VisualScript] " + scriptRuntime_.lastError());
+            return false;
+        }
+        editorScriptLoaded_ = true;
+        if (!editorPreviewOnly_) {
+            scriptRuntime_.fireEvent("OnStart");
+            editorScriptStarted_ = scriptRuntime_.lastError().empty();
+        }
+    }
+    return true;
+}
+
 void Engine::processInput(double dt) {
     if (!window_ || !scene_) return;
     inputSystem_.beginFrame();
     glfwPollEvents();
     pollEditorPipe();
     const InputState& inputState = inputSystem_.state();
-    if (inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
-    if (gameLayer_) gameLayer_->onInput(inputState);
+    if (editorPipeHandle_ == -1 && inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
+    if (gameLayer_ && !editorPreviewOnly_) gameLayer_->onInput(inputState);
     rpge::core::BridgeMessage bridgeMessage;
     while (bridge_.poll(bridgeMessage)) {
         const std::string command = bridgeMessage.payload["type"].string();
@@ -326,9 +351,13 @@ void Engine::update(double dt) {
 #ifdef REPHOGE_BUILD_MODULES
     if (moduleHost_) {
         moduleHost_->pollReload();
-        moduleHost_->update(dt);
+        if (!editorPreviewOnly_) moduleHost_->update(dt);
     }
 #endif
+    if (editorPreviewOnly_) {
+        scene_->update(dt);
+        return;
+    }
     effects_.update(dt);
     if (editorScriptLoaded_) {
         scriptRuntime_.update(dt);
@@ -510,10 +539,22 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             return error("The world file could not be loaded: " +
                 (fields.size() > 1 ? fields[1] : std::string("<missing path>")));
         editorWorldPath_ = fields[1];
+        editorScriptLoaded_ = false;
+        editorScriptStarted_ = false;
+        const std::string scriptPath = scene_->editorVisualScriptPath();
+        if (!scriptPath.empty() && std::filesystem::exists(std::filesystem::u8path(scriptPath))) {
+            if (!scriptRuntime_.load(std::filesystem::u8path(scriptPath)))
+                return error("Associated .vs file is invalid: " + scriptRuntime_.lastError());
+            editorScriptLoaded_ = true;
+        }
+        editorPreviewOnly_ = true;
+        scene_->setPreviewOnly(true);
         return "OK\tLOAD";
     }
     if (command == "UNLOAD") {
         editorWorldPath_.clear();
+        editorScriptLoaded_ = false;
+        editorScriptStarted_ = false;
         return scene_ && scene_->unloadEditorWorld()
             ? "OK\tUNLOAD" : error("Could not unload the editor world.");
     }
@@ -555,10 +596,33 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
                 ? "The visual script could not be loaded." : scriptRuntime_.lastError());
         }
         editorScriptLoaded_ = true;
-        scriptRuntime_.fireEvent("OnStart");
-        if (!scriptRuntime_.lastError().empty())
-            return error(scriptRuntime_.lastError());
+        editorScriptStarted_ = false;
+        if (!editorPreviewOnly_) {
+            scriptRuntime_.fireEvent("OnStart");
+            editorScriptStarted_ = scriptRuntime_.lastError().empty();
+            if (!editorScriptStarted_) return error(scriptRuntime_.lastError());
+        }
         return "OK\tLOAD_SCRIPT";
+    }
+    if (command == "PREVIEW") {
+        if (fields.size() != 2 || (fields[1] != "0" && fields[1] != "1"))
+            return error("PREVIEW requires 0 (play) or 1 (pause).");
+        editorPreviewOnly_ = fields[1] == "1";
+        if (scene_) scene_->setPreviewOnly(editorPreviewOnly_);
+        if (!editorPreviewOnly_ && editorScriptLoaded_ && !editorScriptStarted_) {
+            scriptRuntime_.fireEvent("OnStart");
+            if (!scriptRuntime_.lastError().empty()) return error(scriptRuntime_.lastError());
+            editorScriptStarted_ = true;
+        }
+        return editorPreviewOnly_ ? "OK\tPAUSED" : "OK\tPLAYING";
+    }
+    if (command == "DEBUG") {
+        if (fields.size() != 2 || !scene_) return error("DEBUG requires a view index.");
+        int view = -1;
+        try { view = std::stoi(fields[1]); } catch (...) { return error("Invalid debug view index."); }
+        if (view < 0 || view > 6) return error("Debug view index must be between 0 and 6.");
+        scene_->setDebugView(static_cast<RenderDebugView>(view));
+        return "OK\tDEBUG";
     }
     if (command == "FIRE_SCRIPT") {
         if (fields.size() != 2) return error("FIRE_SCRIPT requires an event name.");

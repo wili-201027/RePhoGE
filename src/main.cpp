@@ -32,6 +32,8 @@ int main(int argc, char** argv) {
     bool smokeTest = false;
     std::uint64_t editorParentHwnd = 0;
     std::string editorPipe;
+    std::string worldPath;
+    bool previewOnly = false;
     for (int i = 1; i < argc; ++i) {
         const std::string argument(argv[i]);
         if (argument == "--smoke-test") {
@@ -41,6 +43,10 @@ int main(int argc, char** argv) {
             catch (...) { return 2; }
         } else if (argument.rfind("--editor-pipe=", 0) == 0) {
             editorPipe = argument.substr(14);
+        } else if (argument.rfind("--world=", 0) == 0) {
+            worldPath = argument.substr(8);
+        } else if (argument == "--preview") {
+            previewOnly = true;
         }
     }
     try {
@@ -50,6 +56,10 @@ int main(int argc, char** argv) {
         if (!engine.init()) {
             if (smokeTest) return 1;
             return reportFailure("initialization", "Engine initialization failed.");
+        }
+        if (!worldPath.empty() && !engine.loadWorldFile(worldPath, previewOnly)) {
+            if (smokeTest) return 1;
+            return reportFailure("world loading", "Could not load the requested .world file: " + worldPath);
         }
         ErrorReporter::logInfo("Application started");
 
