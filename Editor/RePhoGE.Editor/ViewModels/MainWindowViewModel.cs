@@ -85,6 +85,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     }
 
     public bool HasProject => _projectPath is not null;
+    public bool CanNavigateUp =>
+        _projectPath is not null &&
+        _currentContentPath is not null &&
+        !string.Equals(
+            Path.GetFullPath(_currentContentPath),
+            Path.GetFullPath(_projectPath),
+            StringComparison.OrdinalIgnoreCase);
     public bool HasPendingEdits => IsDirty || OpenDocuments.Any(document => document.IsDirty);
     public bool IsSceneOpen => _worldDocument is not null;
     public string ProjectName
@@ -296,6 +303,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OpenContentItem(CreateAssetEntry(_projectPath, entry.FullPath, entry.IsReadOnly));
     }
 
+    private void NavigateToParent()
+    {
+        if (!CanNavigateUp || _currentContentPath is null || _projectPath is null)
+        {
+            return;
+        }
+
+        var parent = Directory.GetParent(_currentContentPath)?.FullName;
+        if (parent is not null && IsWithinPath(parent, _projectPath))
+        {
+            NavigateToDirectory(parent);
+        }
+    }
+
     private void NavigateToDirectory(string path)
     {
         if (_projectPath is null || _contentRoot is null || _projectManifestPath is null)
@@ -321,10 +342,6 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 _projectPath,
                 _projectManifestPath);
             _currentContentPath = fullPath;
-            if (IsWithinPath(fullPath, _contentRoot))
-            {
-                LoadCurrentContent();   // mantiene Assets en sincronía con el árbol
-            }
             ProjectTreeRoots.Clear();
             foreach (var entry in entries)
             {

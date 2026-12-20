@@ -120,7 +120,7 @@ public sealed class MaterialGraphNode : INotifyPropertyChanged
             {
                 if (_inputDefaults[input] == "1")
                 {
-                    _inputDefaults[input] = OneFor(MaterialGraph.ParseValueType(value));
+                    _inputDefaults[input] = MaterialGraph.OneFor(MaterialGraph.ParseValueType(value));
                 }
                 else if (_inputDefaults[input] is "0" or "0, 0" or "0, 0, 0" or "0, 0, 0, 0")
                 {
@@ -530,7 +530,7 @@ public sealed class MaterialGraph
         type == MaterialValueType.Vector2 ? "0, 0" :
         type == MaterialValueType.Vector4 ? "0, 0, 0, 0" : "0, 0, 0";
 
-    private static string OneFor(MaterialValueType type) =>
+    internal static string OneFor(MaterialValueType type) =>
         type == MaterialValueType.Scalar ? "1" :
         type == MaterialValueType.Vector2 ? "1, 1" :
         type == MaterialValueType.Vector4 ? "1, 1, 1, 1" : "1, 1, 1";

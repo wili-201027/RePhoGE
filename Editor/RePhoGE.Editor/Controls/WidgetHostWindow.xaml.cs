@@ -5,6 +5,7 @@ using System.IO;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 
@@ -37,7 +38,7 @@ public partial class WidgetHostWindow : Window
         _captureTimer.Tick += CaptureTimer_OnTick;
     }
 
-    private async void Window_OnLoaded(object sender, RoutedEventArgs e)
+    private void Window_OnLoaded(object sender, RoutedEventArgs e)
     {
         _lifetime = new CancellationTokenSource();
         _captureTimer.Start();
