@@ -26,7 +26,8 @@ struct GLFWwindow;
 
 enum class TestMap : std::uint32_t {
     PortalRooms = 0,
-    OpenLighting = 1
+    OpenLighting = 1,
+    EditorWorld = 2
 };
 
 enum class RenderDebugView : std::uint32_t {
@@ -154,6 +155,10 @@ public:
         return movingLights_;
     }
     const std::vector<anim::SkinVertex>& skinningVertices() const {
+        if (editorWorld_) {
+            static const std::vector<anim::SkinVertex> empty;
+            return empty;
+        }
         return skinningVertices_;
     }
     const std::vector<anim::SkinMatrix>& skinningPalette() const {
@@ -174,14 +179,16 @@ public:
         return environment(map_);
     }
     const lighting::Environment& environment(TestMap map) const {
-        if (map == TestMap::OpenLighting && editorEnvironment_)
+        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
+            editorEnvironment_)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment
             : portalWorld_.environment;
     }
     lighting::Environment& editableEnvironment(TestMap map) {
-        if (map == TestMap::OpenLighting && editorEnvironment_)
+        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
+            editorEnvironment_)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment

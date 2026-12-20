@@ -4908,6 +4908,13 @@ struct VulkanRenderer::Impl {
 
     std::vector<int> visibleLightingRooms(const Scene& scene) const {
         if (scene.map() == TestMap::OpenLighting) return {8, 9};
+        if (scene.map() == TestMap::EditorWorld) {
+            std::vector<int> allRooms;
+            allRooms.reserve(MAX_RENDER_ROOMS);
+            for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room)
+                allRooms.push_back(static_cast<int>(room));
+            return allRooms;
+        }
         std::array<bool, MAX_RENDER_ROOMS> visible = {};
         const CameraFrame camera = scene.cameraFrame();
         const VkExtent2D projection = cameraProjectionExtent();

@@ -199,7 +199,7 @@ bool Scene::loadEditorWorld(const std::string& path) {
     editorWorldPath_ = path;
     editorEnvironment_ = &editorWorld_->environment;
     selectedEditorObject_.clear();
-    map_ = TestMap::OpenLighting;
+    map_ = TestMap::EditorWorld;
     cameraPosition_ = Vec3(0.0, 2.2, 8.0);
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
     firstMouseSample_ = true;
@@ -361,7 +361,7 @@ void Scene::cycleChamberFog() {
 void Scene::update(double dt) {
     simulationTime_ += dt;
     rebuildEditorSceneView();
-    if (map_ == TestMap::OpenLighting) {
+    if (map_ == TestMap::OpenLighting && !editorWorld_) {
         physicsShowcase_.step(dt);
     }
     particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
@@ -370,7 +370,8 @@ void Scene::update(double dt) {
     particleEmitTemplate_.origin[2] =
         map_ == TestMap::OpenLighting ? -1.0f : -2.5f;
     particleEmitTemplate_.lifeSpeed[3] = static_cast<float>(simulationTime_);
-    if (particlesEnabled_) particleSpawnAccumulator_ += 36.0 * dt;
+    if (particlesEnabled_ && !editorWorld_)
+        particleSpawnAccumulator_ += 36.0 * dt;
 
     if (!skinningPalette_.empty()) {
         previousSkinningPalette_ = skinningPalette_;
@@ -454,7 +455,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         helpVisible_ = !helpVisible_;
     }
     helpKeyWasDown_ = helpKeyDown;
-    const bool mapOneKeyDown = !editorWorld_ && keyDown(GLFW_KEY_1);
+    const bool mapOneKeyDown = map_ != TestMap::EditorWorld && keyDown(GLFW_KEY_1);
     if (mapOneKeyDown && !mapOneKeyWasDown_) {
         setMap(TestMap::PortalRooms);
     }
@@ -464,7 +465,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         particlesEnabled_ = !particlesEnabled_;
     }
     particlesKeyWasDown_ = particlesKeyDown;
-    const bool mapTwoKeyDown = !editorWorld_ && keyDown(GLFW_KEY_2);
+    const bool mapTwoKeyDown = map_ != TestMap::EditorWorld && keyDown(GLFW_KEY_2);
     if (mapTwoKeyDown && !mapTwoKeyWasDown_) {
         setMap(TestMap::OpenLighting);
     }
@@ -535,6 +536,10 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         (basis.forward.z * forwardInput + basis.right.z * rightInput +
          gravityConfig.up().z * verticalInput) * speed;
 
+    if (editorWorld_) {
+        // Editor navigation is free-fly: do not clamp the camera to a demo room.
+        return;
+    }
     if (map_ == TestMap::OpenLighting) {
         cameraPosition_ = mapmove::constrainOpenLighting(
             previousPosition, cameraPosition_);
