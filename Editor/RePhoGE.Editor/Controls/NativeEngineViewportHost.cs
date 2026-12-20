@@ -50,7 +50,18 @@ public sealed class NativeEngineViewportHost : HwndHost
     }                                                                                                
 
 
-    public IntPtr HostWindowHandle => _hostHandle;                                                   
+    public IntPtr HostWindowHandle => _hostHandle;
+
+    /// <summary>Moves keyboard focus into the embedded native renderer.</summary>
+    public void FocusRuntimeWindow()
+    {
+        var child = _runtime.RuntimeWindowHandle;
+        if (child == IntPtr.Zero || !IsWindow(child))
+            return;
+
+        SetForegroundWindow(child);
+        SetFocus(child);
+    }                                                   
 
 
     public async Task StartRuntimeAsync()                                                            
@@ -118,6 +129,6 @@ public sealed class NativeEngineViewportHost : HwndHost
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetForegroundWindow(IntPtr hwnd);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]                                           
+    [DllImport("user32.dll", SetLastError = true)]\n    private static extern bool SetForegroundWindow(IntPtr hwnd);\n\n    [DllImport("user32.dll", SetLastError = true)]\n    private static extern IntPtr SetFocus(IntPtr hwnd);\n\n    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]                                           
     private static extern IntPtr GetModuleHandle(string? moduleName);                                
 }
