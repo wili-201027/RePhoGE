@@ -225,6 +225,14 @@ bool BridgeWidgetBackend::compose(std::uint32_t width,std::uint32_t height,Widge
     lastCompositeRevision_=surfaceRevision_;
     return true;
 }
+bool BridgeWidgetBackend::renderComposition(
+    std::uint32_t width,std::uint32_t height,WidgetFrame& output,std::string& error) {
+    if(compose(width,height,output)) return true;
+    // No new surface revision: preserve the last completed texture in the renderer.
+    error.clear();
+    return false;
+}
+
 void BridgeWidgetBackend::flush(){
     if(!initialized_)return;
     std::vector<Value> commands;
