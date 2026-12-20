@@ -51,18 +51,18 @@ public:
     ColliderHandle addAABB(const Vec3& center,const Vec3& halfExtents,
                            std::uint32_t layer=1,bool trigger=false) {
         Collider c;c.kind=ColliderKind::AABB;c.center=center;
-        c.halfExtents=absolute(halfExtents);c.layer=layer;c.trigger=trigger;
+        c.halfExtents=absVector(halfExtents);c.layer=layer;c.trigger=trigger;
         return add(c);
     }
     ColliderHandle addOBB(const Vec3& center,const Vec3& halfExtents,
                           const Quat& orientation,std::uint32_t layer=1,
                           bool trigger=false) {
         Collider c;c.kind=ColliderKind::OBB;c.center=center;
-        c.halfExtents=absolute(halfExtents);c.orientation=orientation.normalized();
+        c.halfExtents=absVector(halfExtents);c.orientation=orientation.normalized();
         c.layer=layer;c.trigger=trigger;return add(c);
     }
     ColliderHandle add(const Collider& collider) {
-        if(!finite(collider.center)||!finite(collider.halfExtents)||
+        if(!isFiniteVector(collider.center)||!isFiniteVector(collider.halfExtents)||
            !std::isfinite(collider.radius))return {};
         std::uint32_t index;
         if(freeHead_!=ColliderHandle::Invalid){
@@ -82,7 +82,7 @@ public:
         slot.nextFree=freeHead_;freeHead_=handle.index;dirty_=true;--count_;return true;
     }
     bool update(ColliderHandle handle,const Collider& collider) {
-        if(!valid(handle)||!finite(collider.center)||!finite(collider.halfExtents)||
+        if(!valid(handle)||!isFiniteVector(collider.center)||!isFiniteVector(collider.halfExtents)||
            !std::isfinite(collider.radius))return false;
         slots_[handle.index].collider=collider;dirty_=true;return true;
     }
@@ -103,13 +103,13 @@ public:
 
     bool raycast(const Ray& ray,RaycastHit& hit,
                  const QueryFilter& filter=QueryFilter{})const {
-        if(!finite(ray.origin)||!finite(ray.direction)||!std::isfinite(ray.maxDistance)||
+        if(!isFiniteVector(ray.origin)||!isFiniteVector(ray.direction)||!std::isfinite(ray.maxDistance)||
            ray.maxDistance<0)return false;
         const Vec3 direction=normalized(ray.direction);
         if(length(direction)<0.5)return false;
         const Vec3 end=rpge::physics::add(ray.origin,scale(direction,ray.maxDistance));
-        const Vec3 lo(min(ray.origin.x,end.x),min(ray.origin.y,end.y),min(ray.origin.z,end.z));
-        const Vec3 hi(max(ray.origin.x,end.x),max(ray.origin.y,end.y),max(ray.origin.z,end.z));
+        const Vec3 lo(std::min(ray.origin.x,end.x),std::min(ray.origin.y,end.y),std::min(ray.origin.z,end.z));
+        const Vec3 hi(std::max(ray.origin.x,end.x),std::max(ray.origin.y,end.y),std::max(ray.origin.z,end.z));
         bool found=false;double nearest=ray.maxDistance;
         for(const auto index:candidates(lo,hi)){
             const Slot& s=slots_[index];
@@ -126,7 +126,7 @@ public:
     std::vector<ColliderHandle> overlapSphere(const Vec3& center,double radius,
         const QueryFilter& filter=QueryFilter{})const {
         std::vector<ColliderHandle> result;
-        if(!finite(center)||!std::isfinite(radius)||radius<0)return result;
+        if(!isFiniteVector(center)||!std::isfinite(radius)||radius<0)return result;
         const Vec3 e(radius,radius,radius);
         for(const auto i:candidates(sub(center,e),rpge::physics::add(center,e))){
             const Slot& s=slots_[i];if(!eligible(s,filter))continue;
@@ -138,8 +138,8 @@ public:
     std::vector<ColliderHandle> overlapAABB(const Vec3& center,const Vec3& halfExtents,
         const QueryFilter& filter=QueryFilter{})const {
         std::vector<ColliderHandle> result;
-        if(!finite(center)||!finite(halfExtents))return result;
-        const Vec3 h=absolute(halfExtents);
+        if(!isFiniteVector(center)||!isFiniteVector(halfExtents))return result;
+        const Vec3 h=absVector(halfExtents);
         for(const auto i:candidates(sub(center,h),rpge::physics::add(center,h))){
             const Slot& s=slots_[i];if(!eligible(s,filter))continue;
             if(aabbOverlap(center,h,s.collider))result.push_back({i,s.generation});
@@ -150,9 +150,9 @@ public:
     template<class Function>
     void forEachInAABB(const Vec3& center,const Vec3& halfExtents,
                        const QueryFilter& filter,Function&& function)const {
-        if(!finite(center)||!finite(halfExtents))return;
-        const Vec3 h=absolute(halfExtents);
-        for(const auto i:candidates(sub(center,h),rpge::physics::add(center,h)){
+        if(!isFiniteVector(center)||!isFiniteVector(halfExtents))return;
+        const Vec3 h=absVector(halfExtents);
+        for(const auto i:candidates(sub(center,h),rpge::physics::add(center,h))){
             const Slot& s=slots_[i];if(eligible(s,filter))
                 function(ColliderHandle{i,s.generation},s.collider);
         }
@@ -162,12 +162,10 @@ public:
     std::size_t overflowCount()const{rebuild();return overflow_.size();}
 
 private:
-    static double min(double a,double b){return std::min(a,b);}
-    static double max(double a,double b){return std::max(a,b);}
-    static bool finite(const Vec3& v)noexcept{
+    static bool isFiniteVector(const Vec3& v)noexcept{
         return std::isfinite(v.x)&&std::isfinite(v.y)&&std::isfinite(v.z);
     }
-    static Vec3 absolute(const Vec3& v){return Vec3(std::abs(v.x),std::abs(v.y),std::abs(v.z));}
+    static Vec3 absVector(const Vec3& v){return Vec3(std::abs(v.x),std::abs(v.y),std::abs(v.z));}
     static bool eligible(const Slot& s,const QueryFilter& f)noexcept{
         return s.alive&&s.collider.enabled&&(s.collider.layer&f.layerMask)!=0&&
                (f.includeTriggers||!s.collider.trigger);
