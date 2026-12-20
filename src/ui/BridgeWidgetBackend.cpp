@@ -65,8 +65,11 @@ void BridgeWidgetBackend::destroy(WidgetHandle h)noexcept{
         std::lock_guard<std::mutex> lock(mutex_);
         frames_.erase(key(h));++surfaceRevision_;
     }
-    if(initialized_)send(Value::Object{{"type","widget.destroy"},
-        {"widgetId",std::to_string(h.index)+":"+std::to_string(h.generation)}},*new std::string());
+    if(initialized_){
+        std::string ignored;
+        send(Value::Object{{"type","widget.destroy"},
+            {"widgetId",std::to_string(h.index)+":"+std::to_string(h.generation)}},ignored);
+    }
 }
 bool BridgeWidgetBackend::setBounds(WidgetHandle h,const WidgetBounds& b,std::string& error){
     if(!std::isfinite(b.x)||!std::isfinite(b.y)||!std::isfinite(b.width)||
