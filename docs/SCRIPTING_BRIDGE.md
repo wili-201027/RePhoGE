@@ -13,10 +13,11 @@ the engine's scripting module. Each C ABI handle owns an independent runtime.
   Windows C++ runtime.
 - The WPF editor and smoke-test project target .NET 9; the editor additionally
   requires Windows Desktop/WPF.
-- The native module needs the C++ runtime DLLs from the toolchain that built it
-  available to Windows DLL loading. The repository's MSYS2 clang64 build depends
-  on `libc++.dll`; add `C:\msys64\clang64\bin` to `PATH` when launching the
-  editor/smoke test unless that runtime DLL is deployed beside the module.
+- The native module needs the C++ runtime DLLs from the toolchain that built it.
+  CMake stages the available MinGW/Clang runtime DLLs (including `libc++.dll` and
+  `libunwind.dll` when present) beside the module in `build/modules`. The C#
+  wrapper uses `LoadLibraryExW` with `LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR`, so
+  dependent DLLs are resolved from that same directory without changing `PATH`.
 - Set `REPHOGE_SCRIPTING_LIBRARY` to the DLL path, put the DLL under
   `build/modules` beneath the working tree, or select it in the bridge window.
 
@@ -25,7 +26,6 @@ dependency. `Editor/RePhoGE.ScriptBridgeSmoke` exercises the actual managed
 wrapper and native DLL:
 
 ```powershell
-$env:PATH = "C:\msys64\clang64\bin;$env:PATH"
 dotnet run --project Editor\RePhoGE.ScriptBridgeSmoke -- build\modules\rephoge_scripting.dll
 ```
 

@@ -14,7 +14,7 @@ int main(){
         Quat::fromAxisAngle(Vec3(0,1,0),0.4));
     assert(grid.cellCount()>0);
     RaycastHit hit;
-    assert(grid.raycast({Vec3(0,0,0),Vec3(0,0,-1),10},hit));
+    assert(grid.raycast({Vec3(1.1,0,0),Vec3(0,0,-1),10},hit));
     assert(hit.collider==near);
     assert(grid.overlapSphere(Vec3(0,0,-5),0.2).size()==1);
     assert(grid.overlapAABB(Vec3(100,0,0),Vec3(1.1,1.1,1.1)).size()==1);

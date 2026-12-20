@@ -55,6 +55,7 @@ int main(){
 
     VisualEffectsSystem effects(77);
     EffectEmitterConfig emitter;emitter.maxParticles=64;emitter.particleLife=2.0;
+    emitter.emissionRate=0.0; // El test comprueba el burst manual, no la emisión continua.
     effects.configure(emitter);effects.emit(Vec3(0,1,0),16);
     assert(effects.particles().size()==16);
     effects.update(0.1);

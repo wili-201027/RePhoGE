@@ -15,6 +15,36 @@
 # ---------------------------------------------------------------------------
 include(CMakeParseArguments)
 
+# Los módulos se cargan desde una ubicación distinta a la aplicación (por ejemplo,
+# build/modules). Desplegar junto al módulo las DLL del runtime MinGW/Clang que
+# residen junto al compilador, para que LoadLibraryEx pueda resolverlas allí.
+function(rephoge_stage_windows_runtime target)
+    if(NOT (WIN32 AND MINGW))
+        return()
+    endif()
+
+    get_filename_component(REPHOGE_TOOLCHAIN_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(runtime_dll
+        libc++.dll
+        libc++abi.dll
+        libunwind.dll
+        libwinpthread-1.dll
+        libgcc_s_seh-1.dll
+        libgcc_s_dw2-1.dll
+        libstdc++-6.dll
+    )
+        set(runtime_path "${REPHOGE_TOOLCHAIN_BIN}/${runtime_dll}")
+        if(EXISTS "${runtime_path}")
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${runtime_path}" "$<TARGET_FILE_DIR:${target}>"
+                COMMENT "Deploying ${runtime_dll} for ${target}"
+                VERBATIM
+            )
+        endif()
+    endforeach()
+endfunction()
+
 set(REPHOGE_SOURCE_ROOT "${CMAKE_CURRENT_LIST_DIR}/../src" CACHE INTERNAL "")
 
 function(rephoge_add_module name)
@@ -45,6 +75,7 @@ function(rephoge_add_module name)
             CXX_VISIBILITY_PRESET hidden
             LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/modules"
             RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/modules")
+        rephoge_stage_windows_runtime(rephoge_${name})
     endif()
 
     if(BUILD_TESTING AND M_TESTS)

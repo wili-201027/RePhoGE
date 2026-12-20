@@ -20,6 +20,7 @@ int main() {
     assert(!registry.has<Name>(first));
 
     const EntityHandle second=registry.create();
+    registry.emplace<Position>(second,Position{13});
     assert(second.index!=first.index);
     assert(registry.destroy(first));
     assert(!registry.valid(first));
