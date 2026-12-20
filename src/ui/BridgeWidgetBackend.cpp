@@ -239,22 +239,4 @@ bool BridgeWidgetBackend::renderComposition(
     return false;
 }
 
-void BridgeWidgetBackend::flush(){
-    if(!initialized_)return;
-    std::vector<Value> commands;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        commands.swap(pendingCommands_);
-    }
-    std::vector<Value> unsent;
-    for(auto& command:commands)
-        if(bridge_.broadcast("widget-host",command)==0)unsent.push_back(std::move(command));
-    if(!unsent.empty()){
-        std::lock_guard<std::mutex> lock(mutex_);
-        for(auto& command:unsent){
-            if(pendingCommands_.size()>=256)break;
-            pendingCommands_.push_back(std::move(command));
-        }
-    }
-}
 } // namespace rpge::ui
