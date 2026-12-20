@@ -11,6 +11,14 @@ public sealed class RuntimeBridgeClient : IAsyncDisposable
     private const int ProtocolVersion = 1;
     private const int MaximumMessageBytes = 16 * 1024 * 1024;
     private readonly TcpClient _client = new();
+    private readonly string _role;
+
+    public RuntimeBridgeClient(string role = "editor")
+    {
+        if (role is not ("editor" or "widget-host" or "ai"))
+            throw new ArgumentOutOfRangeException(nameof(role));
+        _role = role;
+    }
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private CancellationTokenSource? _receiveCancellation;
     private Task? _receiveTask;
@@ -55,7 +63,7 @@ public sealed class RuntimeBridgeClient : IAsyncDisposable
         {
             type = "auth",
             protocol = ProtocolVersion,
-            role = "editor",
+            role = _role,
             token = lines[3]
         }, cancellationToken);
 
