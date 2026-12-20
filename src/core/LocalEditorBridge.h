@@ -10,6 +10,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <vector>
 
 namespace rpge::core {
@@ -54,6 +55,8 @@ public:
 private:
     void acceptLoop();
     void clientLoop(const std::shared_ptr<Client>& client);
+    void closeClientSocket(const std::shared_ptr<Client>& client) noexcept;
+    void reapFinishedThreads();
     bool sendClient(const std::shared_ptr<Client>& client,
                     const json::Value& payload);
     std::shared_ptr<Client> findClient(std::uint64_t id)const;
@@ -68,6 +71,8 @@ private:
     std::intptr_t listenSocket_=-1;
     std::thread acceptThread_;
     std::vector<std::thread> clientThreads_;
+    std::mutex finishedThreadsMutex_;
+    std::unordered_set<std::thread::id> finishedThreadIds_;
     mutable std::mutex clientsMutex_;
     std::vector<std::shared_ptr<Client>> clients_;
     mutable std::mutex queueMutex_;

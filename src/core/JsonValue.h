@@ -39,7 +39,9 @@ public:
     Array& array(){return std::get<Array>(data_);}
     Object& object(){return std::get<Object>(data_);}
     const Value* find(std::string_view key)const{
-        if(!isObject())return nullptr;auto it=object().find(key);return it==object().end()?nullptr:&it->second;
+        if(!isObject()) return nullptr;
+        auto it=object().find(key);
+        return it==object().end()?nullptr:&it->second;
     }
     const Value& operator[](std::string_view key)const{static const Value null;const auto* v=find(key);return v?*v:null;}
     std::string dump()const{return serialize(*this);}
@@ -72,7 +74,9 @@ private:
         bool finished(){ws();return pos_==s_.size();}
         const std::string& error()const{return error_;}
         bool value(Value& out,unsigned depth){
-            if(depth>64)return fail("JSON nesting limit exceeded");ws();if(pos_>=s_.size())return fail("Unexpected end of JSON");
+            if(depth>64) return fail("JSON nesting limit exceeded");
+            ws();
+            if(pos_>=s_.size()) return fail("Unexpected end of JSON");
             const char c=s_[pos_];
             if(c=='n'){if(!literal("null"))return false;out=Value(nullptr);return true;}
             if(c=='t'){if(!literal("true"))return false;out=Value(true);return true;}
@@ -98,7 +102,8 @@ private:
             if(!take('"'))return false;
             while(pos_<s_.size()){
                 unsigned char c=static_cast<unsigned char>(s_[pos_++]);
-                if(c=='"')return true;if(c<0x20)return fail("Control character inside JSON string");
+                if(c=='"') return true;
+                if(c<0x20) return fail("Control character inside JSON string");
                 if(c!='\\'){out+=static_cast<char>(c);continue;}
                 if(pos_>=s_.size())return fail("Truncated string escape");
                 switch(s_[pos_++]){
