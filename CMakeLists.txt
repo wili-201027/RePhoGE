@@ -17,7 +17,7 @@ option(REPHOGE_ENABLE_VULKAN_VALIDATION
 set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_OUTPUTS)
 foreach(SHADER
-    render.vert render.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag
+    render.vert render.frag render_single.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag
     widget.vert widget.frag
     irradiance_cube.comp prefilter_env.comp brdf_lut.comp)
     set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${SHADER}")
