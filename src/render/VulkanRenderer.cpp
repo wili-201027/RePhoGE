@@ -5929,8 +5929,10 @@ struct VulkanRenderer::Impl {
         const VkShaderModule vertex =
             createShaderModule(shaderDir + "/render.vert.spv");
         VkShaderModule fragment = VK_NULL_HANDLE;
+        VkShaderModule overlayFragment = VK_NULL_HANDLE;
         try {
             fragment = createShaderModule(shaderDir + "/render.frag.spv");
+            overlayFragment = createShaderModule(shaderDir + "/render_single.frag.spv");
             roomPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, true, true,
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
@@ -5953,15 +5955,19 @@ struct VulkanRenderer::Impl {
                 vertex, fragment, true, false, false, true,
                 true, true, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, false);
             overlayPostPipeline = createGraphicsPipeline(
-                vertex, fragment, false, false, false, true,
+                vertex, overlayFragment, false, false, false, true,
                 false, false, pipelineLayout, 0, true, fxaaRenderPass, false);
         } catch (...) {
+            if (overlayFragment != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, overlayFragment, nullptr);
+            }
             if (fragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, fragment, nullptr);
             }
             vkDestroyShaderModule(device, vertex, nullptr);
             throw;
         }
+        vkDestroyShaderModule(device, overlayFragment, nullptr);
         vkDestroyShaderModule(device, fragment, nullptr);
         vkDestroyShaderModule(device, vertex, nullptr);
 

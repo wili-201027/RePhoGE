@@ -181,25 +181,6 @@ public sealed class EngineHostService : IDisposable
         return SendAsync($"SELECT\t{EncodeField(objectName)}");
     }
 
-    public Task<bool> LoadVisualScriptAsync(string path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return Task.FromResult(false);
-        var fullPath = Path.GetFullPath(path);
-        return IsConnected ? SendAsync($"LOAD_SCRIPT\t{EncodeField(fullPath)}") : Task.FromResult(false);
-    }
-
-    public Task<bool> FireScriptEventAsync(string eventName)
-    {
-        if (string.IsNullOrWhiteSpace(eventName)) return Task.FromResult(false);
-        return IsConnected ? SendAsync($"FIRE_SCRIPT\t{EncodeField(eventName)}") : Task.FromResult(false);
-    }
-
-    public Task<bool> SelectObjectAsync(string objectName)
-    {
-        if (!IsConnected) return Task.FromResult(false);
-        return SendAsync($"SELECT\t{EncodeField(objectName)}");
-    }
-
     public Task<bool> SetPropertyAsync(string objectName, string propertyName, string value)
     {
         if (!IsConnected) return Task.FromResult(false);
