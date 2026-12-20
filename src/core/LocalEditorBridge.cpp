@@ -286,7 +286,7 @@ void LocalEditorBridge::removeClient(std::uint64_t id)noexcept{
 bool LocalEditorBridge::poll(BridgeMessage& message){
     std::lock_guard<std::mutex> lock(queueMutex_);
     if(queue_.empty())return false;
-    message=std::move(queue_.front());queue_.erase(queue_.begin());return true;
+    message=std::move(queue_.front());queue_.pop_front();return true;
 }
 std::shared_ptr<LocalEditorBridge::Client> LocalEditorBridge::findClient(std::uint64_t id)const{
     std::lock_guard<std::mutex> lock(clientsMutex_);
