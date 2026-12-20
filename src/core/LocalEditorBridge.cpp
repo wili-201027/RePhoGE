@@ -6,7 +6,9 @@
 #include <fstream>
 #include <random>
 #include <sstream>
+#include <cstdio>
 #include <utility>
+#include <deque>
 
 #ifdef _WIN32
 #  define NOMINMAX
@@ -19,6 +21,7 @@
 #  include <sys/types.h>
 #  include <sys/stat.h>
 #  include <unistd.h>
+#  include <sys/stat.h>
 #endif
 
 namespace rpge::core {
@@ -198,6 +201,8 @@ void LocalEditorBridge::stop()noexcept{
 #ifdef _WIN32
     WSACleanup();
 #endif
+    if (!endpointFile_.empty()) std::remove(endpointFile_.c_str());
+    endpointFile_.clear();
     token_.clear();port_=0;
 }
 
