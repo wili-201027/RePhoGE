@@ -15,6 +15,7 @@
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
+#include "render/DynamicVirtualGeometry.h"
 #include "lighting/Environment.h"
 
 #include <algorithm>
@@ -1781,7 +1782,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
     const SurfaceLightingState& lighting,
     int room,
     bool translucent,
-    const ObjectMotionHistory& motion) {
+    const ObjectMotionHistory& motion,
+    DynamicVirtualGeometry& dynamicGeometry,
+    const vgeo::View& dynamicView,
+    std::uint32_t dynamicTriangleBudget) {
     std::vector<Vertex> vertices;
     MeshBuilder builder;
     if (!translucent) {
@@ -1870,11 +1874,49 @@ std::vector<Vertex> buildDynamicSceneMesh(
             break;
         }
         case DynamicPrimitive::Mesh: {
-            std::vector<Vec3> points;
-            points.reserve(prop.meshVertices.size());
-            for (const Vec3& vertex : prop.meshVertices)
-                points.push_back(transformLocal(vertex));
-            builder.indexedMesh(vertices, points, prop.meshIndices, prop.color);
+            bool usedVirtualGeometry = false;
+            if (prop.stableId != 0 && prop.meshVertices.size() >= 3 &&
+                prop.meshIndices.size() >= 3 && prop.meshIndices.size() % 3 == 0) {
+                DynamicMeshSource source;
+                source.stableId = prop.stableId;
+                source.geometryRevision = prop.geometryRevision;
+                source.position = prop.center;
+                source.scale = prop.size;
+                source.orientation = prop.orientation;
+                source.indices = prop.meshIndices;
+                source.vertices.reserve(prop.meshVertices.size());
+                for (const Vec3& vertex : prop.meshVertices) {
+                    source.vertices.push_back({
+                        static_cast<float>(vertex.x),
+                        static_cast<float>(vertex.y),
+                        static_cast<float>(vertex.z)});
+                }
+                dynamicGeometry.buildOrUpdate(source);
+                DynamicMeshSelection selection;
+                std::vector<Vec3> worldPositions;
+                std::vector<std::uint32_t> selectedIndices;
+                if (dynamicGeometry.select(
+                        source, dynamicView, dynamicTriangleBudget, selection) &&
+                    dynamicGeometry.expandWorld(
+                        source, selection, worldPositions, selectedIndices)) {
+                    for (std::size_t i = 0; i + 2 < selectedIndices.size(); i += 3) {
+                        builder.triangle(
+                            vertices,
+                            worldPositions[selectedIndices[i]],
+                            worldPositions[selectedIndices[i + 1]],
+                            worldPositions[selectedIndices[i + 2]],
+                            prop.color);
+                    }
+                    usedVirtualGeometry = !selectedIndices.empty();
+                }
+            }
+            if (!usedVirtualGeometry) {
+                std::vector<Vec3> points;
+                points.reserve(prop.meshVertices.size());
+                for (const Vec3& vertex : prop.meshVertices)
+                    points.push_back(transformLocal(vertex));
+                builder.indexedMesh(vertices, points, prop.meshIndices, prop.color);
+            }
             break;
         }
         }
@@ -2151,6 +2193,7 @@ struct VulkanRenderer::Impl {
     CameraFrame previousCameraFrame;
     bool hasPreviousCamera = false;
     ObjectMotionHistory objectMotion;   // posiciones del fotograma anterior
+    DynamicVirtualGeometry dynamicGeometry;
     PortalSystem previousPortals;       // pose de los portales en el fotograma anterior
     bool hasPreviousPortals = false;
     float previousCameraCompensationX = 0.0f;
@@ -4795,6 +4838,23 @@ struct VulkanRenderer::Impl {
             lightingInitialized = true;
         }
 
+        vgeo::View dynamicView;
+        const VkExtent2D dynamicProjection = cameraProjectionExtent();
+        const Mat4 dynamicViewProjection = makeViewProjection(
+            scene.cameraPosition(), scene.cameraFrame(),
+            dynamicProjection.width, dynamicProjection.height);
+        dynamicView.cameraPosition = {
+            static_cast<float>(scene.cameraPosition().x),
+            static_cast<float>(scene.cameraPosition().y),
+            static_cast<float>(scene.cameraPosition().z)};
+        dynamicView.frustum = vgeo::extractFrustumPlanes(dynamicViewProjection.values);
+        dynamicView.useFrustum = true;
+        dynamicView.focalPixels = 0.5f * static_cast<float>(dynamicProjection.height) /
+            std::tan(PI / 6.0f);
+        dynamicView.pixelErrorThreshold = 1.0f;
+        dynamicView.nearPlane = CAMERA_NEAR_PLANE;
+        constexpr std::uint32_t DynamicTriangleBudget = 750000;
+
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             if (roomBufferRevisions[frameIndex][room] !=
                 roomLightingRevisions[room]) {
@@ -4813,7 +4873,8 @@ struct VulkanRenderer::Impl {
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
                     scene, surfaceLighting, static_cast<int>(room), false,
-                    objectMotion);
+                    objectMotion, dynamicGeometry, dynamicView,
+                    DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
                 const std::size_t first = dynamicMesh.size();
                 dynamicMesh.insert(
@@ -4862,7 +4923,8 @@ struct VulkanRenderer::Impl {
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
                     scene, surfaceLighting, static_cast<int>(room), true,
-                    objectMotion);
+                    objectMotion, dynamicGeometry, dynamicView,
+                    DynamicTriangleBudget);
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
