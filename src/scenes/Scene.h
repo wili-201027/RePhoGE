@@ -101,7 +101,7 @@ public:
     void setGameHud(std::vector<std::string> lines) { gameHud_ = std::move(lines); }
     const std::vector<std::string>& gameHud() const { return gameHud_; }
 
-    Scene();
+    explicit Scene(bool editorMode = false);
     void update(double dt);
 
     // Live editor world. The renderer consumes the same props/lights and

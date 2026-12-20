@@ -159,11 +159,12 @@ void buildEditorShapeMesh(const std::string& type,
 }
 }
 
-Scene::Scene() {
+Scene::Scene(bool editorMode) {
     gravityConfig.load(TFFSEL_GRAVITY_CONFIG);
     cameraUp_ = gravityConfig.up();
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
-    buildEnvironments();
+    if (!editorMode) buildEnvironments();
+    else map_ = TestMap::EditorWorld;
     physics.gravity = gravityConfig.acceleration();
 
     anim::Transform childBind;

@@ -220,7 +220,7 @@ bool Engine::init() {
     }
 #endif
     ErrorReporter::logInfo("Runtime window created");
-    scene_ = std::make_unique<Scene>();
+    scene_ = std::make_unique<Scene>(true);
     scene_->setMap(TestMap::EditorWorld);
     editorPreviewOnly_ = embeddedEditor;
     scene_->setPreviewOnly(editorPreviewOnly_);
