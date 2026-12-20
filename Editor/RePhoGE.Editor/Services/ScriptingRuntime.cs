@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -7,6 +8,8 @@ namespace RePhoGE.Editor.Services;
 public sealed class ScriptingRuntime : IDisposable
 {
     private const uint AbiVersion = 1;
+    private const uint LoadLibrarySearchDllLoadDir = 0x00000100;
+    private const uint LoadLibrarySearchDefaultDirs = 0x00001000;
     private IntPtr _library;
     private IntPtr _runtime;
 
@@ -64,10 +67,15 @@ public sealed class ScriptingRuntime : IDisposable
         [Out] byte[]? buffer,
         UIntPtr capacity);
 
+    [DllImport("kernel32.dll", EntryPoint = "LoadLibraryExW", CharSet = CharSet.Unicode,
+        ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr LoadLibraryEx(
+        string fileName, IntPtr file, uint flags);
+
     public ScriptingRuntime(string nativeLibraryPath)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(nativeLibraryPath);
-        _library = NativeLibrary.Load(Path.GetFullPath(nativeLibraryPath));
+        _library = LoadNativeLibrary(Path.GetFullPath(nativeLibraryPath));
         try
         {
             var getAbiVersion = Load<AbiVersionDelegate>("rpge_script_runtime_abi_version");
@@ -172,6 +180,30 @@ public sealed class ScriptingRuntime : IDisposable
             NativeLibrary.Free(_library);
             _library = IntPtr.Zero;
         }
+    }
+
+    private static IntPtr LoadNativeLibrary(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return NativeLibrary.Load(path);
+        }
+
+        // Incluye el directorio del propio módulo para resolver libc++.dll y
+        // otras dependencias del toolchain aunque no estén en el PATH del editor.
+        var flags = LoadLibrarySearchDllLoadDir | LoadLibrarySearchDefaultDirs;
+        var handle = LoadLibraryEx(path, IntPtr.Zero, flags);
+        if (handle != IntPtr.Zero)
+        {
+            return handle;
+        }
+
+        var error = new Win32Exception(Marshal.GetLastWin32Error());
+        throw new DllNotFoundException(
+            $"Windows could not load RePhoGE scripting library '{path}': {error.Message} " +
+            "Check that the DLL matches the editor architecture and that its C++ runtime " +
+            "dependencies are present beside the module.",
+            error);
     }
 
     private T Load<T>(string name) where T : Delegate =>
