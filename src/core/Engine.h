@@ -14,6 +14,7 @@
 #include "core/EntityRegistry.h"
 #include "core/InputSystem.h"
 #include "ui/WidgetRuntime.h"
+#include "core/LocalEditorBridge.h"
 
 using EntityID = std::size_t;
 
@@ -45,6 +46,8 @@ public:
     void setGameLayer(std::unique_ptr<IGameLayer> gameLayer);
     IGameLayer* gameLayer() noexcept { return gameLayer_.get(); }
     InputSystem& input() noexcept { return inputSystem_; }
+    rpge::core::LocalEditorBridge& bridge() noexcept { return bridge_; }
+    const rpge::core::LocalEditorBridge& bridge() const noexcept { return bridge_; }
     void configureWidgets(std::unique_ptr<rpge::ui::IWidgetBackend> backend, const rpge::ui::WidgetBackendInfo& info);
     rpge::ui::WidgetRuntime& widgets() noexcept { return widgetRuntime_; }
     EntityHandle createEntityHandle() { return entityRegistry_.create(); }
@@ -89,6 +92,7 @@ private:
     std::unordered_set<EntityID> m_entities;
     EntityRegistry entityRegistry_;
     InputSystem inputSystem_;
+    rpge::core::LocalEditorBridge bridge_;
     rpge::ui::WidgetRuntime widgetRuntime_;
     std::unique_ptr<rpge::ui::IWidgetBackend> pendingWidgetBackend_;
     rpge::ui::WidgetBackendInfo widgetBackendInfo_;
