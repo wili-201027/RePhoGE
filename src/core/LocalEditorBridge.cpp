@@ -181,7 +181,6 @@ bool LocalEditorBridge::start(std::uint16_t requestedPort,
 #endif
     listenSocket_=storeSocket(server);
     running_.store(true,std::memory_order_release);
-    queue_.reserve(MaxQueuedMessages);
     acceptThread_=std::thread([this]{acceptLoop();});
     return true;
 }
