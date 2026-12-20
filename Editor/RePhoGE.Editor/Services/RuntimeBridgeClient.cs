@@ -1,5 +1,4 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -25,7 +24,7 @@ public sealed class RuntimeBridgeClient : IAsyncDisposable
     private NetworkStream? _stream;
     private long _requestId;
 
-    public event EventHandler<JsonElement>? MessageReceived;
+    public event Action<JsonElement>? MessageReceived;
     public bool IsConnected => _client.Connected && _stream is not null;
 
     public async Task ConnectToLatestAsync(CancellationToken cancellationToken = default)
@@ -148,7 +147,7 @@ public sealed class RuntimeBridgeClient : IAsyncDisposable
             while (!token.IsCancellationRequested)
             {
                 using var document = await ReadMessageAsync(token);
-                MessageReceived?.Invoke(this, document.RootElement.Clone());
+                MessageReceived?.Invoke(document.RootElement.Clone());
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
