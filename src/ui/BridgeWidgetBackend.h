@@ -40,6 +40,9 @@ private:
     std::vector<rpge::json::Value> pendingCommands_;
     std::uint64_t surfaceRevision_=1;
     mutable std::uint64_t lastCompositeRevision_=0;
+    mutable std::uint64_t compositeRevision_=0;
+    mutable std::uint32_t compositeWidth_=0,compositeHeight_=0;
+    mutable WidgetFrame compositeCache_;
     bool initialized_=false;
 };
 
