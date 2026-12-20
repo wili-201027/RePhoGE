@@ -105,7 +105,7 @@ public:
            ray.maxDistance<0)return false;
         const Vec3 direction=normalized(ray.direction);
         if(length(direction)<0.5)return false;
-        const Vec3 end=add(ray.origin,scale(direction,ray.maxDistance));
+        const Vec3 end=rpge::physics::add(ray.origin,scale(direction,ray.maxDistance));
         const Vec3 lo(min(ray.origin.x,end.x),min(ray.origin.y,end.y),min(ray.origin.z,end.z));
         const Vec3 hi(max(ray.origin.x,end.x),max(ray.origin.y,end.y),max(ray.origin.z,end.z));
         bool found=false;double nearest=ray.maxDistance;
@@ -126,7 +126,7 @@ public:
         std::vector<ColliderHandle> result;
         if(!finite(center)||!std::isfinite(radius)||radius<0)return result;
         const Vec3 e(radius,radius,radius);
-        for(const auto i:candidates(sub(center,e),add(center,e))){
+        for(const auto i:candidates(sub(center,e),rpge::physics::add(center,e))){
             const Slot& s=slots_[i];if(!eligible(s,filter))continue;
             if(sphereOverlap(center,radius,s.collider))result.push_back({i,s.generation});
         }
@@ -138,7 +138,7 @@ public:
         std::vector<ColliderHandle> result;
         if(!finite(center)||!finite(halfExtents))return result;
         const Vec3 h=absolute(halfExtents);
-        for(const auto i:candidates(sub(center,h),add(center,h))){
+        for(const auto i:candidates(sub(center,h),rpge::physics::add(center,h))){
             const Slot& s=slots_[i];if(!eligible(s,filter))continue;
             if(aabbOverlap(center,h,s.collider))result.push_back({i,s.generation});
         }
@@ -193,7 +193,7 @@ private:
                    std::abs(x.y)*c.halfExtents.x+std::abs(y.y)*c.halfExtents.y+std::abs(z.y)*c.halfExtents.z,
                    std::abs(x.z)*c.halfExtents.x+std::abs(y.z)*c.halfExtents.y+std::abs(z.z)*c.halfExtents.z);
         }else h=c.halfExtents;
-        lo=sub(c.center,h);hi=add(c.center,h);
+        lo=sub(c.center,h);hi=rpge::physics::add(c.center,h);
     }
     static bool overlapBounds(const Vec3& alo,const Vec3& ahi,
                               const Vec3& blo,const Vec3& bhi){
@@ -270,7 +270,7 @@ private:
             const double disc=b*b-q;if(disc<0)return false;
             t=-b-std::sqrt(disc);if(t<0)t=-b+std::sqrt(disc);
             if(t<0||t>maxDistance)return false;
-            normal=normalize(sub(add(o,scale(d,t)),c.center));
+            normal=normalized(sub(rpge::physics::add(o,scale(d,t)),c.center));
         }else{
             const bool obb=c.kind==ColliderKind::OBB;const Quat inv=obb?c.orientation.inverse():Quat();
             const Vec3 lo=obb?inv.rotate(sub(o,c.center)):sub(o,c.center);
@@ -278,7 +278,7 @@ private:
             if(!rayAABB(lo,ld,c.halfExtents,maxDistance,t,normal))return false;
             if(obb)normal=c.orientation.rotate(normal);
         }
-        hit.distance=t;hit.point=add(o,scale(d,t));hit.normal=normalize(normal);return true;
+        hit.distance=t;hit.point=rpge::physics::add(o,scale(d,t));hit.normal=normalized(normal);return true;
     }
     static bool sphereOverlap(const Vec3& center,double radius,const Collider& c){
         if(c.kind==ColliderKind::Sphere){const double r=radius+c.radius;const Vec3 d=sub(center,c.center);return dot(d,d)<=r*r;}
@@ -289,7 +289,7 @@ private:
     }
     static bool aabbOverlap(const Vec3& center,const Vec3& half,const Collider& c){
         if(c.kind==ColliderKind::Sphere){
-            const Vec3 p=closest(c.center,sub(center,half),add(center,half));
+            const Vec3 p=closest(c.center,sub(center,half),rpge::physics::add(center,half));
             const Vec3 d=sub(c.center,p);return dot(d,d)<=c.radius*c.radius;
         }
         const Vec3 a[3]={Vec3(1,0,0),Vec3(0,1,0),Vec3(0,0,1)};
@@ -306,7 +306,6 @@ private:
             a[i].y*b[j].z-a[i].z*b[j].y,a[i].z*b[j].x-a[i].x*b[j].z,a[i].x*b[j].y-a[i].y*b[j].x)))return false;
         return true;
     }
-        static constexpr std::uint64_t MaxCellsPerCollider=512,MaxCellsPerQuery=8192;
     std::vector<Slot> slots_;
     std::uint32_t freeHead_=ColliderHandle::Invalid;
     std::size_t count_=0;
