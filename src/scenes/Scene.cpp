@@ -167,6 +167,7 @@ void Scene::buildEnvironments() {
                 prop.motionFrequency = object->motionFrequency;
                 prop.motionPhase = object->motionPhase;
                 prop.material = object->material;
+                prop.stableId = nextStablePropId_++;
                 movingProps_.push_back(prop);
             } else if (object->type == "MovingLight") {
                 MovingTestLight light;
@@ -179,6 +180,7 @@ void Scene::buildEnvironments() {
                 light.motionAmplitude = object->motionAmplitude;
                 light.motionFrequency = object->motionFrequency;
                 light.motionPhase = object->motionPhase;
+                light.stableId = nextStableLightId_++;
                 movingLights_.push_back(light);
             }
         }
@@ -247,6 +249,7 @@ void Scene::update(double dt) {
     }
 
     for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId == 0) prop.stableId = nextStablePropId_++;
         const double offset = std::sin(
             simulationTime_ * prop.motionFrequency + prop.motionPhase) *
             prop.motionAmplitude;
@@ -256,6 +259,7 @@ void Scene::update(double dt) {
             prop.baseCenter.z + prop.motionAxis.z * offset);
     }
     for (MovingTestLight& light : movingLights_) {
+        if (light.stableId == 0) light.stableId = nextStableLightId_++;
         const double offset = std::sin(
             simulationTime_ * light.motionFrequency + light.motionPhase) *
             light.motionAmplitude;
@@ -300,38 +304,39 @@ Portal Scene::mirrorSurface() const {
     throw std::runtime_error("Portal-room world has no Mirror object.");
 }
 
-void Scene::processInput(GLFWwindow* window, double dt) {
+void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputState) {
     if (inputHook_) inputHook_(window, dt);
-    const bool helpKeyDown = glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS;
+    const auto keyDown = [&](int key) { return inputState ? inputState->isKeyDown(key) : glfwGetKey(window, key) == GLFW_PRESS; };
+    const bool helpKeyDown = keyDown(GLFW_KEY_F1);
     if (helpKeyDown && !helpKeyWasDown_) {
         helpVisible_ = !helpVisible_;
     }
     helpKeyWasDown_ = helpKeyDown;
-    const bool mapOneKeyDown = glfwGetKey(window, GLFW_KEY_1) == GLFW_PRESS;
+    const bool mapOneKeyDown = keyDown(GLFW_KEY_1);
     if (mapOneKeyDown && !mapOneKeyWasDown_) {
         setMap(TestMap::PortalRooms);
     }
     mapOneKeyWasDown_ = mapOneKeyDown;
-    const bool particlesKeyDown = glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
+    const bool particlesKeyDown = keyDown(GLFW_KEY_P);
     if (particlesKeyDown && !particlesKeyWasDown_) {
         particlesEnabled_ = !particlesEnabled_;
     }
     particlesKeyWasDown_ = particlesKeyDown;
-    const bool mapTwoKeyDown = glfwGetKey(window, GLFW_KEY_2) == GLFW_PRESS;
+    const bool mapTwoKeyDown = keyDown(GLFW_KEY_2);
     if (mapTwoKeyDown && !mapTwoKeyWasDown_) {
         setMap(TestMap::OpenLighting);
     }
     mapTwoKeyWasDown_ = mapTwoKeyDown;
-    const bool fogKeyDown = glfwGetKey(window, GLFW_KEY_F) == GLFW_PRESS;
+    const bool fogKeyDown = keyDown(GLFW_KEY_F);
     if (fogKeyDown && !fogKeyWasDown_) {
         cycleChamberFog();
     }
     fogKeyWasDown_ = fogKeyDown;
     const double exposureStep = std::min(std::max(dt, 0.0), 0.05) * 0.75;
-    if (glfwGetKey(window, GLFW_KEY_LEFT_BRACKET) == GLFW_PRESS) {
+    if (keyDown(GLFW_KEY_LEFT_BRACKET)) {
         exposure_ = std::max(0.1, exposure_ - exposureStep);
     }
-    if (glfwGetKey(window, GLFW_KEY_RIGHT_BRACKET) == GLFW_PRESS) {
+    if (keyDown(GLFW_KEY_RIGHT_BRACKET)) {
         exposure_ = std::min(4.0, exposure_ + exposureStep);
     }
 
@@ -359,14 +364,14 @@ void Scene::processInput(GLFWwindow* window, double dt) {
         flatForward, cameraNormalize(cameraCross(flatForward, worldUp)),
         worldUp};
     double forwardInput =
-        (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS ? 1.0 : 0.0) -
-        (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS ? 1.0 : 0.0);
+        (keyDown(GLFW_KEY_W) ? 1.0 : 0.0) -
+        (keyDown(GLFW_KEY_S) ? 1.0 : 0.0);
     double rightInput =
-        (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS ? 1.0 : 0.0) -
-        (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS ? 1.0 : 0.0);
+        (keyDown(GLFW_KEY_D) ? 1.0 : 0.0) -
+        (keyDown(GLFW_KEY_A) ? 1.0 : 0.0);
     double verticalInput =
-        (glfwGetKey(window, GLFW_KEY_SPACE) == GLFW_PRESS ? 1.0 : 0.0) -
-        (glfwGetKey(window, GLFW_KEY_LEFT_CONTROL) == GLFW_PRESS ? 1.0 : 0.0);
+        (keyDown(GLFW_KEY_SPACE) ? 1.0 : 0.0) -
+        (keyDown(GLFW_KEY_LEFT_CONTROL) ? 1.0 : 0.0);
 
     const double inputLength = std::sqrt(
         forwardInput * forwardInput +

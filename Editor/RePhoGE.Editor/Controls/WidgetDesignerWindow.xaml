@@ -1,0 +1,85 @@
+<Window x:Class="RePhoGE.Editor.Controls.WidgetDesignerWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+ Title="RePhoGE Widget Designer" Width="1400" Height="860" MinWidth="1000" MinHeight="650"
+ WindowStartupLocation="CenterOwner" Background="#11141C" Foreground="#E8EDF5"
+ FontFamily="Segoe UI" Loaded="Window_OnLoaded">
+ <Grid>
+  <Grid.RowDefinitions><RowDefinition Height="46"/><RowDefinition Height="*"/><RowDefinition Height="26"/></Grid.RowDefinitions>
+  <Border Background="#191D28" BorderBrush="#303646" BorderThickness="0,0,0,1">
+   <DockPanel Margin="12,0">
+    <TextBlock Text="WIDGET DESIGNER  /  HTML + CSS + JAVASCRIPT" FontWeight="SemiBold" Foreground="#C5B2FF" VerticalAlignment="Center"/>
+    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+     <Button Content="LOAD" Click="Load_OnClick" Padding="12,5" Margin="4"/>
+     <Button Content="REFRESH PREVIEW" Click="Refresh_OnClick" Padding="12,5" Margin="4"/>
+     <Button Content="SAVE .WIDGET" Click="Save_OnClick" Padding="12,5" Margin="4"/>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <Grid Grid.Row="1">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="220"/><ColumnDefinition Width="5"/><ColumnDefinition Width="*"/><ColumnDefinition Width="5"/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+   <Border Grid.Column="0" Background="#191D28" Padding="10">
+    <DockPanel>
+     <TextBlock DockPanel.Dock="Top" Text="COMPONENT PALETTE" FontWeight="SemiBold" FontSize="10" Margin="0,0,0,8"/>
+     <TextBox x:Name="SearchBox" DockPanel.Dock="Top" Margin="0,0,0,8" Padding="6" TextChanged="Search_OnTextChanged"/>
+     <ListBox x:Name="Palette" Background="Transparent" BorderThickness="0" PreviewMouseMove="Palette_OnPreviewMouseMove"
+       SelectionChanged="Palette_OnSelectionChanged" MouseDoubleClick="Palette_OnMouseDoubleClick">
+      <ListBox.ItemTemplate><DataTemplate><Border Background="#222836" CornerRadius="5" Padding="8" Margin="0,0,0,5">
+       <StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="11"/><TextBlock Text="{Binding Category}" Foreground="#91A0B4" FontSize="9"/></StackPanel>
+      </Border></DataTemplate></ListBox.ItemTemplate>
+     </ListBox>
+     <TextBlock DockPanel.Dock="Bottom" Text="Double-click or drag a component into the HTML editor." TextWrapping="Wrap" Foreground="#8290A3" FontSize="9" Margin="0,8,0,0"/>
+    </DockPanel>
+   </Border>
+   <GridSplitter Grid.Column="1" Width="5" Background="#10141D"/>
+   <Grid Grid.Column="2" Margin="10">
+    <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition Height="*"/><RowDefinition Height="235"/></Grid.RowDefinitions>
+    <Border Background="#191D28" BorderBrush="#303646" BorderThickness="1,1,1,0" CornerRadius="5,5,0,0">
+     <DockPanel Margin="10,0"><TextBlock Text="LIVE CANVAS PREVIEW" FontSize="9" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <TextBlock DockPanel.Dock="Right" Text="WEBVIEW2 / CHROMIUM" FontSize="8" Foreground="#8290A3" VerticalAlignment="Center"/></DockPanel>
+    </Border>
+    <Border Grid.Row="1" Background="#0B1018" BorderBrush="#303646" BorderThickness="1" Padding="5">
+     <wv2:WebView2 x:Name="Preview"/>
+    </Border>
+    <TabControl Grid.Row="2" Margin="0,8,0,0">
+     <TabItem Header="HTML"><TextBox x:Name="HtmlEditor" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+       FontFamily="Consolas" FontSize="11" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+       Background="#10141D" Foreground="#DDE7F4" BorderThickness="0" Padding="8" AllowDrop="True"
+       PreviewDragOver="Editor_OnPreviewDragOver" Drop="HtmlEditor_OnDrop"/></TabItem>
+     <TabItem Header="CSS"><TextBox x:Name="CssEditor" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+       FontFamily="Consolas" FontSize="11" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+       Background="#10141D" Foreground="#DDE7F4" BorderThickness="0" Padding="8"/></TabItem>
+     <TabItem Header="JAVASCRIPT"><TextBox x:Name="JavascriptEditor" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap"
+       FontFamily="Consolas" FontSize="11" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+       Background="#10141D" Foreground="#DDE7F4" BorderThickness="0" Padding="8"/></TabItem>
+    </TabControl>
+   </Grid>
+   <GridSplitter Grid.Column="3" Width="5" Background="#10141D"/>
+   <Border Grid.Column="4" Background="#191D28" Padding="13">
+    <StackPanel>
+     <TextBlock Text="WIDGET INSPECTOR" FontWeight="SemiBold" FontSize="10" Foreground="#B6C2D3" Margin="0,0,0,14"/>
+     <TextBlock Text="Selected component" Foreground="#8994A6" FontSize="9"/>
+     <TextBlock x:Name="SelectedName" Text="Canvas Panel" FontWeight="SemiBold" FontSize="14" Margin="0,4,0,12"/>
+     <TextBlock Text="Description" Foreground="#8994A6" FontSize="9"/>
+     <TextBlock x:Name="Description" TextWrapping="Wrap" Foreground="#C2CBD8" FontSize="10" Margin="0,5,0,18"/>
+     <Border Background="#222836" CornerRadius="5" Padding="9">
+      <StackPanel><TextBlock Text="DOCUMENT FORMAT" Foreground="#C5B2FF" FontSize="9" FontWeight="SemiBold" Margin="0,0,0,8"/>
+       <TextBlock Text="RePhoGE-Widget 1" FontSize="9"/><TextBlock Text="UTF-8 / length-delimited sections" FontSize="9"/>
+       <TextBlock Text="HTML · CSS · JavaScript" FontSize="9"/></StackPanel>
+     </Border>
+     <TextBlock Text="Canvas dimensions" Foreground="#8994A6" FontSize="9" Margin="0,18,0,6"/>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <TextBox x:Name="CanvasWidth" Text="1280" Margin="0,0,4,0" Padding="5"/>
+      <TextBox x:Name="CanvasHeight" Grid.Column="1" Text="720" Margin="4,0,0,0" Padding="5"/>
+     </Grid>
+     <Button Content="APPLY CANVAS SIZE" Click="ApplySize_OnClick" Margin="0,8,0,0" Padding="7"/>
+     <TextBlock Text="Build gameplay interfaces with HTML/CSS and JavaScript events. The C# editor remains independent from the C++ runtime." TextWrapping="Wrap" Foreground="#8290A3" FontSize="9" Margin="0,18,0,0"/>
+    </StackPanel>
+   </Border>
+  </Grid>
+  <Border Grid.Row="2" Background="#10141D" BorderBrush="#303646" BorderThickness="0,1,0,0">
+   <TextBlock x:Name="Status" Text="Ready" Foreground="#7DDBB4" FontSize="9" VerticalAlignment="Center" Margin="10,0"/>
+  </Border>
+ </Grid>
+</Window>

@@ -14,6 +14,7 @@
 #include "modules/particles/ParticleGpuLayout.h"
 #include "modules/physicsx/PhysicsShowcase.h"
 #include "world/world.h"
+#include "core/InputSystem.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -37,7 +38,14 @@ enum class RenderDebugView : std::uint32_t {
     Albedo = 6
 };
 
+enum class DynamicPrimitive : std::uint8_t { Box, Sphere, Cylinder, Cone, Triangle, Polygon, Mesh };
 struct MovingTestProp {
+    std::uint64_t stableId = 0;
+    DynamicPrimitive primitive = DynamicPrimitive::Box;
+    Quat orientation;
+    std::vector<Vec3> meshVertices;
+    std::vector<std::uint32_t> meshIndices;
+    std::uint64_t geometryRevision = 0;
     Vec3 center;
     Vec3 baseCenter;
     Vec3 size;
@@ -52,6 +60,7 @@ struct MovingTestProp {
 };
 
 struct MovingTestLight {
+    std::uint64_t stableId = 0;
     Vec3 position;
     Vec3 basePosition;
     Vec3 color;
@@ -82,6 +91,8 @@ public:
     // Mutable access to the prop/light lists the renderer already consumes.
     // Do not change the vector size after the first rendered frame (TAAU history is index-keyed).
     std::vector<MovingTestProp>& mutableMovingProps() { return movingProps_; }
+    MovingTestProp& spawnMovingProp(MovingTestProp prop) { if (prop.stableId == 0) prop.stableId = nextStablePropId_++; movingProps_.push_back(std::move(prop)); return movingProps_.back(); }
+    MovingTestLight& spawnMovingLight(MovingTestLight light) { if (light.stableId == 0) light.stableId = nextStableLightId_++; movingLights_.push_back(std::move(light)); return movingLights_.back(); }
     std::vector<MovingTestLight>& mutableMovingLights() { return movingLights_; }
     void setCameraPosition(const Vec3& position) { cameraPosition_ = position; }
     // HUD lines drawn by the overlay (glyph set: A-Z 0-9 : . > + | - and space).
@@ -93,7 +104,7 @@ public:
     void consumeGpuParticleFrameInput(
         particles::GpuEmitParams& emit,
         particles::GpuUpdateParams& update);
-    void processInput(GLFWwindow* window, double dt);
+    void processInput(GLFWwindow* window, double dt, const InputState* inputState = nullptr);
     void onMouseMove(double x, double y);
     void onScroll(double yOffset);
     void setCameraMouseLookEnabled(bool enabled) {
@@ -202,6 +213,8 @@ private:
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
     std::vector<MovingTestLight> movingLights_;
+    std::uint64_t nextStablePropId_ = 1;
+    std::uint64_t nextStableLightId_ = 1;
     anim::Skeleton skinningSkeleton_;
     anim::Pose skinningPose_;
     std::vector<anim::SkinMatrix> inverseBind_;

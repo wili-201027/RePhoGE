@@ -11,6 +11,7 @@
 #include "render/VulkanTaauPass.h"
 #include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
+#include "render/RenderExecutionPolicy.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
@@ -1751,21 +1752,24 @@ void applySurfaceLighting(
 // guardan en el renderer (no en la simulación) para que el motion vector sea
 // correcto aunque la simulación corra a otra frecuencia que el render.
 struct ObjectMotionHistory {
-    std::vector<Vec3> propCenters;
-    std::vector<Vec3> lightPositions;
+    // Stable entity/prop IDs keep temporal data correct after insertion, removal and sorting.
+    std::unordered_map<std::uint64_t, Vec3> propCenters;
+    std::unordered_map<std::uint64_t, Vec3> lightPositions;
     bool valid = false;
 };
 
 void setPositionDelta(
     std::vector<Vertex>& vertices,
     std::size_t first,
+    std::size_t last,
     const Vec3& current,
     const Vec3& previous) {
     const float dx = static_cast<float>(current.x - previous.x);
     const float dy = static_cast<float>(current.y - previous.y);
     const float dz = static_cast<float>(current.z - previous.z);
     if (dx == 0.0f && dy == 0.0f && dz == 0.0f) return;
-    for (std::size_t i = first; i < vertices.size(); ++i) {
+    last = std::min(last, vertices.size());
+    for (std::size_t i = first; i < last; ++i) {
         vertices[i].positionDelta[0] = dx;
         vertices[i].positionDelta[1] = dy;
         vertices[i].positionDelta[2] = dz;
@@ -1815,11 +1819,70 @@ std::vector<Vertex> buildDynamicSceneMesh(
             prop.surfaceMaterial.transmission > 0.0f;
         if (propIsTranslucent != translucent) continue;
         const std::size_t firstVertex = vertices.size();
-        builder.box(vertices, prop.center, prop.size, prop.color);
-        if (motion.valid && propIndex < motion.propCenters.size()) {
-            setPositionDelta(
-                vertices, firstVertex, prop.center,
-                motion.propCenters[propIndex]);
+        const auto transformLocal = [&prop](const Vec3& local) {
+            const Vec3 scaled(local.x * prop.size.x, local.y * prop.size.y,
+                              local.z * prop.size.z);
+            const Vec3 rotated = prop.orientation.rotate(scaled);
+            return Vec3(prop.center.x + rotated.x,
+                        prop.center.y + rotated.y,
+                        prop.center.z + rotated.z);
+        };
+        switch (prop.primitive) {
+        case DynamicPrimitive::Box:
+            builder.orientedBox(vertices, prop.center, prop.size,
+                                prop.orientation, prop.color);
+            break;
+        case DynamicPrimitive::Sphere: {
+            const double radius = 0.5 * std::max({
+                std::abs(prop.size.x), std::abs(prop.size.y), std::abs(prop.size.z)});
+            builder.sphere(vertices, prop.center, radius, prop.color, 20, 12);
+            break;
+        }
+        case DynamicPrimitive::Cylinder:
+            builder.cylinder(vertices, prop.center,
+                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
+                std::abs(prop.size.y), prop.color, 20);
+            break;
+        case DynamicPrimitive::Cone:
+            builder.cone(vertices, prop.center,
+                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
+                std::abs(prop.size.y), prop.color, 20);
+            break;
+        case DynamicPrimitive::Triangle: {
+            if (prop.meshVertices.size() >= 3) {
+                builder.triangle(vertices, transformLocal(prop.meshVertices[0]),
+                    transformLocal(prop.meshVertices[1]),
+                    transformLocal(prop.meshVertices[2]), prop.color);
+            } else {
+                const Vec3 a = transformLocal(Vec3(-0.5, -0.5, 0.0));
+                const Vec3 b = transformLocal(Vec3( 0.5, -0.5, 0.0));
+                const Vec3 d = transformLocal(Vec3( 0.0,  0.5, 0.0));
+                builder.triangle(vertices, a, b, d, prop.color);
+            }
+            break;
+        }
+        case DynamicPrimitive::Polygon: {
+            std::vector<Vec3> points;
+            points.reserve(prop.meshVertices.size());
+            for (const Vec3& vertex : prop.meshVertices)
+                points.push_back(transformLocal(vertex));
+            builder.polygon(vertices, points, prop.color);
+            break;
+        }
+        case DynamicPrimitive::Mesh: {
+            std::vector<Vec3> points;
+            points.reserve(prop.meshVertices.size());
+            for (const Vec3& vertex : prop.meshVertices)
+                points.push_back(transformLocal(vertex));
+            builder.indexedMesh(vertices, points, prop.meshIndices, prop.color);
+            break;
+        }
+        }
+        if (motion.valid && prop.stableId != 0) {
+            const auto previous = motion.propCenters.find(prop.stableId);
+            if (previous != motion.propCenters.end()) {
+                setPositionDelta(vertices, firstVertex, vertices.size(), prop.center, previous->second);
+            }
         }
         const float roughnessVariation = 0.72f + 0.28f * hashUnit(
             static_cast<float>(prop.center.x),
@@ -1857,10 +1920,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
             const std::size_t firstVertex = vertices.size();
             builder.box(
                 vertices, light.position, Vec3(0.28, 0.28, 0.28), color, 1.0f);
-            if (motion.valid && lightIndex < motion.lightPositions.size()) {
-                setPositionDelta(
-                    vertices, firstVertex, light.position,
-                    motion.lightPositions[lightIndex]);
+            if (motion.valid && light.stableId != 0) {
+                const auto previous = motion.lightPositions.find(light.stableId);
+                if (previous != motion.lightPositions.end())
+                    setPositionDelta(vertices, firstVertex, vertices.size(), light.position, previous->second);
             }
         }
     }
@@ -2122,6 +2185,15 @@ struct VulkanRenderer::Impl {
     std::array<std::uint64_t, MAX_RENDER_ROOMS> roomLightingRevisions = {};
     bool lightingInitialized = false;
     bool initialized = false;
+    bool captureSupported = false;
+    bool captureRequested = false;
+    VkBuffer captureBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory captureMemory = VK_NULL_HANDLE;
+    VkDeviceSize captureBufferSize = 0;
+    std::vector<std::uint8_t> capturedFrameBytes;
+    int capturedFrameWidth = 0;
+    int capturedFrameHeight = 0;
+    rephoge::render::ExecutionPlan executionPlan;
 
     ~Impl() {
         cleanup();
@@ -2668,9 +2740,23 @@ struct VulkanRenderer::Impl {
                     candidate, &familyCount, queueProperties.data());
                 timestampValidBits =
                     queueProperties[graphicsFamily].timestampValidBits;
+                bool hasComputeQueue = false;
+                for (const VkQueueFamilyProperties& queue : queueProperties)
+                    hasComputeQueue = hasComputeQueue || (queue.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+                rephoge::render::DeviceCapabilities caps;
+                caps.graphicsQueue = true; caps.computeQueue = hasComputeQueue;
+                caps.discreteGpu = deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+                caps.deviceLocalBytes = static_cast<std::uint64_t>(localMemoryBytes);
+                caps.maxComputeInvocations = deviceProperties.limits.maxComputeWorkGroupInvocations;
+                executionPlan = rephoge::render::makeExecutionPlan(caps);
             }
         }
-        if (physicalDevice != VK_NULL_HANDLE) return;
+        if (physicalDevice != VK_NULL_HANDLE) {
+            std::cout << "[RePhoGE execution] TFF+SEL and geometry preparation use the CPU reference path; GPU compute acceleration "
+                      << (executionPlan.computeAvailable ? "available" : "disabled")
+                      << ". No quality-reduction preset is applied." << std::endl;
+            return;
+        }
         throw std::runtime_error(
             "No Vulkan GPU supports swapchains and a depth/stencil attachment");
     }
@@ -4919,7 +5005,14 @@ struct VulkanRenderer::Impl {
         createInfo.imageColorSpace = surfaceFormat.colorSpace;
         createInfo.imageExtent = extent;
         createInfo.imageArrayLayers = 1;
-        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        captureSupported =
+            (capabilities.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0 &&
+            (surfaceFormat.format == VK_FORMAT_B8G8R8A8_UNORM ||
+             surfaceFormat.format == VK_FORMAT_B8G8R8A8_SRGB ||
+             surfaceFormat.format == VK_FORMAT_R8G8B8A8_UNORM ||
+             surfaceFormat.format == VK_FORMAT_R8G8B8A8_SRGB);
+        createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+            (captureSupported ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : VkImageUsageFlags(0));
 
         const std::uint32_t queueIndices[] = {graphicsFamily, presentFamily};
         if (graphicsFamily != presentFamily) {
@@ -5635,7 +5728,43 @@ struct VulkanRenderer::Impl {
 
     }
 
+    void destroyCaptureBuffer() {
+        if (captureBuffer != VK_NULL_HANDLE) { vkDestroyBuffer(device,captureBuffer,nullptr); captureBuffer=VK_NULL_HANDLE; }
+        if (captureMemory != VK_NULL_HANDLE) { vkFreeMemory(device,captureMemory,nullptr); captureMemory=VK_NULL_HANDLE; }
+        captureBufferSize=0;
+    }
+    void ensureCaptureBuffer() {
+        const VkDeviceSize required=static_cast<VkDeviceSize>(extent.width)*extent.height*4u;
+        if(captureBuffer!=VK_NULL_HANDLE&&captureBufferSize==required)return;
+        destroyCaptureBuffer();
+        VkBufferCreateInfo info={};info.sType=VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;info.size=required;
+        info.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;info.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device,&info,nullptr,&captureBuffer),"vkCreateBuffer(frame capture)");
+        VkMemoryRequirements requirements={};vkGetBufferMemoryRequirements(device,captureBuffer,&requirements);
+        VkMemoryAllocateInfo allocation={};allocation.sType=VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize=requirements.size;
+        allocation.memoryTypeIndex=findMemoryType(requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            checkVk(vkAllocateMemory(device,&allocation,nullptr,&captureMemory),"vkAllocateMemory(frame capture)");
+            checkVk(vkBindBufferMemory(device,captureBuffer,captureMemory,0),"vkBindBufferMemory(frame capture)");
+        } catch(...) {destroyCaptureBuffer();throw;}
+        captureBufferSize=required;
+    }
+    void publishCapturedFrame() {
+        void* mapped=nullptr;
+        checkVk(vkMapMemory(device,captureMemory,0,captureBufferSize,0,&mapped),"vkMapMemory(frame capture)");
+        capturedFrameBytes.resize(static_cast<std::size_t>(captureBufferSize));
+        std::memcpy(capturedFrameBytes.data(),mapped,static_cast<std::size_t>(captureBufferSize));
+        vkUnmapMemory(device,captureMemory);
+        const bool bgra=swapchainFormat==VK_FORMAT_B8G8R8A8_UNORM||swapchainFormat==VK_FORMAT_B8G8R8A8_SRGB;
+        if(bgra)for(std::size_t i=0;i+3<capturedFrameBytes.size();i+=4)std::swap(capturedFrameBytes[i],capturedFrameBytes[i+2]);
+        capturedFrameWidth=static_cast<int>(extent.width);capturedFrameHeight=static_cast<int>(extent.height);
+        captureRequested=false;
+    }
+
     void destroySwapchainResources() {
+        destroyCaptureBuffer(); capturedFrameBytes.clear(); capturedFrameWidth=capturedFrameHeight=0; captureRequested=false;
         postFxExecutor.reset();
         taauPass.destroy();
         particleExecutor.destroyRenderResources();
@@ -6454,6 +6583,32 @@ struct VulkanRenderer::Impl {
         endDebugLabel(commandBuffer);
         writeTimestamp(commandBuffer, currentFrame, 4);
         uploadPrevMvps(currentFrame, framePrevMvps);
+        if(captureRequested&&captureSupported&&captureBuffer!=VK_NULL_HANDLE){
+            VkImageMemoryBarrier toTransfer={};toTransfer.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            toTransfer.srcAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;toTransfer.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+            toTransfer.oldLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;toTransfer.newLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toTransfer.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;toTransfer.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            toTransfer.image=swapchainImages[imageIndex];toTransfer.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+            toTransfer.subresourceRange.levelCount=1;toTransfer.subresourceRange.layerCount=1;
+            vkCmdPipelineBarrier(commandBuffer,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0,0,nullptr,0,nullptr,1,&toTransfer);
+            VkBufferImageCopy copy={};copy.imageSubresource.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+            copy.imageSubresource.layerCount=1;copy.imageExtent={extent.width,extent.height,1};
+            vkCmdCopyImageToBuffer(commandBuffer,swapchainImages[imageIndex],VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,captureBuffer,1,&copy);
+            VkBufferMemoryBarrier toHost={};toHost.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            toHost.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;toHost.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+            toHost.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;toHost.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            toHost.buffer=captureBuffer;toHost.size=captureBufferSize;
+            vkCmdPipelineBarrier(commandBuffer,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                0,0,nullptr,1,&toHost,0,nullptr);
+            VkImageMemoryBarrier toPresent={};toPresent.sType=VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            toPresent.srcAccessMask=VK_ACCESS_TRANSFER_READ_BIT;toPresent.oldLayout=VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toPresent.newLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;toPresent.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            toPresent.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;toPresent.image=swapchainImages[imageIndex];
+            toPresent.subresourceRange=toTransfer.subresourceRange;
+            vkCmdPipelineBarrier(commandBuffer,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                0,0,nullptr,0,nullptr,1,&toPresent);
+        }
         checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     }
 
@@ -6565,6 +6720,7 @@ struct VulkanRenderer::Impl {
                 pendingParticleEmit, pendingParticleUpdate);
             hasPendingParticleInput = true;
         }
+        if(captureRequested&&captureSupported)ensureCaptureBuffer();
         recordCommands(frame.commandBuffer, imageIndex, scene);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
@@ -6585,6 +6741,7 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
+        if(captureRequested&&captureSupported){checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),"vkWaitForFences(frame capture)");publishCapturedFrame();}
         timestampQueriesSubmitted[currentFrame] =
             timestampQueryPools[currentFrame] != VK_NULL_HANDLE;
         ++taaFrameCounter;
@@ -6597,12 +6754,15 @@ struct VulkanRenderer::Impl {
         hasPreviousCamera = true;
         // Historial de objetos dinámicos y portales para los motion vectors.
         objectMotion.propCenters.clear();
+        objectMotion.propCenters.reserve(scene.movingProps().size());
         for (const MovingTestProp& prop : scene.movingProps()) {
-            objectMotion.propCenters.push_back(prop.center);
+            if (prop.stableId != 0)
+                objectMotion.propCenters.emplace(prop.stableId, prop.center);
         }
         objectMotion.lightPositions.clear();
+        objectMotion.lightPositions.reserve(scene.movingLights().size());
         for (const MovingTestLight& light : scene.movingLights()) {
-            objectMotion.lightPositions.push_back(light.position);
+            if (light.stableId != 0) objectMotion.lightPositions.emplace(light.stableId, light.position);
         }
         objectMotion.valid = true;
         previousPortals = scene.portals;
@@ -6652,6 +6812,9 @@ void VulkanRenderer::setGpuParticleFrameInput(
     impl_->hasPendingParticleInput = true;
 }
 
+bool VulkanRenderer::requestFrameCapture(){if(!impl_->initialized||!impl_->captureSupported)return false;impl_->captureRequested=true;return true;}
+bool VulkanRenderer::captureFrame(std::vector<std::uint8_t>& rgba8,int& width,int& height) const{if(impl_->capturedFrameBytes.empty())return false;rgba8=impl_->capturedFrameBytes;width=impl_->capturedFrameWidth;height=impl_->capturedFrameHeight;return true;}
+bool VulkanRenderer::supportsFrameCapture() const{return impl_->captureSupported;}
 bool VulkanRenderer::supportsGpuParticleRendering() const {
     return impl_->particleExecutor.supported();
 }

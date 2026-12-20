@@ -4,6 +4,8 @@
 
 #include <memory>
 #include <string>
+#include <vector>
+#include <cstdint>
 
 struct GLFWwindow;
 class Scene;
@@ -26,6 +28,9 @@ public:
     void setGpuParticleFrameInput(
         const particles::GpuEmitParams& emit,
         const particles::GpuUpdateParams& update);
+    bool requestFrameCapture();
+    bool captureFrame(std::vector<std::uint8_t>& rgba8, int& width, int& height) const;
+    bool supportsFrameCapture() const;
     bool supportsGpuParticleRendering() const;
     std::string gpuParticleFallbackReason() const;
 
