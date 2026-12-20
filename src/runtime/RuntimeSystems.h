@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <deque>
 #include <limits>
 #include <memory>
 #include <queue>
@@ -251,19 +252,42 @@ public:
             }
             if(1.0/std::sqrt(1.0+maxGradient*maxGradient)<maxSlope)c.walkable=false;
         }
+        // Inflate obstacles and boundaries by the agent radius. This produces
+        // a walkable-centre field for the configured capsule, not point navigation.
+        const std::vector<Cell> baseCells = cells_;
+        const int clearanceCells = static_cast<int>(std::ceil(
+            std::max(config.agentRadius,0.0)/cs));
+        const double radiusSquared = config.agentRadius*config.agentRadius;
+        for(std::uint32_t z=0;z<depth_;++z)for(std::uint32_t x=0;x<width_;++x){
+            Cell& cell=cells_[index(x,z)];
+            if(!cell.walkable)continue;
+            bool clear=true;
+            for(int dz=-clearanceCells;dz<=clearanceCells&&clear;++dz)
+                for(int dx=-clearanceCells;dx<=clearanceCells;++dx){
+                    if(static_cast<double>(dx*dx+dz*dz)*cs*cs>radiusSquared+1e-9)continue;
+                    const int nx=static_cast<int>(x)+dx,nz=static_cast<int>(z)+dz;
+                    if(nx<0||nz<0||nx>=static_cast<int>(width_)||nz>=static_cast<int>(depth_)||
+                       !baseCells[index(static_cast<std::uint32_t>(nx),static_cast<std::uint32_t>(nz))].walkable){
+                        clear=false;break;
+                    }
+                }
+            cell.walkable=clear;
+        }
         ++revision_;
     }
     void setBlocked(const Vec3& center,const Vec3& halfExtents,bool blocked) {
         if(cells_.empty())return;
-        const int minX=static_cast<int>(std::floor((center.x-halfExtents.x-minimum_.x)/config_.cellSize));
-        const int maxX=static_cast<int>(std::ceil((center.x+halfExtents.x-minimum_.x)/config_.cellSize));
-        const int minZ=static_cast<int>(std::floor((center.z-halfExtents.z-minimum_.z)/config_.cellSize));
-        const int maxZ=static_cast<int>(std::ceil((center.z+halfExtents.z-minimum_.z)/config_.cellSize));
+        const double inflate=std::max(config_.agentRadius,0.0);
+        const int minX=static_cast<int>(std::floor((center.x-halfExtents.x-inflate-minimum_.x)/config_.cellSize));
+        const int maxX=static_cast<int>(std::ceil((center.x+halfExtents.x+inflate-minimum_.x)/config_.cellSize));
+        const int minZ=static_cast<int>(std::floor((center.z-halfExtents.z-inflate-minimum_.z)/config_.cellSize));
+        const int maxZ=static_cast<int>(std::ceil((center.z+halfExtents.z+inflate-minimum_.z)/config_.cellSize));
         for(int z=std::max(0,minZ);z<=std::min(static_cast<int>(depth_)-1,maxZ);++z)
             for(int x=std::max(0,minX);x<=std::min(static_cast<int>(width_)-1,maxX);++x)
                 cells_[index(x,z)].blocked=blocked;
         ++revision_;
     }
+
     NavPath findPath(const Vec3& start,const Vec3& goal)const {
         NavPath path;path.navRevision=revision_;
         if(cells_.empty())return path;
@@ -498,7 +522,24 @@ public:
         else velocity.y=std::max(-config_.maxFallSpeed,velocity.y-config_.gravity*dt);
         CharacterController controller(capsule_);
         const Vec3 displacement=mul(velocity,dt);
-        const auto moved=controller.move(world,state_.position,displacement);
+        auto moved=controller.move(world,state_.position,displacement);
+        // Step-up is attempted only for a grounded horizontal obstacle. The
+        // complete up/forward/down transaction is accepted only if it lands.
+        if(moved.collided&&state_.grounded&&config_.stepHeight>0.0&&
+           length(Vec3(displacement.x,0,displacement.z))>1e-5){
+            const auto up=controller.move(world,state_.position,Vec3(0,config_.stepHeight,0));
+            if(!up.collided){
+                const auto forward=controller.move(world,up.position,Vec3(displacement.x,0,displacement.z));
+                const auto down=controller.move(world,forward.position,
+                    Vec3(0,-config_.stepHeight-config_.groundProbe,0));
+                if(down.grounded){
+                    moved.position=down.position;
+                    moved.collided=forward.collided||down.collided;
+                    moved.grounded=true;
+                    moved.lastBlockingNormal=down.lastBlockingNormal;
+                }
+            }
+        }
         state_.position=moved.position;
         if(moved.collided){
             const double into=dot(velocity,moved.lastBlockingNormal);
@@ -585,25 +626,50 @@ private:
 // Per-frame scheduler with explicit task classes. CPU implementations always
 // exist; optional accelerators are registered per task and may decline work.
 enum class WorkDomain:std::uint8_t{Simulation,AI,Navigation,Geometry,Particles,PostProcess,WidgetRaster};
-struct WorkBudget{std::uint32_t maxCpuJobs=0,maxGpuDispatches=0;double frameBudgetMs=4.0;};
-struct WorkStats{std::uint32_t cpuJobs=0,gpuDispatches=0,fallbacks=0;};
+struct WorkBudget{
+    std::uint32_t maxCpuJobs=0,maxGpuDispatches=0;
+    double frameBudgetMs=4.0;
+};
+struct WorkStats{
+    std::uint32_t cpuJobs=0,gpuDispatches=0,fallbacks=0;
+    std::size_t deferredJobs=0;
+};
 class RuntimeScheduler{
 public:
     using CpuTask=std::function<void()>;
-    using GpuTask=std::function<bool()>;
+    using GpuTask=std::function<bool(const std::vector<CpuTask>&)>;
     void registerGpu(WorkDomain domain,GpuTask task){gpu_[domain]=std::move(task);}
-    WorkStats execute(WorkDomain domain,const std::vector<CpuTask>& cpuTasks,const WorkBudget& budget)const{
+    void enqueue(WorkDomain domain,CpuTask task){
+        if(task)queues_[domain].push_back(std::move(task));
+    }
+    std::size_t pending(WorkDomain domain)const{
+        auto it=queues_.find(domain);return it==queues_.end()?0:it->second.size();
+    }
+    WorkStats execute(WorkDomain domain,const WorkBudget& budget){
         WorkStats stats;
+        auto& queue=queues_[domain];
         auto gpu=gpu_.find(domain);
-        if(gpu!=gpu_.end()&&stats.gpuDispatches<budget.maxGpuDispatches&&gpu->second&&gpu->second()){
-            ++stats.gpuDispatches;return stats;
+        if(!queue.empty()&&gpu!=gpu_.end()&&budget.maxGpuDispatches>0&&gpu->second){
+            std::vector<CpuTask> batch(queue.begin(),queue.end());
+            if(gpu->second(batch)){
+                stats.gpuDispatches=1;
+                queue.clear();
+                return stats;
+            }
+            ++stats.fallbacks;
         }
-        if(gpu!=gpu_.end())++stats.fallbacks;
-        const std::size_t limit=budget.maxCpuJobs?std::min<std::size_t>(cpuTasks.size(),budget.maxCpuJobs):cpuTasks.size();
-        for(std::size_t i=0;i<limit;++i){cpuTasks[i]();++stats.cpuJobs;}
+        const std::size_t limit=budget.maxCpuJobs
+            ?std::min<std::size_t>(queue.size(),budget.maxCpuJobs):queue.size();
+        for(std::size_t i=0;i<limit;++i){
+            CpuTask task=std::move(queue.front());queue.pop_front();
+            if(task)task();
+            ++stats.cpuJobs;
+        }
+        stats.deferredJobs=queue.size();
         return stats;
     }
-private:std::unordered_map<WorkDomain,GpuTask> gpu_;
+private:
+    std::unordered_map<WorkDomain,GpuTask> gpu_;
+    std::unordered_map<WorkDomain,std::deque<CpuTask>> queues_;
 };
-
 } // namespace rpge::runtime
