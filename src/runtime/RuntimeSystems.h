@@ -502,7 +502,8 @@ public:
     MovementState& state()noexcept{return state_;}
     const MovementState& state()const noexcept{return state_;}
     void setPosition(const Vec3& p){state_.position=p;}
-    void update(const CollisionWorld& world,const MovementInput& input,double dt){
+    template<class CollisionWorldType>
+    void update(const CollisionWorldType& world,const MovementInput& input,double dt){
         if(!std::isfinite(dt)||dt<=0.0)return;
         dt=std::min(dt,0.05);
         Vec3 wish=input.moveDirection;wish.y=0;wish=clampMagnitude(wish,1.0);
