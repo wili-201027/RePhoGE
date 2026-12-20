@@ -19,6 +19,7 @@
 #include "physics/SpatialCollisionWorld.h"
 #include "render/DynamicVirtualGeometry.h"
 #include "runtime/RuntimeSystems.h"
+#include "modules/scripting/VisualScript.h"
 
 using EntityID = std::size_t;
 
@@ -36,6 +37,8 @@ public:
     ~Engine();
 
     bool init();
+    void configureEditorHost(std::uint64_t parentWindowHandle,
+                             const std::string& pipePath);
     void processInput(double dt);
     void update(double dt);
     void render();
@@ -101,6 +104,19 @@ private:
     };
 
     bool m_running = true;
+    std::uint64_t editorParentWindowHandle_ = 0;
+    std::string editorPipePath_;
+    std::intptr_t editorPipeHandle_ = -1;
+    std::string editorPipeBuffer_;
+    script::ScriptRuntime scriptRuntime_;
+    bool editorScriptLoaded_ = false;
+    std::uint64_t scriptObjectCounter_ = 1;
+
+    bool connectEditorPipe();
+    void pollEditorPipe();
+    void closeEditorPipe() noexcept;
+    bool sendEditorPipeLine(const std::string& line);
+    std::string handleEditorPipeCommand(const std::string& line);
     std::unordered_set<EntityID> m_entities;
     EntityRegistry entityRegistry_;
     InputSystem inputSystem_;

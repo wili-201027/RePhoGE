@@ -20,6 +20,16 @@ extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <sstream>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#define GLFW_EXPOSE_NATIVE_WIN32
+#include <GLFW/glfw3native.h>
+#endif
+
 
 namespace {
 #ifdef REPHOGE_BUILD_MODULES
@@ -79,11 +89,84 @@ void handleGlfwError(int code, const char* description) {
 
 }
 
-Engine::Engine() = default;
+Engine::Engine() {
+    scriptRuntime_.registerFunction("sin", [](const double* a, int n) {
+        return n > 0 ? std::sin(a[0]) : 0.0;
+    });
+    scriptRuntime_.registerFunction("sqrt", [](const double* a, int n) {
+        return n > 0 && a[0] >= 0.0 ? std::sqrt(a[0]) : 0.0;
+    });
+    scriptRuntime_.registerFunction("min", [](const double* a, int n) {
+        return n > 1 ? std::fmin(a[0], a[1]) : 0.0;
+    });
+    scriptRuntime_.registerFunction("max", [](const double* a, int n) {
+        return n > 1 ? std::fmax(a[0], a[1]) : 0.0;
+    });
+    scriptRuntime_.registerFunction("spawnCube", [this](const double* a, int n) {
+        if (!scene_ || !scene_->hasEditorWorld()) return 0.0;
+        const std::string name = "ScriptCube_" + std::to_string(scriptObjectCounter_++);
+        if (!scene_->addEditorObject("Cube", name)) return 0.0;
+        if (n >= 3) {
+            std::ostringstream value;
+            value.precision(10); value << a[0] << ' ' << a[1] << ' ' << a[2];
+            scene_->setEditorObjectProperty(name, "position", value.str());
+        }
+        return static_cast<double>(scriptObjectCounter_ - 1);
+    });
+    scriptRuntime_.registerFunction("spawnPointLight", [this](const double* a, int n) {
+        if (!scene_ || !scene_->hasEditorWorld()) return 0.0;
+        const std::string name = "ScriptLight_" + std::to_string(scriptObjectCounter_++);
+        if (!scene_->addEditorObject("PointLight", name)) return 0.0;
+        if (n >= 3) {
+            std::ostringstream value;
+            value.precision(10); value << a[0] << ' ' << a[1] << ' ' << a[2];
+            scene_->setEditorObjectProperty(name, "position", value.str());
+        }
+        return static_cast<double>(scriptObjectCounter_ - 1);
+    });
+    scriptRuntime_.registerFunction("setObjectPosition", [this](const double* a, int n) {
+        if (!scene_ || !scene_->hasEditorWorld() || n < 4 ||
+            a[0] < 0.0 || std::floor(a[0]) != a[0]) return 0.0;
+        const std::string name = scene_->editorObjectNameAt(static_cast<std::size_t>(a[0]));
+        if (name.empty()) return 0.0;
+        std::ostringstream value;
+        value.precision(10); value << a[1] << ' ' << a[2] << ' ' << a[3];
+        return scene_->setEditorObjectProperty(name, "position", value.str()) ? 1.0 : 0.0;
+    });
+    scriptRuntime_.registerFunction("setObjectColor", [this](const double* a, int n) {
+        if (!scene_ || !scene_->hasEditorWorld() || n < 4 ||
+            a[0] < 0.0 || std::floor(a[0]) != a[0]) return 0.0;
+        const std::string name = scene_->editorObjectNameAt(static_cast<std::size_t>(a[0]));
+        if (name.empty()) return 0.0;
+        std::ostringstream value;
+        value.precision(10); value << std::clamp(a[1], 0.0, 1.0) << ' '
+            << std::clamp(a[2], 0.0, 1.0) << ' '
+            << std::clamp(a[3], 0.0, 1.0);
+        return scene_->setEditorObjectProperty(name, "color", value.str()) ? 1.0 : 0.0;
+    });
+    scriptRuntime_.registerFunction("removeObject", [this](const double* a, int n) {
+        if (!scene_ || !scene_->hasEditorWorld() || n < 1 ||
+            a[0] < 0.0 || std::floor(a[0]) != a[0]) return 0.0;
+        const std::string name = scene_->editorObjectNameAt(static_cast<std::size_t>(a[0]));
+        return !name.empty() && scene_->removeEditorObject(name) ? 1.0 : 0.0;
+    });
+    scriptRuntime_.printSink = [](const std::string& message) {
+        ErrorReporter::logInfo("[VisualScript] " + message);
+    };
+}
+
+void Engine::configureEditorHost(std::uint64_t parentWindowHandle,
+                                 const std::string& pipePath) {
+    if (window_ || scene_) throw std::logic_error(
+        "Editor host options must be configured before Engine::init().");
+    editorParentWindowHandle_ = parentWindowHandle;
+    editorPipePath_ = pipePath;
+}
 
 Engine::~Engine() {
     if (gameLayerInitialized_ && gameLayer_) { gameLayer_->onShutdown(); gameLayerInitialized_ = false; }
     widgetRuntime_.shutdown();
+    closeEditorPipe();
     bridge_.stop();
     inputSystem_.detach();
 #ifdef REPHOGE_BUILD_MODULES
@@ -104,12 +187,38 @@ bool Engine::init() {
     }
 
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
-    glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
+    const bool embeddedEditor = editorParentWindowHandle_ != 0 &&
+        !editorPipePath_.empty();
+    glfwWindowHint(GLFW_MAXIMIZED, embeddedEditor ? GLFW_FALSE : GLFW_TRUE);
+    if (embeddedEditor) glfwWindowHint(GLFW_DECORATED, GLFW_FALSE);
     window_ = glfwCreateWindow(
-        1600, 900, "RePhoGE | Runtime", nullptr, nullptr);
+        embeddedEditor ? 1280 : 1600, embeddedEditor ? 720 : 900,
+        "RePhoGE | Runtime", nullptr, nullptr);
     if (!window_) {
         throw std::runtime_error("GLFW could not create the runtime window.");
     }
+#ifdef _WIN32
+    if (embeddedEditor) {
+        HWND child = glfwGetWin32Window(window_);
+        HWND parent = reinterpret_cast<HWND>(
+            static_cast<std::uintptr_t>(editorParentWindowHandle_));
+        if (!IsWindow(parent) || !IsWindow(child))
+            throw std::runtime_error("The WPF viewport HWND is no longer valid.");
+        LONG_PTR style = GetWindowLongPtrW(child, GWL_STYLE);
+        style &= ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU |
+                   WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+        style |= WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN;
+        SetWindowLongPtrW(child, GWL_STYLE, style);
+        SetParent(child, parent);
+        SetWindowPos(child, nullptr, 0, 0, 1, 1,
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED |
+                     SWP_SHOWWINDOW);
+    }
+#else
+    if (embeddedEditor) {
+        throw std::runtime_error("Embedded native viewports are currently supported on Windows only.");
+    }
+#endif
     ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
     scene_->setCameraMouseLookEnabled(true);
@@ -165,6 +274,8 @@ bool Engine::init() {
             error.what());
     }
     ErrorReporter::logInfo("Vulkan renderer initialized");
+    if (embeddedEditor && !connectEditorPipe())
+        throw std::runtime_error("Could not establish the editor runtime pipe.");
 #ifdef REPHOGE_GAME_LAYER_FACTORY
     if (!gameLayer_) gameLayer_.reset(REPHOGE_GAME_LAYER_FACTORY());
 #endif
@@ -177,6 +288,7 @@ void Engine::processInput(double dt) {
     if (!window_ || !scene_) return;
     inputSystem_.beginFrame();
     glfwPollEvents();
+    pollEditorPipe();
     const InputState& inputState = inputSystem_.state();
     if (inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
     if (gameLayer_) gameLayer_->onInput(inputState);
@@ -218,6 +330,12 @@ void Engine::update(double dt) {
     }
 #endif
     effects_.update(dt);
+    if (editorScriptLoaded_) {
+        scriptRuntime_.update(dt);
+        if (!scriptRuntime_.lastError().empty()) {
+            ErrorReporter::logInfo("[VisualScript] " + scriptRuntime_.lastError());
+        }
+    }
     if (gameLayer_) gameLayer_->onUpdate(*scene_, dt);
 
     constexpr double fixedStep = 1.0 / 60.0;
@@ -276,6 +394,183 @@ void Engine::render() {
 
 bool Engine::isRunning() const {
     return m_running && window_ && !glfwWindowShouldClose(window_);
+}
+
+bool Engine::sendEditorPipeLine(const std::string& line) {
+#ifdef _WIN32
+    if (editorPipeHandle_ == -1) return false;
+    HANDLE pipe = reinterpret_cast<HANDLE>(editorPipeHandle_);
+    std::string payload = line + "\n";
+    DWORD written = 0;
+    return WriteFile(pipe, payload.data(), static_cast<DWORD>(payload.size()),
+                     &written, nullptr) && written == payload.size();
+#else
+    (void)line;
+    return false;
+#endif
+}
+
+bool Engine::connectEditorPipe() {
+#ifdef _WIN32
+    if (editorPipePath_.empty()) return true;
+    HANDLE pipe = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 250; ++attempt) {
+        pipe = CreateFileA(editorPipePath_.c_str(), GENERIC_READ | GENERIC_WRITE,
+                           0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (pipe != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_PIPE_BUSY &&
+            GetLastError() != ERROR_FILE_NOT_FOUND) break;
+        WaitNamedPipeA(editorPipePath_.c_str(), 100);
+    }
+    if (pipe == INVALID_HANDLE_VALUE) return false;
+    DWORD mode = PIPE_READMODE_BYTE;
+    if (!SetNamedPipeHandleState(pipe, &mode, nullptr, nullptr)) {
+        CloseHandle(pipe);
+        return false;
+    }
+    editorPipeHandle_ = reinterpret_cast<std::intptr_t>(pipe);
+    HWND hwnd = glfwGetWin32Window(window_);
+    if (!sendEditorPipeLine("READY\t1") ||
+        !sendEditorPipeLine("WINDOW\t" + std::to_string(
+            static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(hwnd))))) {
+        closeEditorPipe();
+        return false;
+    }
+    return true;
+#else
+    return editorPipePath_.empty();
+#endif
+}
+
+void Engine::closeEditorPipe() noexcept {
+#ifdef _WIN32
+    if (editorPipeHandle_ != -1) {
+        CloseHandle(reinterpret_cast<HANDLE>(editorPipeHandle_));
+        editorPipeHandle_ = -1;
+    }
+#endif
+    editorPipeBuffer_.clear();
+}
+
+void Engine::pollEditorPipe() {
+#ifdef _WIN32
+    if (editorPipeHandle_ == -1) return;
+    HANDLE pipe = reinterpret_cast<HANDLE>(editorPipeHandle_);
+    DWORD available = 0;
+    if (!PeekNamedPipe(pipe, nullptr, 0, nullptr, &available, nullptr)) {
+        closeEditorPipe();
+        return;
+    }
+    if (available == 0) return;
+    const DWORD amount = std::min<DWORD>(available, 65536);
+    std::string chunk(amount, '\0');
+    DWORD read = 0;
+    if (!ReadFile(pipe, chunk.data(), amount, &read, nullptr) || read == 0) {
+        closeEditorPipe();
+        return;
+    }
+    chunk.resize(read);
+    editorPipeBuffer_ += chunk;
+    if (editorPipeBuffer_.size() > 1024 * 1024) {
+        sendEditorPipeLine("ERROR\tEditor command buffer exceeded 1 MiB");
+        closeEditorPipe();
+        return;
+    }
+    for (;;) {
+        const std::size_t end = editorPipeBuffer_.find('\n');
+        if (end == std::string::npos) break;
+        std::string line = editorPipeBuffer_.substr(0, end);
+        editorPipeBuffer_.erase(0, end + 1);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        sendEditorPipeLine(handleEditorPipeCommand(line));
+    }
+#endif
+}
+
+std::string Engine::handleEditorPipeCommand(const std::string& line) {
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    for (;;) {
+        const std::size_t separator = line.find('\t', start);
+        fields.push_back(line.substr(start, separator == std::string::npos
+            ? std::string::npos : separator - start));
+        if (separator == std::string::npos) break;
+        start = separator + 1;
+    }
+    const auto error = [](const std::string& message) {
+        std::string safe = message;
+        for (char& ch : safe) if (ch == '\r' || ch == '\n' || ch == '\t') ch = ' ';
+        return "ERROR\t" + safe;
+    };
+    const std::string& command = fields.front();
+    if (command == "PING") return "OK\tPONG";
+    if (command == "LOAD") {
+        if (fields.size() != 2 || !scene_ || !scene_->loadEditorWorld(fields[1]))
+            return error("The world file could not be loaded: " +
+                (fields.size() > 1 ? fields[1] : std::string("<missing path>")));
+        editorWorldPath_ = fields[1];
+        return "OK\tLOAD";
+    }
+    if (command == "UNLOAD") {
+        editorWorldPath_.clear();
+        return scene_ && scene_->unloadEditorWorld()
+            ? "OK\tUNLOAD" : error("Could not unload the editor world.");
+    }
+    if (command == "SET") {
+        if (fields.size() != 4 || !scene_ ||
+            !scene_->setEditorObjectProperty(fields[1], fields[2], fields[3]))
+            return error("The selected object property was rejected.");
+        return "OK\tSET";
+    }
+    if (command == "ADD") {
+        if (fields.size() != 3 || !scene_ ||
+            !scene_->addEditorObject(fields[1], fields[2]))
+            return error("The object could not be created.");
+        return "OK\tADD";
+    }
+    if (command == "REMOVE") {
+        if (fields.size() != 2 || !scene_ ||
+            !scene_->removeEditorObject(fields[1]))
+            return error("The object could not be removed.");
+        return "OK\tREMOVE";
+    }
+    if (command == "SELECT") {
+        if (scene_) scene_->setEditorSelection(fields.size() > 1 ? fields[1] : std::string());
+        return "OK\tSELECT";
+    }
+    if (command == "SAVE") {
+        if (!scene_ || !scene_->saveEditorWorld())
+            return error("No editable world is loaded or the save failed.");
+        return "OK\tSAVE";
+    }
+    if (command == "METRICS") {
+        return "OK\tMETRICS\t" + std::to_string(displayedFps_) + "\t" +
+            std::to_string(scene_ ? scene_->editorObjectCount() : 0);
+    }
+    if (command == "LOAD_SCRIPT") {
+        if (fields.size() != 2 ||
+            !scriptRuntime_.load(std::filesystem::u8path(fields[1]))) {
+            return error(scriptRuntime_.lastError().empty()
+                ? "The visual script could not be loaded." : scriptRuntime_.lastError());
+        }
+        editorScriptLoaded_ = true;
+        scriptRuntime_.fireEvent("OnStart");
+        if (!scriptRuntime_.lastError().empty())
+            return error(scriptRuntime_.lastError());
+        return "OK\tLOAD_SCRIPT";
+    }
+    if (command == "FIRE_SCRIPT") {
+        if (fields.size() != 2) return error("FIRE_SCRIPT requires an event name.");
+        scriptRuntime_.fireEvent(fields[1]);
+        return scriptRuntime_.lastError().empty()
+            ? "OK\tFIRE_SCRIPT" : error(scriptRuntime_.lastError());
+    }
+    if (command == "STOP") {
+        stop();
+        return "OK\tSTOP";
+    }
+    return error("Unknown editor command: " + command);
 }
 
 void Engine::setGameLayer(std::unique_ptr<IGameLayer> gameLayer) {

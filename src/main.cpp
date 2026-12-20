@@ -6,6 +6,7 @@
 #include <exception>
 #include <iostream>
 #include <string>
+#include <cstdint>
 
 namespace {
 int reportFailure(const std::string& stage, const std::string& message) {
@@ -28,10 +29,24 @@ int reportFailure(const std::string& stage, const std::string& message) {
 }
 
 int main(int argc, char** argv) {
-    const bool smokeTest =
-        argc > 1 && std::string(argv[1]) == "--smoke-test";
+    bool smokeTest = false;
+    std::uint64_t editorParentHwnd = 0;
+    std::string editorPipe;
+    for (int i = 1; i < argc; ++i) {
+        const std::string argument(argv[i]);
+        if (argument == "--smoke-test") {
+            smokeTest = true;
+        } else if (argument.rfind("--editor-parent-hwnd=", 0) == 0) {
+            try { editorParentHwnd = std::stoull(argument.substr(21)); }
+            catch (...) { return 2; }
+        } else if (argument.rfind("--editor-pipe=", 0) == 0) {
+            editorPipe = argument.substr(14);
+        }
+    }
     try {
         Engine engine;
+        if (editorParentHwnd != 0 && !editorPipe.empty())
+            engine.configureEditorHost(editorParentHwnd, editorPipe);
         if (!engine.init()) {
             if (smokeTest) return 1;
             return reportFailure("initialization", "Engine initialization failed.");

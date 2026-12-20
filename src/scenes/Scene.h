@@ -18,6 +18,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,22 @@ public:
 
     Scene();
     void update(double dt);
+
+    // Live editor world. The renderer consumes the same props/lights and
+    // lighting::Environment as the standalone runtime.
+    bool loadEditorWorld(const std::string& path);
+    bool unloadEditorWorld();
+    bool saveEditorWorld() const;
+    bool hasEditorWorld() const noexcept { return editorWorld_ != nullptr; }
+    std::size_t editorObjectCount() const;
+    std::string editorObjectNameAt(std::size_t index) const;
+    bool setEditorObjectProperty(const std::string& objectName,
+                                 const std::string& property,
+                                 const std::string& value);
+    bool addEditorObject(const std::string& className,
+                         const std::string& objectName);
+    bool removeEditorObject(const std::string& objectName);
+    void setEditorSelection(const std::string& objectName);
     void consumeGpuParticleFrameInput(
         particles::GpuEmitParams& emit,
         particles::GpuUpdateParams& update);
@@ -235,7 +252,13 @@ private:
     void buildEnvironments();
     World portalWorld_;
     World lightingWorld_;
+    std::unique_ptr<World> editorWorld_;
+    std::string editorWorldPath_;
+    std::string selectedEditorObject_;
+    std::uint64_t editorWorldRevision_ = 0;
     lighting::Environment* editorEnvironment_ = nullptr;
+
+    void rebuildEditorSceneView();
     lighting::FogVolume* chamberFog_ = nullptr;
     bool fogKeyWasDown_ = false;
 };

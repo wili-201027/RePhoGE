@@ -191,6 +191,147 @@ void Scene::buildEnvironments() {
     chamberFog_ = lightingWorld_.environment.fogForRoom(9);
 }
 
+bool Scene::loadEditorWorld(const std::string& path) {
+    auto candidate = std::make_unique<World>();
+    if (!candidate->load(path)) return false;
+
+    editorWorld_ = std::move(candidate);
+    editorWorldPath_ = path;
+    editorEnvironment_ = &editorWorld_->environment;
+    selectedEditorObject_.clear();
+    map_ = TestMap::OpenLighting;
+    cameraPosition_ = Vec3(0.0, 2.2, 8.0);
+    cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
+    firstMouseSample_ = true;
+    pendingMouseDeltaX_ = pendingMouseDeltaY_ = 0.0;
+    rebuildEditorSceneView();
+    return true;
+}
+
+bool Scene::unloadEditorWorld() {
+    if (!editorWorld_) return true;
+    editorWorld_.reset();
+    editorWorldPath_.clear();
+    selectedEditorObject_.clear();
+    editorEnvironment_ = nullptr;
+    editorWorldRevision_ = 0;
+    movingProps_.clear();
+    movingLights_.clear();
+    map_ = TestMap::PortalRooms;
+    cameraPosition_ = Vec3(0.0, 1.6, 3.0);
+    cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
+    firstMouseSample_ = true;
+    return true;
+}
+
+bool Scene::saveEditorWorld() const {
+    return editorWorld_ && !editorWorldPath_.empty() &&
+        const_cast<World&>(*editorWorld_).save(editorWorldPath_);
+}
+
+std::size_t Scene::editorObjectCount() const {
+    return editorWorld_ ? editorWorld_->objects().size() : 0;
+}
+
+std::string Scene::editorObjectNameAt(std::size_t index) const {
+    if (!editorWorld_) return {};
+    const auto objects = editorWorld_->objects();
+    return index < objects.size() ? objects[index].name : std::string();
+}
+
+bool Scene::setEditorObjectProperty(const std::string& objectName,
+                                    const std::string& property,
+                                    const std::string& value) {
+    if (!editorWorld_ ||
+        !editorWorld_->setObjectProperty(objectName, property, value,
+                                         MutationContext::Runtime)) {
+        return false;
+    }
+    rebuildEditorSceneView();
+    return true;
+}
+
+bool Scene::addEditorObject(const std::string& className,
+                            const std::string& objectName) {
+    if (!editorWorld_ || !editorWorld_->addObject(className, objectName))
+        return false;
+    rebuildEditorSceneView();
+    return true;
+}
+
+bool Scene::removeEditorObject(const std::string& objectName) {
+    if (!editorWorld_ || !editorWorld_->removeObject(objectName)) return false;
+    if (selectedEditorObject_ == objectName) selectedEditorObject_.clear();
+    rebuildEditorSceneView();
+    return true;
+}
+
+void Scene::setEditorSelection(const std::string& objectName) {
+    if (selectedEditorObject_ == objectName) return;
+    selectedEditorObject_ = objectName;
+    // Force a rebuild so the selected geometry receives the viewport highlight.
+    editorWorldRevision_ = 0;
+    rebuildEditorSceneView();
+}
+
+void Scene::rebuildEditorSceneView() {
+    if (!editorWorld_) return;
+    const std::uint64_t revision = editorWorld_->revision();
+    if (revision == editorWorldRevision_) return;
+
+    movingProps_.clear();
+    movingLights_.clear();
+    for (const auto& owned : editorWorld_->geometryObjects()) {
+        const WorldGeometryObject& object = *owned;
+        if (object.type == "MovingLight") {
+            MovingTestLight light;
+            light.position = light.basePosition = object.position;
+            light.color = object.color;
+            light.energy = object.energy;
+            light.room = object.room;
+            light.motionAxis = axisVector(object.motionAxis);
+            light.motionAmplitude = object.motionAmplitude;
+            light.motionFrequency = object.motionFrequency;
+            light.motionPhase = object.motionPhase;
+            light.stableId = nextStableLightId_++;
+            movingLights_.push_back(light);
+            continue;
+        }
+
+        MovingTestProp prop;
+        prop.stableId = nextStablePropId_++;
+        prop.center = prop.baseCenter = object.position;
+        prop.size = object.size;
+        if (object.type == "Plane" && prop.size.y > 0.05)
+            prop.size.y = 0.05;
+        const Vec3 tint = object.name == selectedEditorObject_
+            ? Vec3(1.0, 0.62, 0.12) : object.color;
+        prop.color = {static_cast<float>(tint.x),
+                      static_cast<float>(tint.y),
+                      static_cast<float>(tint.z)};
+        prop.room = object.room;
+        prop.orientation = Quat::fromAxisAngle(
+            Vec3(0.0, 1.0, 0.0),
+            object.yaw * 3.14159265358979323846 / 180.0);
+        prop.surfaceMaterial = SurfaceMaterial{
+            static_cast<float>(object.roughness),
+            static_cast<float>(object.metallic),
+            static_cast<float>(object.ambientOcclusion),
+            0.035f,
+            static_cast<float>(object.opacity),
+            static_cast<float>(object.transmission),
+            object.opacity < 0.999 || object.transmission > 0.001
+        };
+        prop.motionAxis = axisVector(object.motionAxis);
+        prop.motionAmplitude = object.motionAmplitude;
+        prop.motionFrequency = object.motionFrequency;
+        prop.motionPhase = object.motionPhase;
+        prop.material = object.material;
+        movingProps_.push_back(std::move(prop));
+    }
+    editorWorldRevision_ = revision;
+}
+
 void Scene::cycleChamberFog() {
     lighting::Environment* target = editorEnvironment_
         ? editorEnvironment_
@@ -219,6 +360,7 @@ void Scene::cycleChamberFog() {
 
 void Scene::update(double dt) {
     simulationTime_ += dt;
+    rebuildEditorSceneView();
     if (map_ == TestMap::OpenLighting) {
         physicsShowcase_.step(dt);
     }
@@ -312,7 +454,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         helpVisible_ = !helpVisible_;
     }
     helpKeyWasDown_ = helpKeyDown;
-    const bool mapOneKeyDown = keyDown(GLFW_KEY_1);
+    const bool mapOneKeyDown = !editorWorld_ && keyDown(GLFW_KEY_1);
     if (mapOneKeyDown && !mapOneKeyWasDown_) {
         setMap(TestMap::PortalRooms);
     }
@@ -322,7 +464,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         particlesEnabled_ = !particlesEnabled_;
     }
     particlesKeyWasDown_ = particlesKeyDown;
-    const bool mapTwoKeyDown = keyDown(GLFW_KEY_2);
+    const bool mapTwoKeyDown = !editorWorld_ && keyDown(GLFW_KEY_2);
     if (mapTwoKeyDown && !mapTwoKeyWasDown_) {
         setMap(TestMap::OpenLighting);
     }
@@ -498,6 +640,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
 }
 
 const char* Scene::zoneName() const {
+    if (editorWorld_) return "EDITOR SCENE";
     if (map_ == TestMap::OpenLighting) {
         if (editorEnvironment_) {
             return cameraPosition_.x >= 100.0 ? "DREAMCORE FOG" : "DREAMCORE";
