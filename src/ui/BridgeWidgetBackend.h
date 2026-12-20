@@ -23,6 +23,7 @@ public:
     bool render(WidgetHandle,WidgetFrame&,std::string& error)override;
     bool handleMessage(const rpge::json::Value& message);
     void flush();
+    bool compose(std::uint32_t width,std::uint32_t height,WidgetFrame& output) const;
 
 private:
     static std::uint64_t key(WidgetHandle h)noexcept{
@@ -35,6 +36,8 @@ private:
     struct Surface { WidgetFrame frame; WidgetBounds bounds; bool visible=true; };
     std::unordered_map<std::uint64_t,Surface> frames_;
     std::vector<rpge::json::Value> pendingCommands_;
+    std::uint64_t surfaceRevision_=1;
+    mutable std::uint64_t lastCompositeRevision_=0;
     bool initialized_=false;
 };
 
