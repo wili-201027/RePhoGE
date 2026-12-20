@@ -395,6 +395,7 @@ if(BUILD_TESTING)
     add_executable(SceneControlsTests
         tests/SceneControlsTests.cpp
         src/scenes/Scene.cpp
+        src/core/InputSystem.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
         src/Systems/Chemistry.cpp
