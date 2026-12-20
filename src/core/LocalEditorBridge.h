@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <deque>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -70,7 +71,7 @@ private:
     mutable std::mutex clientsMutex_;
     std::vector<std::shared_ptr<Client>> clients_;
     mutable std::mutex queueMutex_;
-    std::vector<BridgeMessage> queue_;
+    std::deque<BridgeMessage> queue_;
 };
 
 } // namespace rpge::core
