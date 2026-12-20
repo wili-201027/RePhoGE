@@ -52,7 +52,8 @@ jobs:
       - name: Run Vulkan validation smoke test
         run: |
           set -o pipefail
-          xvfb-run -a ./build/Game3DBase --smoke-test 2>&1 | tee validation.log
+          LSAN_OPTIONS="suppressions=${GITHUB_WORKSPACE}/.github/lsan-vulkan.supp" \
+            xvfb-run -a ./build/Game3DBase --smoke-test 2>&1 | tee validation.log
           if grep -Fq '[Vulkan validation error]' validation.log; then
             echo 'Vulkan validation reported an error'
             exit 1

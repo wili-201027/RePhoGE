@@ -1,0 +1,4 @@
+# The Vulkan loader/validation stack retains process-global allocations during
+# vkCreateInstance on the Mesa CI ICD. Keep LeakSanitizer enabled for RePhoGE;
+# suppress only allocation stacks rooted in Vulkan instance creation.
+leak:vkCreateInstance
