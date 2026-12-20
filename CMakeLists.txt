@@ -70,6 +70,7 @@ add_executable(Game3DBase
     src/runtime/RuntimeSystems.h
     src/physics/SpatialCollisionWorld.h
     src/ui/WidgetRuntime.h src/ui/WidgetRuntime.cpp
+    src/ui/BridgeWidgetBackend.h src/ui/BridgeWidgetBackend.cpp
     src/physics/CollisionQueries.h
 )
 
