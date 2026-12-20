@@ -2079,7 +2079,6 @@ struct VulkanRenderer::Impl {
 
     struct FrameSync {
         VkSemaphore imageAvailable = VK_NULL_HANDLE;
-        VkSemaphore renderFinished = VK_NULL_HANDLE;
         VkFence inFlight = VK_NULL_HANDLE;
         VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
     };
@@ -2109,6 +2108,9 @@ struct VulkanRenderer::Impl {
     bool fxaaEnabled = false;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
     std::vector<VkImage> swapchainImages;
+    // A present-wait semaphore belongs to the swapchain image, not the
+    // CPU frame slot: a frame fence does not prove that presentation consumed it.
+    std::vector<VkSemaphore> presentReadySemaphores;
     std::vector<VkImageView> swapchainImageViews;
     std::vector<DepthTarget> depthTargets;
     std::vector<ColorTarget> sceneColorTargets;
@@ -2141,6 +2143,7 @@ struct VulkanRenderer::Impl {
     Buffer iblDummyBuffer;
     bool iblComputeSupported = false;
     bool iblExtendedStorageFormatsEnabled = false;
+    bool independentBlendEnabled = false;
     bool brdfComputePending = false;
     bool environmentBaked = false;
     std::uint64_t environmentSkyRevision = 0;
@@ -2320,9 +2323,6 @@ struct VulkanRenderer::Impl {
             for (FrameSync& frame : frames) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) {
                     vkDestroySemaphore(device, frame.imageAvailable, nullptr);
-                }
-                if (frame.renderFinished != VK_NULL_HANDLE) {
-                    vkDestroySemaphore(device, frame.renderFinished, nullptr);
                 }
                 if (frame.inFlight != VK_NULL_HANDLE) {
                     vkDestroyFence(device, frame.inFlight, nullptr);
@@ -2985,8 +2985,16 @@ struct VulkanRenderer::Impl {
         VkPhysicalDeviceFeatures features = {};
         features.shaderStorageImageExtendedFormats =
             availableFeatures.shaderStorageImageExtendedFormats;
+        features.independentBlend = availableFeatures.independentBlend;
         iblExtendedStorageFormatsEnabled =
             features.shaderStorageImageExtendedFormats == VK_TRUE;
+        independentBlendEnabled = features.independentBlend == VK_TRUE;
+        if (!independentBlendEnabled) {
+            std::cerr << "[Vulkan] independentBlend is unavailable; using the "
+                         "single-state MRT fallback. Motion-vector blending may "
+                         "be less accurate on this device."
+                      << std::endl;
+        }
         const char* extensions[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
         VkDeviceCreateInfo createInfo = {};
         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
@@ -5265,6 +5273,7 @@ struct VulkanRenderer::Impl {
             vkGetSwapchainImagesKHR(
                 device, swapchain, &actualImageCount, swapchainImages.data()),
             "vkGetSwapchainImagesKHR");
+        createPresentReadySemaphores();
         createImageViews();
         createSceneColorTargets();
         createSceneVelocityTargets();
@@ -5296,6 +5305,17 @@ struct VulkanRenderer::Impl {
         previousCameraCompensationY = 0.0f;
         pendingCameraCompensationX = 0.0f;
         pendingCameraCompensationY = 0.0f;
+    }
+
+    void createPresentReadySemaphores() {
+        VkSemaphoreCreateInfo createInfo = {};
+        createInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        presentReadySemaphores.assign(swapchainImages.size(), VK_NULL_HANDLE);
+        for (VkSemaphore& semaphore : presentReadySemaphores) {
+            checkVk(
+                vkCreateSemaphore(device, &createInfo, nullptr, &semaphore),
+                "vkCreateSemaphore(present ready)");
+        }
     }
 
     void createImageViews() {
@@ -5849,6 +5869,10 @@ struct VulkanRenderer::Impl {
         colorBlendAttachments[1].colorWriteMask = (isSceneRenderPass && writeVelocity)
             ? (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT)
             : 0;
+        if (!independentBlendEnabled) {
+            // Vulkan requires identical attachment states without the feature.
+            colorBlendAttachments[1] = colorBlendAttachments[0];
+        }
 
         VkPipelineColorBlendStateCreateInfo colorBlend = {};
         colorBlend.sType =
@@ -6002,6 +6026,13 @@ struct VulkanRenderer::Impl {
     }
 
     void destroySwapchainResources() {
+        for (VkSemaphore& semaphore : presentReadySemaphores) {
+            if (semaphore != VK_NULL_HANDLE) {
+                vkDestroySemaphore(device, semaphore, nullptr);
+                semaphore = VK_NULL_HANDLE;
+            }
+        }
+        presentReadySemaphores.clear();
         destroyWidgetSurfaceResources();
         destroyCaptureBuffer(); capturedFrameBytes.clear(); capturedFrameWidth=capturedFrameHeight=0; captureRequested=false;
         postFxExecutor.reset();
@@ -6139,9 +6170,6 @@ struct VulkanRenderer::Impl {
             checkVk(
                 vkCreateSemaphore(device, &semaphoreInfo, nullptr, &frames[i].imageAvailable),
                 "vkCreateSemaphore(image available)");
-            checkVk(
-                vkCreateSemaphore(device, &semaphoreInfo, nullptr, &frames[i].renderFinished),
-                "vkCreateSemaphore(render finished)");
             checkVk(
                 vkCreateFence(device, &fenceInfo, nullptr, &frames[i].inFlight),
                 "vkCreateFence");
@@ -6986,8 +7014,13 @@ struct VulkanRenderer::Impl {
         submit.pWaitDstStageMask = &waitStage;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &frame.commandBuffer;
+        if (imageIndex >= presentReadySemaphores.size() ||
+            presentReadySemaphores[imageIndex] == VK_NULL_HANDLE) {
+            throw std::runtime_error("No present-ready semaphore for the acquired swapchain image.");
+        }
+        const VkSemaphore presentReady = presentReadySemaphores[imageIndex];
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &frame.renderFinished;
+        submit.pSignalSemaphores = &presentReady;
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
@@ -7021,7 +7054,7 @@ struct VulkanRenderer::Impl {
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &frame.renderFinished;
+        present.pWaitSemaphores = &presentReady;
         present.swapchainCount = 1;
         present.pSwapchains = &swapchain;
         present.pImageIndices = &imageIndex;
