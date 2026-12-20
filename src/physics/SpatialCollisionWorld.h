@@ -306,8 +306,7 @@ private:
             a[i].y*b[j].z-a[i].z*b[j].y,a[i].z*b[j].x-a[i].x*b[j].z,a[i].x*b[j].y-a[i].y*b[j].x)))return false;
         return true;
     }
-    static constexpr double CellSize=4.0;
-    static constexpr std::uint64_t MaxCellsPerCollider=512,MaxCellsPerQuery=8192;
+        static constexpr std::uint64_t MaxCellsPerCollider=512,MaxCellsPerQuery=8192;
     std::vector<Slot> slots_;
     std::uint32_t freeHead_=ColliderHandle::Invalid;
     std::size_t count_=0;
