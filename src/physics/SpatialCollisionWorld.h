@@ -91,7 +91,9 @@ public:
                slots_[h.index].generation==h.generation;
     }
     Collider* get(ColliderHandle h) noexcept {
-        if(!valid(h))return nullptr;dirty_=true;return &slots_[h.index].collider;
+        if(!valid(h)) return nullptr;
+        dirty_=true;
+        return &slots_[h.index].collider;
     }
     const Collider* get(ColliderHandle h)const noexcept {
         return valid(h)?&slots_[h.index].collider:nullptr;
@@ -150,7 +152,7 @@ public:
                        const QueryFilter& filter,Function&& function)const {
         if(!finite(center)||!finite(halfExtents))return;
         const Vec3 h=absolute(halfExtents);
-        for(const auto i:candidates(sub(center,h),add(center,h))){
+        for(const auto i:candidates(sub(center,h),rpge::physics::add(center,h)){
             const Slot& s=slots_[i];if(eligible(s,filter))
                 function(ColliderHandle{i,s.generation},s.collider);
         }
@@ -201,7 +203,9 @@ private:
                alo.z<=bhi.z&&ahi.z>=blo.z;
     }
     void rebuild()const{
-        if(!dirty_)return;cells_.clear();overflow_.clear();
+        if(!dirty_) return;
+        cells_.clear();
+        overflow_.clear();
         for(std::uint32_t i=0;i<slots_.size();++i){
             const Slot& s=slots_[i];if(!s.alive||!s.collider.enabled)continue;
             Vec3 lo,hi;worldBounds(s.collider,lo,hi);
@@ -258,7 +262,9 @@ private:
             if(a>b){std::swap(a,b);s=1;}
             if(a>low){low=a;hit=axis;sign=s;}high=std::min(high,b);if(low>high)return false;
         }
-        if(low<0||low>maxDistance)return false;t=low;normal=Vec3();
+        if(low<0||low>maxDistance) return false;
+        t=low;
+        normal=Vec3();
         if(hit>=0)setComponent(normal,hit,sign);else normal=scale(direction,-1);
         return true;
     }
