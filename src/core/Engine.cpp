@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "core/IGameLayer.h"
+#include "core/LocalEditorBridge.h"
 #ifdef REPHOGE_GAME_LAYER_FACTORY
 extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
 #endif
@@ -81,6 +82,7 @@ Engine::Engine() = default;
 Engine::~Engine() {
     if (gameLayerInitialized_ && gameLayer_) { gameLayer_->onShutdown(); gameLayerInitialized_ = false; }
     widgetRuntime_.shutdown();
+    bridge_.stop();
     inputSystem_.detach();
 #ifdef REPHOGE_BUILD_MODULES
     moduleHost_.reset();
@@ -122,6 +124,19 @@ bool Engine::init() {
     inputSystem_.setPointerHandler([this](double x, double y) { if (scene_) scene_->onMouseMove(x, y); });
     inputSystem_.setScrollHandler([this](double, double y) { if (scene_) scene_->onScroll(y); });
     inputSystem_.attach(window_);
+    try {
+        const auto bridgeDirectory = std::filesystem::temp_directory_path() / "RePhoGE";
+        std::filesystem::create_directories(bridgeDirectory);
+        const auto nonce = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        const auto endpoint = bridgeDirectory / ("runtime-" + std::to_string(nonce) + ".endpoint");
+        std::string bridgeError;
+        if (!bridge_.start(0, endpoint.string(), &bridgeError))
+            ErrorReporter::logInfo("Local editor bridge unavailable: " + bridgeError);
+        else
+            ErrorReporter::logInfo("Local editor bridge listening on 127.0.0.1:" + std::to_string(bridge_.port()));
+    } catch (const std::exception& error) {
+        ErrorReporter::logInfo(std::string("Local editor bridge setup failed: ") + error.what());
+    }
     std::string bindingError;
     if (!inputSystem_.loadBindings("config/input.cfg", &bindingError) && !bindingError.empty()) ErrorReporter::logInfo(bindingError);
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
@@ -157,6 +172,26 @@ void Engine::processInput(double dt) {
     const InputState& inputState = inputSystem_.state();
     if (inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
     if (gameLayer_) gameLayer_->onInput(inputState);
+    rpge::core::BridgeMessage bridgeMessage;
+    while (bridge_.poll(bridgeMessage)) {
+        const std::string command = bridgeMessage.payload["type"].string();
+        if (command == "ping") {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","pong"},{"requestId",bridgeMessage.payload["requestId"]}});
+        } else if (command == "editor.status") {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","editor.status.result"},{"running",true},
+                {"widgetBackendAvailable",widgetRuntime_.available()},
+                {"gameLayerAvailable",gameLayer_!=nullptr}});
+        } else if (gameLayer_) {
+            rpge::json::Value response = gameLayer_->onBridgeMessage(bridgeMessage.payload);
+            if (!response.isNull()) bridge_.send(bridgeMessage.clientId, response);
+        } else {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","error"},{"requestId",bridgeMessage.payload["requestId"]},
+                {"error","No game layer is registered to handle this command"}});
+        }
+    }
     scene_->processInput(window_, dt, &inputState);
 }
 
