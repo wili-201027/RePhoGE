@@ -328,6 +328,14 @@ std::vector<Vertex> buildOverlayMesh(
                 " | VIEW " + scene.debugViewName() + extraStatus,
             14, 12, 1.5, width, height, textColor);
     }
+    if (!(editorOverlay && editorOverlay->visible)) {
+        double hudY = scene.helpVisible() ? 120.0 : 40.0;
+        for (const std::string& line : scene.gameHud()) {
+            appendScreenText(
+                vertices, line, 14, hudY, 2.5, width, height, textColor);
+            hudY += 26.0;
+        }
+    }
     if (!(editorOverlay && editorOverlay->visible) && scene.helpVisible()) {
         appendScreenText(
             vertices, "F1 HIDE | WASD MOVE | MOUSE LOOK",

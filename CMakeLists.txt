@@ -371,3 +371,10 @@ if(BUILD_TESTING)
     )
     add_test(NAME ShadowVisibilityTests COMMAND ShadowVisibilityTests)
 endif()
+
+# [GAME-HOOK G-07] Optional external game project. The game directory defines its own
+# targets and may reuse Game3DBase's sources/definitions (see OrbRush/CMakeLists.txt).
+set(REPHOGE_GAME_DIR "" CACHE PATH "Optional external game project directory")
+if(REPHOGE_GAME_DIR)
+    add_subdirectory("${REPHOGE_GAME_DIR}" game)
+endif()

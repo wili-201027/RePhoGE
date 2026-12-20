@@ -16,6 +16,7 @@
 #include "world/world.h"
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -72,6 +73,20 @@ public:
     TFFSELSystem tffsel;
     PortalSystem portals;
     GravityConfig gravityConfig;
+
+    // [GAME-HOOK G-02..G-06] Minimal extension points for an external game layer.
+    using FixedUpdateHook = std::function<void(Scene&, double)>;
+    using InputHook = std::function<void(GLFWwindow*, double)>;
+    void setFixedUpdateHook(FixedUpdateHook hook) { fixedUpdateHook_ = std::move(hook); }
+    void setInputHook(InputHook hook) { inputHook_ = std::move(hook); }
+    // Mutable access to the prop/light lists the renderer already consumes.
+    // Do not change the vector size after the first rendered frame (TAAU history is index-keyed).
+    std::vector<MovingTestProp>& mutableMovingProps() { return movingProps_; }
+    std::vector<MovingTestLight>& mutableMovingLights() { return movingLights_; }
+    void setCameraPosition(const Vec3& position) { cameraPosition_ = position; }
+    // HUD lines drawn by the overlay (glyph set: A-Z 0-9 : . > + | - and space).
+    void setGameHud(std::vector<std::string> lines) { gameHud_ = std::move(lines); }
+    const std::vector<std::string>& gameHud() const { return gameHud_; }
 
     Scene();
     void update(double dt);
@@ -201,6 +216,9 @@ private:
     bool particlesEnabled_ = true;
     bool particlesKeyWasDown_ = false;
 
+    FixedUpdateHook fixedUpdateHook_;
+    InputHook inputHook_;
+    std::vector<std::string> gameHud_;
     void buildEnvironments();
     World portalWorld_;
     World lightingWorld_;

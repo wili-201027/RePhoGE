@@ -39,6 +39,7 @@ public:
         if (threads_.empty()) startWorkers();
         if (threads_.empty()) {
             runSerial(count, function);
+            return;  // BUGFIX: without this the tasks ran a second time below.
         }
 
         {

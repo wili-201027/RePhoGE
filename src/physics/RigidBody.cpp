@@ -9,6 +9,7 @@ void RigidBody::integrate(double dt) {
 }
 
 void RigidBody::applyImpulse(const Vec3& imp) {
+    if (mass <= 0.0) return;  // BUGFIX: mass<=0 means static in PhysicsEngine::step; dividing produced inf/NaN.
     vel.x += imp.x / mass;
     vel.y += imp.y / mass;
     vel.z += imp.z / mass;

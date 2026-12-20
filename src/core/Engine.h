@@ -34,6 +34,10 @@ public:
     void* queryModuleService(
         const std::string& name, std::uint32_t minimumVersion = 0) const;
 
+    // [GAME-HOOK G-01] Accessors for an external game layer. Valid after init().
+    Scene* scene() { return scene_.get(); }
+    GLFWwindow* window() const { return window_; }
+
     EntityID createEntity();
     void destroyEntity(EntityID id);
 

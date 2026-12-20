@@ -269,6 +269,7 @@ void Scene::update(double dt) {
     physics.step(bodies, dt);
     chem.step(dt);
     tffsel.update(bodies, dt);
+    if (fixedUpdateHook_) fixedUpdateHook_(*this, dt);
 }
 
 void Scene::consumeGpuParticleFrameInput(
@@ -300,6 +301,7 @@ Portal Scene::mirrorSurface() const {
 }
 
 void Scene::processInput(GLFWwindow* window, double dt) {
+    if (inputHook_) inputHook_(window, dt);
     const bool helpKeyDown = glfwGetKey(window, GLFW_KEY_F1) == GLFW_PRESS;
     if (helpKeyDown && !helpKeyWasDown_) {
         helpVisible_ = !helpVisible_;
