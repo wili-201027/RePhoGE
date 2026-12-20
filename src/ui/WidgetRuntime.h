@@ -45,6 +45,10 @@ public:
     virtual bool setBinding(WidgetHandle,std::string_view,std::string_view,std::string&)=0;
     virtual bool dispatchEvent(WidgetHandle,std::string_view,std::string_view,std::string&)=0;
     virtual bool render(WidgetHandle,WidgetFrame&,std::string& error)=0;
+    virtual bool renderComposition(std::uint32_t,std::uint32_t,WidgetFrame&,std::string& error) {
+        error = "This widget backend does not provide a composed surface";
+        return false;
+    }
 };
 struct WidgetComponentDescriptor {
     const char* name;const char* category;const char* html;const char* css;const char* description;
@@ -65,6 +69,8 @@ public:
     bool setBinding(WidgetHandle,std::string_view,std::string_view,std::string* error=nullptr);
     bool dispatchEvent(WidgetHandle,std::string_view,std::string_view payload="{}",std::string* error=nullptr);
     bool render(WidgetHandle,WidgetFrame&,std::string* error=nullptr);
+    bool renderComposition(std::uint32_t width,std::uint32_t height,
+                           WidgetFrame& frame,std::string* error=nullptr);
     bool available() const noexcept{return backend_!=nullptr;}
     std::size_t size() const noexcept;
 private:
