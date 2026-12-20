@@ -340,7 +340,8 @@ public:
     const CharacterControllerConfig& config() const noexcept { return config_; }
     void setConfig(const CharacterControllerConfig& config) noexcept { config_=config; }
 
-    CharacterMoveResult move(const CollisionWorld& world,const Vec3& start,
+    template<class CollisionWorldType>
+    CharacterMoveResult move(const CollisionWorldType& world,const Vec3& start,
                              const Vec3& displacement,
                              const QueryFilter& filter=QueryFilter{}) const {
         CharacterMoveResult result; result.position=start;
@@ -356,9 +357,16 @@ public:
             result.position=add(result.position,increment);
             for(std::uint32_t iteration=0;iteration<config_.maxDepenetrationIterations;++iteration) {
                 bool corrected=false;
-                world.forEach(filter,[&](ColliderHandle,const Collider& collider) {
+                const Vec3 queryHalf(config_.radius+config_.skinWidth,
+                    config_.height*0.5+config_.skinWidth,
+                    config_.radius+config_.skinWidth);
+                const auto candidates=world.overlapAABB(
+                    result.position,queryHalf,filter);
+                for(const ColliderHandle handle:candidates) {
+                    const Collider* collider=world.get(handle);
+                    if(!collider)continue;
                     Vec3 normal; double penetration=0.0;
-                    if(capsuleContact(result.position,collider,normal,penetration) &&
+                    if(capsuleContact(result.position,*collider,normal,penetration) &&
                        penetration>0.0) {
                         result.position=add(result.position,
                             scale(normal,penetration+std::max(config_.skinWidth,0.0)));
@@ -368,7 +376,7 @@ public:
                         const double minUp=std::cos(config_.maxSlopeDegrees*3.14159265358979323846/180.0);
                         if(upDot>=minUp)result.grounded=true;
                     }
-                });
+                }
                 if(!corrected)break;
             }
             // Remove velocity into the last contact normal to slide along walls.

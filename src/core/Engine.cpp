@@ -1,5 +1,7 @@
 #include "Engine.h"
 #include "core/IGameLayer.h"
+#include "core/LocalEditorBridge.h"
+#include "ui/BridgeWidgetBackend.h"
 #ifdef REPHOGE_GAME_LAYER_FACTORY
 extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
 #endif
@@ -13,6 +15,7 @@ extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
 #include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <filesystem>
 #include <stdexcept>
 #include <string>
@@ -81,6 +84,7 @@ Engine::Engine() = default;
 Engine::~Engine() {
     if (gameLayerInitialized_ && gameLayer_) { gameLayer_->onShutdown(); gameLayerInitialized_ = false; }
     widgetRuntime_.shutdown();
+    bridge_.stop();
     inputSystem_.detach();
 #ifdef REPHOGE_BUILD_MODULES
     moduleHost_.reset();
@@ -109,19 +113,38 @@ bool Engine::init() {
     ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
     scene_->setCameraMouseLookEnabled(true);
-    if (pendingWidgetBackend_) {
-        widgetBackendInfo_.nativeWindow = window_;
-        int widgetWidth = 0, widgetHeight = 0;
-        glfwGetFramebufferSize(window_, &widgetWidth, &widgetHeight);
-        widgetBackendInfo_.width = static_cast<std::uint32_t>(std::max(widgetWidth, 0));
-        widgetBackendInfo_.height = static_cast<std::uint32_t>(std::max(widgetHeight, 0));
-        std::string widgetError;
-        if (!widgetRuntime_.initialize(std::move(pendingWidgetBackend_), widgetBackendInfo_, &widgetError))
-            ErrorReporter::logInfo("Widget runtime unavailable: " + widgetError);
-    }
     inputSystem_.setPointerHandler([this](double x, double y) { if (scene_) scene_->onMouseMove(x, y); });
     inputSystem_.setScrollHandler([this](double, double y) { if (scene_) scene_->onScroll(y); });
     inputSystem_.attach(window_);
+    try {
+        const auto bridgeDirectory = std::filesystem::temp_directory_path() / "RePhoGE";
+        std::filesystem::create_directories(bridgeDirectory);
+        const auto nonce = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+        const auto endpoint = bridgeDirectory / ("runtime-" + std::to_string(nonce) + ".endpoint");
+        std::string bridgeError;
+        if (!bridge_.start(0, endpoint.string(), &bridgeError))
+            ErrorReporter::logInfo("Local editor bridge unavailable: " + bridgeError);
+        else
+            ErrorReporter::logInfo("Local editor bridge listening on 127.0.0.1:" + std::to_string(bridge_.port()));
+    } catch (const std::exception& error) {
+        ErrorReporter::logInfo(std::string("Local editor bridge setup failed: ") + error.what());
+    }
+    // The browser is a separate process. The C++ runtime owns only the
+    // transport/backend abstraction; it never embeds WebView2 or the editor.
+    if (!pendingWidgetBackend_) {
+        auto backend = std::make_unique<rpge::ui::BridgeWidgetBackend>(bridge_);
+        bridgeWidgetBackend_ = backend.get();
+        pendingWidgetBackend_ = std::move(backend);
+    }
+    widgetBackendInfo_.nativeWindow = window_;
+    int widgetWidth = 0, widgetHeight = 0;
+    glfwGetFramebufferSize(window_, &widgetWidth, &widgetHeight);
+    widgetBackendInfo_.width = static_cast<std::uint32_t>(std::max(widgetWidth, 0));
+    widgetBackendInfo_.height = static_cast<std::uint32_t>(std::max(widgetHeight, 0));
+    std::string widgetError;
+    if (!widgetRuntime_.initialize(std::move(pendingWidgetBackend_), widgetBackendInfo_, &widgetError))
+        ErrorReporter::logInfo("Widget runtime unavailable: " + widgetError);
+
     std::string bindingError;
     if (!inputSystem_.loadBindings("config/input.cfg", &bindingError) && !bindingError.empty()) ErrorReporter::logInfo(bindingError);
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
@@ -157,6 +180,31 @@ void Engine::processInput(double dt) {
     const InputState& inputState = inputSystem_.state();
     if (inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
     if (gameLayer_) gameLayer_->onInput(inputState);
+    rpge::core::BridgeMessage bridgeMessage;
+    while (bridge_.poll(bridgeMessage)) {
+        const std::string command = bridgeMessage.payload["type"].string();
+        if (bridgeMessage.role == "widget-host" && bridgeWidgetBackend_ &&
+            bridgeWidgetBackend_->handleMessage(bridgeMessage.payload)) {
+            continue;
+        }
+        if (command == "ping") {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","pong"},{"requestId",bridgeMessage.payload["requestId"]}});
+        } else if (command == "editor.status") {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","editor.status.result"},{"running",true},
+                {"widgetBackendAvailable",widgetRuntime_.available()},
+                {"gameLayerAvailable",gameLayer_!=nullptr}});
+        } else if (gameLayer_) {
+            rpge::json::Value response = gameLayer_->onBridgeMessage(bridgeMessage.payload);
+            if (!response.isNull()) bridge_.send(bridgeMessage.clientId, response);
+        } else {
+            bridge_.send(bridgeMessage.clientId, rpge::json::Value::Object{
+                {"type","error"},{"requestId",bridgeMessage.payload["requestId"]},
+                {"error","No game layer is registered to handle this command"}});
+        }
+    }
+    if (bridgeWidgetBackend_) bridgeWidgetBackend_->flush();
     scene_->processInput(window_, dt, &inputState);
 }
 
@@ -169,6 +217,7 @@ void Engine::update(double dt) {
         moduleHost_->update(dt);
     }
 #endif
+    effects_.update(dt);
     if (gameLayer_) gameLayer_->onUpdate(*scene_, dt);
 
     constexpr double fixedStep = 1.0 / 60.0;
@@ -205,6 +254,22 @@ void Engine::render() {
         fpsLastUpdate_ = now;
     }
     if (gameLayer_) gameLayer_->onRender(*scene_);
+
+    // Compose only when a widget/browser surface revision has changed.
+    // The renderer retains the last uploaded image on unchanged frames.
+    if (widgetRuntime_.available() && width > 0 && height > 0) {
+        rpge::ui::WidgetFrame widgetFrame;
+        const auto widgetWidth = static_cast<std::uint32_t>(std::min(width, 1920));
+        const auto widgetHeight = static_cast<std::uint32_t>(std::min(height, 1080));
+        if (widgetRuntime_.renderComposition(
+                widgetWidth, widgetHeight, widgetFrame, nullptr) &&
+            !widgetFrame.rgba8.empty()) {
+            renderer_->setWidgetFrame(
+                widgetFrame.rgba8, widgetFrame.width, widgetFrame.height,
+                widgetFrame.revision);
+        }
+    }
+
     renderer_->draw(
         *scene_, width, height, displayedFps_);
 }

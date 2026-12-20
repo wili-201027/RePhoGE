@@ -1,0 +1,156 @@
+#pragma once
+
+#include "render/VirtualGeometry.h"
+#include "math/Quat.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+namespace rpge::render {
+
+struct DynamicMeshSource {
+    std::uint64_t stableId=0;
+    std::uint64_t geometryRevision=0;
+    Vec3 position;
+    Vec3 scale{1.0,1.0,1.0};
+    Quat orientation;
+    std::vector<vgeo::V3> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
+struct DynamicMeshSelection {
+    std::uint64_t stableId=0;
+    std::uint64_t geometryRevision=0;
+    std::vector<std::uint32_t> sourceIndices;
+    vgeo::SelectionStats stats;
+    bool valid=false;
+};
+
+struct DynamicGeometryStats {
+    std::size_t cachedMeshes=0;
+    std::size_t rebuiltMeshes=0;
+    std::uint64_t sourceTriangles=0;
+    std::uint64_t selectedTriangles=0;
+};
+
+class DynamicVirtualGeometry {
+    struct Entry {
+        std::uint64_t revision=0;
+        vgeo::VirtualMesh mesh;
+        vgeo::BuildOptions options;
+        bool valid=false;
+        std::uint64_t lastSelectionKey=0;
+        std::vector<std::uint32_t> selectedClusters;
+        vgeo::SelectionStats selectionStats;
+    };
+public:
+    bool buildOrUpdate(const DynamicMeshSource& source,
+                       const vgeo::BuildOptions& options={}) {
+        if(source.stableId==0||source.vertices.size()<3||
+           source.indices.size()<3||source.indices.size()%3!=0)return false;
+        for(std::uint32_t index:source.indices)if(index>=source.vertices.size())return false;
+        Entry& entry=entries_[source.stableId];
+        if(entry.valid&&entry.revision==source.geometryRevision&&
+           entry.options.clusterTriangles==options.clusterTriangles&&
+           entry.options.groupSize==options.groupSize)return false;
+        vgeo::VirtualMesh mesh;
+        mesh.build(source.vertices,source.indices,options);
+        if(mesh.clusters().empty())return false;
+        entry.mesh=std::move(mesh);
+        entry.revision=source.geometryRevision;
+        entry.options=options;
+        entry.valid=true;
+        entry.lastSelectionKey=0;
+        entry.selectedClusters.clear();
+        return true;
+    }
+
+    bool select(const DynamicMeshSource& source,const vgeo::View& view,
+                std::uint32_t triangleBudget,DynamicMeshSelection& out) {
+        auto found=entries_.find(source.stableId);
+        if(found==entries_.end()||!found->second.valid||
+           found->second.revision!=source.geometryRevision)return false;
+        Entry& entry=found->second;
+        const std::uint64_t key=selectionKey(view,triangleBudget);
+        if(entry.lastSelectionKey!=key){
+            entry.mesh.select(view,triangleBudget,entry.selectedClusters,
+                              entry.selectionStats);
+            entry.lastSelectionKey=key;
+        }
+        out.stableId=source.stableId;
+        out.geometryRevision=source.geometryRevision;
+        out.sourceIndices.clear();
+        entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
+        out.stats=entry.selectionStats;
+        out.valid=!out.sourceIndices.empty();
+        return out.valid;
+    }
+
+    bool expandWorld(const DynamicMeshSource& source,
+                     const DynamicMeshSelection& selection,
+                     std::vector<Vec3>& positions,
+                     std::vector<std::uint32_t>& indices) const {
+        if(!selection.valid||selection.stableId!=source.stableId||
+           selection.geometryRevision!=source.geometryRevision||
+           selection.sourceIndices.size()%3!=0)return false;
+        const std::size_t base=positions.size();
+        if(base>std::numeric_limits<std::uint32_t>::max()-
+                   selection.sourceIndices.size())return false;
+        const Quat rotation=source.orientation.normalized();
+        std::vector<std::uint32_t> remap(source.vertices.size(),
+            std::numeric_limits<std::uint32_t>::max());
+        for(std::uint32_t original:selection.sourceIndices){
+            if(original>=source.vertices.size())return false;
+            if(remap[original]==std::numeric_limits<std::uint32_t>::max()){
+                const auto& p=source.vertices[original];
+                const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
+                const Vec3 rotated=rotation.rotate(local);
+                remap[original]=static_cast<std::uint32_t>(positions.size());
+                positions.emplace_back(source.position.x+rotated.x,
+                                        source.position.y+rotated.y,
+                                        source.position.z+rotated.z);
+            }
+            indices.push_back(remap[original]);
+        }
+        (void)base;
+        return true;
+    }
+
+    bool erase(std::uint64_t stableId){return entries_.erase(stableId)!=0;}
+    void clear(){entries_.clear();}
+    std::size_t size()const noexcept{return entries_.size();}
+    DynamicGeometryStats stats()const noexcept{
+        DynamicGeometryStats result;result.cachedMeshes=entries_.size();
+        for(const auto& item:entries_)if(item.second.valid)
+            result.sourceTriangles+=item.second.mesh.sourceTriangleCount();
+        return result;
+    }
+
+private:
+    static std::uint64_t mix(std::uint64_t h,std::uint64_t v)noexcept{
+        v^=v>>30;v*=0xBF58476D1CE4E5B9ull;v^=v>>27;
+        v*=0x94D049BB133111EBull;v^=v>>31;
+        return h^(v+0x9E3779B97F4A7C15ull+(h<<6)+(h>>2));
+    }
+    static std::uint64_t selectionKey(const vgeo::View& view,
+                                      std::uint32_t budget)noexcept{
+        std::uint64_t h=0x44594E5647454F31ull;
+        const auto addFloat=[&](float f){
+            std::uint32_t bits=0;static_assert(sizeof(bits)==sizeof(f));
+            std::memcpy(&bits,&f,sizeof(bits));h=mix(h,bits);
+        };
+        addFloat(view.cameraPosition.x);addFloat(view.cameraPosition.y);
+        addFloat(view.cameraPosition.z);addFloat(view.focalPixels);
+        addFloat(view.pixelErrorThreshold);addFloat(view.nearPlane);
+        for(const auto& plane:view.frustum)for(float v:plane)addFloat(v);
+        h=mix(h,view.useFrustum?1:0);h=mix(h,budget);return h;
+    }
+    std::unordered_map<std::uint64_t,Entry> entries_;
+};
+
+} // namespace rpge::render

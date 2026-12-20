@@ -28,6 +28,8 @@ public:
     void setGpuParticleFrameInput(
         const particles::GpuEmitParams& emit,
         const particles::GpuUpdateParams& update);
+    void setWidgetFrame(const std::vector<std::uint8_t>& rgba8,std::uint32_t width,
+                        std::uint32_t height,std::uint64_t revision);
     bool requestFrameCapture();
     bool captureFrame(std::vector<std::uint8_t>& rgba8, int& width, int& height) const;
     bool supportsFrameCapture() const;

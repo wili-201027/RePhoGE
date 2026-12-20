@@ -9,6 +9,7 @@ configure_file(config/gravity.cfg config/gravity.cfg COPYONLY)
 # Ajusta ruta si usas vcpkg o libs propias
 find_package(glfw3 REQUIRED)
 find_package(Vulkan REQUIRED)
+find_package(Threads REQUIRED)
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 option(REPHOGE_ENABLE_VULKAN_VALIDATION
     "Enable VK_LAYER_KHRONOS_validation and debug-utils reporting" OFF)
@@ -17,6 +18,7 @@ set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/shaders")
 set(SHADER_OUTPUTS)
 foreach(SHADER
     render.vert render.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag
+    widget.vert widget.frag
     irradiance_cube.comp prefilter_env.comp brdf_lut.comp)
     set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${SHADER}")
     set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER}.spv")
@@ -45,6 +47,8 @@ add_executable(Game3DBase
     src/render/VirtualGeometry.h src/render/VirtualGeometry.cpp
     src/math/Quat.h
     src/core/Reflection.h
+    src/core/JsonValue.h
+    src/core/LocalEditorBridge.h src/core/LocalEditorBridge.cpp
     src/core/EntityRegistry.h
     src/core/IGameLayer.h
     src/core/InputSystem.h src/core/InputSystem.cpp
@@ -63,14 +67,18 @@ add_executable(Game3DBase
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
     src/render/RenderExecutionPolicy.h
+    src/render/DynamicVirtualGeometry.h
+    src/runtime/RuntimeSystems.h
+    src/physics/SpatialCollisionWorld.h
     src/ui/WidgetRuntime.h src/ui/WidgetRuntime.cpp
+    src/ui/BridgeWidgetBackend.h src/ui/BridgeWidgetBackend.cpp
     src/physics/CollisionQueries.h
 )
 
 add_dependencies(Game3DBase GameShaders)
-target_link_libraries(Game3DBase PRIVATE glfw Vulkan::Vulkan)
+target_link_libraries(Game3DBase PRIVATE glfw Vulkan::Vulkan Threads::Threads)
 if(WIN32)
-    target_link_libraries(Game3DBase PRIVATE user32 shell32)
+    target_link_libraries(Game3DBase PRIVATE user32 shell32 ws2_32)
 endif()
 if(MINGW)
     target_link_options(Game3DBase PRIVATE -static-libgcc -static-libstdc++)
@@ -218,6 +226,31 @@ foreach(SHADER_TARGET IN LISTS REPHOGE_SHADER_TARGETS)
 endforeach()
 
 if(BUILD_TESTING)
+    add_executable(SpatialCollisionWorldTests tests/SpatialCollisionWorldTests.cpp)
+    target_include_directories(SpatialCollisionWorldTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME SpatialCollisionWorldTests COMMAND SpatialCollisionWorldTests)
+
+    add_executable(DynamicVirtualGeometryTests
+        tests/DynamicVirtualGeometryTests.cpp
+        src/render/VirtualGeometry.cpp
+    )
+    target_include_directories(DynamicVirtualGeometryTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(DynamicVirtualGeometryTests PRIVATE Threads::Threads)
+    add_test(NAME DynamicVirtualGeometryTests COMMAND DynamicVirtualGeometryTests)
+
+    add_executable(LocalEditorBridgeTests
+        tests/LocalEditorBridgeTests.cpp
+        src/core/LocalEditorBridge.cpp
+    )
+    target_include_directories(LocalEditorBridgeTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    if(WIN32)
+        target_link_libraries(LocalEditorBridgeTests PRIVATE ws2_32)
+    endif()
+    add_test(NAME LocalEditorBridgeTests COMMAND LocalEditorBridgeTests)
+
+    add_executable(RuntimeSystemsTests tests/RuntimeSystemsTests.cpp)
+    target_include_directories(RuntimeSystemsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RuntimeSystemsTests COMMAND RuntimeSystemsTests)
     add_executable(EntityRegistryTests tests/EntityRegistryTests.cpp)
     target_include_directories(EntityRegistryTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME EntityRegistryTests COMMAND EntityRegistryTests)
