@@ -254,6 +254,22 @@ void Engine::render() {
         fpsLastUpdate_ = now;
     }
     if (gameLayer_) gameLayer_->onRender(*scene_);
+
+    // Compose only when a widget/browser surface revision has changed.
+    // The renderer retains the last uploaded image on unchanged frames.
+    if (widgetRuntime_.available() && width > 0 && height > 0) {
+        rpge::ui::WidgetFrame widgetFrame;
+        const auto widgetWidth = static_cast<std::uint32_t>(std::min(width, 1920));
+        const auto widgetHeight = static_cast<std::uint32_t>(std::min(height, 1080));
+        if (widgetRuntime_.renderComposition(
+                widgetWidth, widgetHeight, widgetFrame, nullptr) &&
+            !widgetFrame.rgba8.empty()) {
+            renderer_->setWidgetFrame(
+                widgetFrame.rgba8, widgetFrame.width, widgetFrame.height,
+                widgetFrame.revision);
+        }
+    }
+
     renderer_->draw(
         *scene_, width, height, displayedFps_);
 }
