@@ -129,6 +129,12 @@ public sealed class NativeEngineViewportHost : HwndHost
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetForegroundWindow(IntPtr hwnd);
 
-    [DllImport("user32.dll", SetLastError = true)]\n    private static extern bool SetForegroundWindow(IntPtr hwnd);\n\n    [DllImport("user32.dll", SetLastError = true)]\n    private static extern IntPtr SetFocus(IntPtr hwnd);\n\n    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]                                           
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetForegroundWindow(IntPtr hwnd);
+    
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetFocus(IntPtr hwnd);
+    
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]                                           
     private static extern IntPtr GetModuleHandle(string? moduleName);                                
 }
