@@ -22,6 +22,7 @@ public:
     bool dispatchEvent(WidgetHandle,std::string_view,std::string_view,std::string& error)override;
     bool render(WidgetHandle,WidgetFrame&,std::string& error)override;
     bool handleMessage(const rpge::json::Value& message);
+    void flush();
 
 private:
     static std::uint64_t key(WidgetHandle h)noexcept{
@@ -31,7 +32,9 @@ private:
     static bool decodeBase64(std::string_view text,std::vector<std::uint8_t>& output);
     rpge::core::LocalEditorBridge& bridge_;
     mutable std::mutex mutex_;
-    std::unordered_map<std::uint64_t,WidgetFrame> frames_;
+    struct Surface { WidgetFrame frame; WidgetBounds bounds; bool visible=true; };
+    std::unordered_map<std::uint64_t,Surface> frames_;
+    std::vector<rpge::json::Value> pendingCommands_;
     bool initialized_=false;
 };
 
