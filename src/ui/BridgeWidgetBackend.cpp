@@ -184,8 +184,12 @@ bool BridgeWidgetBackend::compose(std::uint32_t width,std::uint32_t height,Widge
     const std::uint64_t byteCount=static_cast<std::uint64_t>(width)*height*4;
     if(byteCount>8u*1024u*1024u)return false;
     std::lock_guard<std::mutex> lock(mutex_);
-    if(lastCompositeRevision_==surfaceRevision_&&!output.rgba8.empty())return false;
-    output.width=width;output.height=height;output.revision=surfaceRevision_;
+    if(lastCompositeRevision_==surfaceRevision_&&compositeWidth_==width&&
+       compositeHeight_==height&&!compositeCache_.rgba8.empty()){
+        output=compositeCache_;
+        return false;
+    }
+    output.width=width;output.height=height;output.revision=++compositeRevision_;
     output.rgba8.assign(static_cast<std::size_t>(byteCount),0);
     for(const auto& item:frames_){
         const Surface& surface=item.second;
@@ -223,6 +227,8 @@ bool BridgeWidgetBackend::compose(std::uint32_t width,std::uint32_t height,Widge
         }
     }
     lastCompositeRevision_=surfaceRevision_;
+    compositeWidth_=width;compositeHeight_=height;
+    compositeCache_=output;
     return true;
 }
 bool BridgeWidgetBackend::renderComposition(
