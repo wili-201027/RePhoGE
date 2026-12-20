@@ -31,6 +31,7 @@ public partial class MainWindow : Window
         viewModel.OpenDocuments.CollectionChanged += OpenDocuments_OnCollectionChanged;
         viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
         WorkspaceTabs.SelectionChanged += WorkspaceTabs_OnSelectionChanged;
+        Closed += (_, _) => SceneViewport.ShutdownRuntime();
     }
 
     public void OpenProjectFile()
@@ -268,6 +269,41 @@ public partial class MainWindow : Window
 
     private void OpenWidgetDesigner_OnClick(object sender, RoutedEventArgs e) =>
         new WidgetDesignerWindow { Owner = this }.Show();
+
+    private void OpenProjectMenu_OnClick(object sender, RoutedEventArgs e) =>
+        OpenProjectFile();
+
+    private void CreateProjectMenu_OnClick(object sender, RoutedEventArgs e) =>
+        CreateProject();
+
+    private async void StartEngine_OnClick(object sender, RoutedEventArgs e) =>
+        await SceneViewport.StartRuntimeAsync();
+
+    private async void RestartEngine_OnClick(object sender, RoutedEventArgs e) =>
+        await SceneViewport.RestartRuntimeAsync();
+
+    private async void StopEngine_OnClick(object sender, RoutedEventArgs e) =>
+        await SceneViewport.StopRuntimeAsync();
+
+    private void OpenVisualScripting_OnClick(object sender, RoutedEventArgs e) =>
+        new VisualScriptEditorWindow(SceneViewport.Runtime) { Owner = this }.Show();
+
+    private void FocusViewport_OnClick(object sender, RoutedEventArgs e)
+    {
+        WorkspaceTabs.SelectedIndex = 0;
+        SceneViewport.FocusViewport();
+    }
+
+    private void ShowOutputLog_OnClick(object sender, RoutedEventArgs e) =>
+        OutputTabs.SelectedIndex = 1;
+
+    private void ShowProjectContent_OnClick(object sender, RoutedEventArgs e) =>
+        OutputTabs.SelectedIndex = 0;
+
+    private void About_OnClick(object sender, RoutedEventArgs e) =>
+        MessageBox.Show(this,
+            "RePhoGE\nC++ simulation and Vulkan renderer with the WPF editor runtime.",
+            "About RePhoGE", MessageBoxButton.OK, MessageBoxImage.Information);
 
     public void CreateProject()
     {

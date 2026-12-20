@@ -75,75 +75,85 @@
             </Grid>
         </Border>
 
-        <Border Grid.Row="1" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,0,0,1">
-            <DockPanel Margin="12,0">
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="OPEN PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
-                            Click="OpenProject_OnClick" />
-                    <Button Content="NEW PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
-                            Click="CreateProject_OnClick" />
-                    <Button Content="CLOSE PROJECT" Style="{StaticResource QuietButton}" Padding="9,4"
-                            Command="{Binding CloseProjectCommand}" />
-                    <Border Width="1" Height="17" Background="{StaticResource LineBrush}" Margin="7,0" />
-                    <TextBlock Text="{Binding ProjectPath}" Foreground="{StaticResource TextMutedBrush}"
-                               FontSize="9" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                               MaxWidth="520" />
-                </StackPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding SceneFileName}" Foreground="{StaticResource TextSecondaryBrush}"
-                               FontSize="9" VerticalAlignment="Center" />
-                    <TextBlock Text="   ·   " Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding SaveStatus}" Foreground="{StaticResource GreenBrush}"
-                               FontSize="8" VerticalAlignment="Center" />
-                </StackPanel>
-            </DockPanel>
+        <Border Grid.Row="1" Background="#1B1D27"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Menu Background="#1B1D27" Foreground="{StaticResource TextPrimaryBrush}"
+                  Padding="8,0" VerticalAlignment="Center">
+                <MenuItem Header="_File">
+                    <MenuItem Header="Open Project..." Click="OpenProjectMenu_OnClick" />
+                    <MenuItem Header="New Project..." Click="CreateProjectMenu_OnClick" />
+                    <Separator />
+                    <MenuItem Header="Save" Command="{Binding SaveCommand}" InputGestureText="Ctrl+S" />
+                    <MenuItem Header="Close Project" Command="{Binding CloseProjectCommand}" />
+                    <Separator />
+                    <MenuItem Header="Exit" Click="Close_OnClick" />
+                </MenuItem>
+                <MenuItem Header="_Edit">
+                    <MenuItem Header="Undo" IsEnabled="False" />
+                    <MenuItem Header="Redo" IsEnabled="False" />
+                    <Separator />
+                    <MenuItem Header="Select All" IsEnabled="False" />
+                </MenuItem>
+                <MenuItem Header="_Engine">
+                    <MenuItem Header="Start Native Runtime" Click="StartEngine_OnClick" />
+                    <MenuItem Header="Restart Native Runtime" Click="RestartEngine_OnClick" />
+                    <MenuItem Header="Stop Native Runtime" Click="StopEngine_OnClick" />
+                    <Separator />
+                    <MenuItem Header="Load Visual Script..." Click="OpenVisualScripting_OnClick" />
+                </MenuItem>
+                <MenuItem Header="_Windows">
+                    <MenuItem Header="Scene Viewport" Click="FocusViewport_OnClick" />
+                    <MenuItem Header="Output Log" Click="ShowOutputLog_OnClick" />
+                    <MenuItem Header="Project Content" Click="ShowProjectContent_OnClick" />
+                </MenuItem>
+                <MenuItem Header="_Tools">
+                    <MenuItem Header="Visual Scripting..." Click="OpenVisualScripting_OnClick" />
+                    <MenuItem Header="Scripting Bridge..." Click="OpenScriptingBridge_OnClick" />
+                    <MenuItem Header="Widget Designer..." Click="OpenWidgetDesigner_OnClick" />
+                </MenuItem>
+                <MenuItem Header="_Help">
+                    <MenuItem Header="About RePhoGE" Click="About_OnClick" />
+                </MenuItem>
+            </Menu>
         </Border>
 
-        <Border Grid.Row="2" Background="#14161D" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,0,0,1">
-            <Grid Margin="12,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Border Grid.Row="2" Background="#14161D"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <ScrollViewer HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Margin="10,0"
+                            VerticalAlignment="Center">
                     <Button Content="OPEN PROJECT" Style="{StaticResource QuietButton}"
-                            Click="OpenProject_OnClick" />
-                    <Button Content="OPEN DREAMCORE SAMPLE" Style="{StaticResource QuietButton}"
-                            Command="{Binding OpenDemoCommand}" />
+                            Padding="9,4" Click="OpenProject_OnClick" />
+                    <Button Content="NEW PROJECT" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Click="CreateProject_OnClick" />
+                    <Button Content="CLOSE PROJECT" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Command="{Binding CloseProjectCommand}" />
+                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
+                    <Button Content="DREAMCORE SAMPLE" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Command="{Binding OpenDemoCommand}" />
+                    <Button Content="SAVE" Style="{StaticResource QuietButton}"
+                            Padding="10,4" Command="{Binding SaveCommand}" />
+                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
+                    <Button Content="START ENGINE" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Click="StartEngine_OnClick" />
+                    <Button Content="RESTART" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Click="RestartEngine_OnClick" />
+                    <Button Content="STOP" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Click="StopEngine_OnClick" />
+                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
+                    <Button Content="VISUAL SCRIPTING" Style="{StaticResource QuietButton}"
+                            Padding="9,4" Click="OpenVisualScripting_OnClick" />
                     <Button Content="SCRIPT BRIDGE" Style="{StaticResource QuietButton}"
-                            Click="OpenScriptingBridge_OnClick" />
+                            Padding="9,4" Click="OpenScriptingBridge_OnClick" />
                     <Button Content="WIDGET DESIGNER" Style="{StaticResource QuietButton}"
-                            Click="OpenWidgetDesigner_OnClick" />
-                    <Border Width="1" Height="20" Background="{StaticResource LineBrush}" Margin="7,0" />
-                    <TextBlock Text="INSPECTOR EDITS THE LOADED .WORLD FILE"
-                               Foreground="{StaticResource TextMutedBrush}" FontSize="8"
-                               VerticalAlignment="Center" />
+                            Padding="9,4" Click="OpenWidgetDesigner_OnClick" />
+                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="9,0" />
+                    <TextBlock Text="{Binding ProjectPath}" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="9" VerticalAlignment="Center" MaxWidth="420"
+                               TextTrimming="CharacterEllipsis" />
                 </StackPanel>
-
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Style="{StaticResource QuietButton}" Padding="13,6" Margin="0,0,5,0"
-                            Command="{Binding SaveCommand}"
-                            ToolTip="Save the active scene or asset (Ctrl+S)">
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="▣" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,7,0" />
-                            <TextBlock Text="SAVE" FontSize="9" FontWeight="SemiBold" />
-                        </StackPanel>
-                    </Button>
-                </StackPanel>
-
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
-                            HorizontalAlignment="Right">
-                    <TextBlock Text="{Binding CurrentFolderFileCount, StringFormat={}{0} FILES}"
-                               Foreground="{StaticResource TextMutedBrush}" FontSize="8"
-                               VerticalAlignment="Center" Margin="0,0,12,0" />
-                    <TextBlock Text="{Binding SceneObjectCount, StringFormat={}{0} WORLD OBJECTS}"
-                               Foreground="{StaticResource TextSecondaryBrush}" FontSize="8"
-                               VerticalAlignment="Center" />
-                </StackPanel>
-            </Grid>
+            </ScrollViewer>
         </Border>
 
         <Grid Grid.Row="3">
@@ -161,7 +171,7 @@
                         Style="{StaticResource EditorTabControl}"
                         ItemContainerStyle="{StaticResource EditorTabItem}">
                 <TabItem Header="SCENE VIEWPORT">
-                    <controls:ViewportPanel />
+                    <controls:ViewportPanel x:Name="SceneViewport" />
                 </TabItem>
             </TabControl>
             <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"
@@ -171,7 +181,7 @@
 
         <Border Grid.Row="4" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
                 BorderThickness="0,1,0,0">
-            <TabControl Style="{StaticResource EditorTabControl}" ItemContainerStyle="{StaticResource EditorTabItem}">
+            <TabControl x:Name="OutputTabs" Style="{StaticResource EditorTabControl}" ItemContainerStyle="{StaticResource EditorTabItem}">
                 <TabItem Header="PROJECT CONTENT">
                     <controls:ContentBrowserPanel />
                 </TabItem>

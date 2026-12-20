@@ -533,6 +533,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
             IsDirty = false;
             _isLoadingScene = false;
+            OnPropertyChanged(nameof(IsSceneOpen));
+            OnPropertyChanged(nameof(SceneFileName));
+            OnPropertyChanged(nameof(ScenePath));
+            OnPropertyChanged(nameof(SceneName));
+            OnPropertyChanged(nameof(SceneObjectCount));
             Status = $"Loaded {Path.GetFileName(path)}";
             AddLog("SCENE", $"Loaded {Path.GetFileName(path)} ({root.Children.Count} objects)", "#5ED6A1");
         }

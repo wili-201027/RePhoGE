@@ -106,6 +106,7 @@ private:
     bool m_running = true;
     std::uint64_t editorParentWindowHandle_ = 0;
     std::string editorPipePath_;
+    std::string editorWorldPath_;
     std::intptr_t editorPipeHandle_ = -1;
     std::string editorPipeBuffer_;
     script::ScriptRuntime scriptRuntime_;
