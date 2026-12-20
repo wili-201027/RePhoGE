@@ -83,5 +83,13 @@ bool WidgetRuntime::setVisible(WidgetHandle h,bool v,std::string* error){Slot* s
 bool WidgetRuntime::setBinding(WidgetHandle h,std::string_view n,std::string_view v,std::string* error){if(!valid(h)||!backend_)return false;std::string m;if(backend_->setBinding(h,n,v,m))return true;if(error)*error=m;return false;}
 bool WidgetRuntime::dispatchEvent(WidgetHandle h,std::string_view n,std::string_view p,std::string* error){if(!valid(h)||!backend_)return false;std::string m;if(backend_->dispatchEvent(h,n,p,m))return true;if(error)*error=m;return false;}
 bool WidgetRuntime::render(WidgetHandle h,WidgetFrame& f,std::string* error){const Slot* s=find(h);if(!s||!backend_||!s->visible)return false;std::string m;if(backend_->render(h,f,m))return true;if(error)*error=m;return false;}
+bool WidgetRuntime::renderComposition(std::uint32_t width,std::uint32_t height,
+                                      WidgetFrame& frame,std::string* error) {
+    if(!backend_) return false;
+    std::string message;
+    if(backend_->renderComposition(width,height,frame,message)) return true;
+    if(error) *error=message;
+    return false;
+}
 std::size_t WidgetRuntime::size() const noexcept{return count_;}
 } // namespace rpge::ui
