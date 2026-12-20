@@ -10,12 +10,17 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <unordered_set>
+#include "core/EntityRegistry.h"
+#include "core/InputSystem.h"
+#include "ui/WidgetRuntime.h"
 
 using EntityID = std::size_t;
 
 struct GLFWwindow;
 class Scene;
 class VulkanRenderer;
+class IGameLayer;
 namespace rpge {
 class ModuleHost;
 }
@@ -37,6 +42,18 @@ public:
     // [GAME-HOOK G-01] Accessors for an external game layer. Valid after init().
     Scene* scene() { return scene_.get(); }
     GLFWwindow* window() const { return window_; }
+    void setGameLayer(std::unique_ptr<IGameLayer> gameLayer);
+    IGameLayer* gameLayer() noexcept { return gameLayer_.get(); }
+    InputSystem& input() noexcept { return inputSystem_; }
+    void configureWidgets(std::unique_ptr<rpge::ui::IWidgetBackend> backend, const rpge::ui::WidgetBackendInfo& info);
+    rpge::ui::WidgetRuntime& widgets() noexcept { return widgetRuntime_; }
+    EntityHandle createEntityHandle() { return entityRegistry_.create(); }
+    bool destroyEntity(EntityHandle handle) { return entityRegistry_.destroy(handle); }
+    bool isAlive(EntityHandle handle) const noexcept { return entityRegistry_.valid(handle); }
+    template<typename T, typename... Args> T& emplaceComponent(EntityHandle handle, Args&&... args) { return entityRegistry_.emplace<T>(handle, std::forward<Args>(args)...); }
+    template<typename T> T* getComponent(EntityHandle handle) noexcept { return entityRegistry_.get<T>(handle); }
+    template<typename T> bool removeComponent(EntityHandle handle) { return entityRegistry_.remove<T>(handle); }
+    EntityRegistry& entities() noexcept { return entityRegistry_; }
 
     EntityID createEntity();
     void destroyEntity(EntityID id);
@@ -69,7 +86,14 @@ private:
     };
 
     bool m_running = true;
-    std::vector<EntityID> m_entities;
+    std::unordered_set<EntityID> m_entities;
+    EntityRegistry entityRegistry_;
+    InputSystem inputSystem_;
+    rpge::ui::WidgetRuntime widgetRuntime_;
+    std::unique_ptr<rpge::ui::IWidgetBackend> pendingWidgetBackend_;
+    rpge::ui::WidgetBackendInfo widgetBackendInfo_;
+    std::unique_ptr<IGameLayer> gameLayer_;
+    bool gameLayerInitialized_ = false;
     std::unordered_map<std::type_index, std::unique_ptr<ComponentStorageBase>>
         m_componentStorages;
     EntityID m_nextEntityID = 0;
@@ -87,8 +111,7 @@ private:
 
 template<typename T, typename... Args>
 void Engine::addComponent(EntityID id, Args&&... args) {
-    if (std::find(m_entities.begin(), m_entities.end(), id) ==
-        m_entities.end()) {
+    if (m_entities.find(id) == m_entities.end()) {
         throw std::out_of_range("Cannot add a component to an unknown entity");
     }
 

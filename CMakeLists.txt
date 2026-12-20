@@ -45,6 +45,9 @@ add_executable(Game3DBase
     src/render/VirtualGeometry.h src/render/VirtualGeometry.cpp
     src/math/Quat.h
     src/core/Reflection.h
+    src/core/EntityRegistry.h
+    src/core/IGameLayer.h
+    src/core/InputSystem.h src/core/InputSystem.cpp
     src/core/ErrorReporter.h src/core/ErrorReporter.cpp
     src/lighting/Light.h src/lighting/SkyLight.h src/lighting/Fog.h src/lighting/Environment.h
     src/world/world.h
@@ -59,6 +62,9 @@ add_executable(Game3DBase
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
+    src/render/RenderExecutionPolicy.h
+    src/ui/WidgetRuntime.h src/ui/WidgetRuntime.cpp
+    src/physics/CollisionQueries.h
 )
 
 add_dependencies(Game3DBase GameShaders)
@@ -74,6 +80,9 @@ add_custom_command(TARGET Game3DBase POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         "$<TARGET_FILE_DIR:Game3DBase>/config/gravity.cfg"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/config/input.cfg"
+        "$<TARGET_FILE_DIR:Game3DBase>/config/input.cfg"
     VERBATIM
 )
 add_custom_command(TARGET Game3DBase POST_BUILD
@@ -209,6 +218,15 @@ foreach(SHADER_TARGET IN LISTS REPHOGE_SHADER_TARGETS)
 endforeach()
 
 if(BUILD_TESTING)
+    add_executable(EntityRegistryTests tests/EntityRegistryTests.cpp)
+    target_include_directories(EntityRegistryTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME EntityRegistryTests COMMAND EntityRegistryTests)
+    add_executable(CollisionQueriesTests tests/CollisionQueriesTests.cpp)
+    target_include_directories(CollisionQueriesTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME CollisionQueriesTests COMMAND CollisionQueriesTests)
+    add_executable(WidgetDocumentTests tests/WidgetDocumentTests.cpp src/ui/WidgetRuntime.cpp)
+    target_include_directories(WidgetDocumentTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME WidgetDocumentTests COMMAND WidgetDocumentTests)
     add_executable(PortalSystemTests
         tests/PortalSystemTests.cpp
         src/Systems/PortalSystem.cpp
@@ -374,6 +392,15 @@ endif()
 
 # [GAME-HOOK G-07] Optional external game project. The game directory defines its own
 # targets and may reuse Game3DBase's sources/definitions (see OrbRush/CMakeLists.txt).
+# Project game code is registered before add_subdirectory so child CMakeLists can call it.
+function(rephoge_add_game_layer)
+    cmake_parse_arguments(RPG "" "FACTORY" "SOURCES" ${ARGN})
+    if(NOT RPG_FACTORY OR NOT RPG_SOURCES)
+        message(FATAL_ERROR "rephoge_add_game_layer requires FACTORY and SOURCES")
+    endif()
+    target_sources(Game3DBase PRIVATE ${RPG_SOURCES})
+    target_compile_definitions(Game3DBase PRIVATE REPHOGE_GAME_LAYER_FACTORY=${RPG_FACTORY})
+endfunction()
 set(REPHOGE_GAME_DIR "" CACHE PATH "Optional external game project directory")
 if(REPHOGE_GAME_DIR)
     add_subdirectory("${REPHOGE_GAME_DIR}" game)

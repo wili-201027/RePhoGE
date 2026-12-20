@@ -1,4 +1,8 @@
 #include "Engine.h"
+#include "core/IGameLayer.h"
+#ifdef REPHOGE_GAME_LAYER_FACTORY
+extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
+#endif
 
 #include "core/ErrorReporter.h"
 #include "scenes/Scene.h"
@@ -70,24 +74,14 @@ void handleGlfwError(int code, const char* description) {
         (description ? description : "no description"));
 }
 
-void handleMouseMove(GLFWwindow* window, double x, double y) {
-    Scene* scene = static_cast<Scene*>(glfwGetWindowUserPointer(window));
-    if (scene) {
-        scene->onMouseMove(x, y);
-    }
-}
-
-void handleMouseScroll(GLFWwindow* window, double, double yOffset) {
-    Scene* scene = static_cast<Scene*>(glfwGetWindowUserPointer(window));
-    if (scene) {
-        scene->onScroll(yOffset);
-    }
-}
 }
 
 Engine::Engine() = default;
 
 Engine::~Engine() {
+    if (gameLayerInitialized_ && gameLayer_) { gameLayer_->onShutdown(); gameLayerInitialized_ = false; }
+    widgetRuntime_.shutdown();
+    inputSystem_.detach();
 #ifdef REPHOGE_BUILD_MODULES
     moduleHost_.reset();
 #endif
@@ -115,9 +109,21 @@ bool Engine::init() {
     ErrorReporter::logInfo("Runtime window created");
     scene_ = std::make_unique<Scene>();
     scene_->setCameraMouseLookEnabled(true);
-    glfwSetWindowUserPointer(window_, scene_.get());
-    glfwSetCursorPosCallback(window_, handleMouseMove);
-    glfwSetScrollCallback(window_, handleMouseScroll);
+    if (pendingWidgetBackend_) {
+        widgetBackendInfo_.nativeWindow = window_;
+        int widgetWidth = 0, widgetHeight = 0;
+        glfwGetFramebufferSize(window_, &widgetWidth, &widgetHeight);
+        widgetBackendInfo_.width = static_cast<std::uint32_t>(std::max(widgetWidth, 0));
+        widgetBackendInfo_.height = static_cast<std::uint32_t>(std::max(widgetHeight, 0));
+        std::string widgetError;
+        if (!widgetRuntime_.initialize(std::move(pendingWidgetBackend_), widgetBackendInfo_, &widgetError))
+            ErrorReporter::logInfo("Widget runtime unavailable: " + widgetError);
+    }
+    inputSystem_.setPointerHandler([this](double x, double y) { if (scene_) scene_->onMouseMove(x, y); });
+    inputSystem_.setScrollHandler([this](double, double y) { if (scene_) scene_->onScroll(y); });
+    inputSystem_.attach(window_);
+    std::string bindingError;
+    if (!inputSystem_.loadBindings("config/input.cfg", &bindingError) && !bindingError.empty()) ErrorReporter::logInfo(bindingError);
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     if (glfwRawMouseMotionSupported()) {
         glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
@@ -136,17 +142,22 @@ bool Engine::init() {
             error.what());
     }
     ErrorReporter::logInfo("Vulkan renderer initialized");
+#ifdef REPHOGE_GAME_LAYER_FACTORY
+    if (!gameLayer_) gameLayer_.reset(REPHOGE_GAME_LAYER_FACTORY());
+#endif
+    if (gameLayer_) { gameLayer_->onInit(*scene_); gameLayerInitialized_ = true; }
     fpsLastUpdate_ = glfwGetTime();
     return true;
 }
 
 void Engine::processInput(double dt) {
     if (!window_ || !scene_) return;
+    inputSystem_.beginFrame();
     glfwPollEvents();
-    if (glfwGetKey(window_, GLFW_KEY_ESCAPE) == GLFW_PRESS) {
-        stop();
-    }
-    scene_->processInput(window_, dt);
+    const InputState& inputState = inputSystem_.state();
+    if (inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
+    if (gameLayer_) gameLayer_->onInput(inputState);
+    scene_->processInput(window_, dt, &inputState);
 }
 
 void Engine::update(double dt) {
@@ -158,6 +169,7 @@ void Engine::update(double dt) {
         moduleHost_->update(dt);
     }
 #endif
+    if (gameLayer_) gameLayer_->onUpdate(*scene_, dt);
 
     constexpr double fixedStep = 1.0 / 60.0;
     constexpr double maxFrameDelta = 0.25;
@@ -167,6 +179,7 @@ void Engine::update(double dt) {
     int substeps = 0;
     while (fixedStepAccumulator_ >= fixedStep && substeps < maxSubsteps) {
         scene_->update(fixedStep);
+        if (gameLayer_) gameLayer_->onFixedUpdate(*scene_, fixedStep);
         fixedStepAccumulator_ -= fixedStep;
         ++substeps;
     }
@@ -191,6 +204,7 @@ void Engine::render() {
         fpsFrameCount_ = 0;
         fpsLastUpdate_ = now;
     }
+    if (gameLayer_) gameLayer_->onRender(*scene_);
     renderer_->draw(
         *scene_, width, height, displayedFps_);
 }
@@ -199,6 +213,14 @@ bool Engine::isRunning() const {
     return m_running && window_ && !glfwWindowShouldClose(window_);
 }
 
+void Engine::setGameLayer(std::unique_ptr<IGameLayer> gameLayer) {
+    if (window_ || scene_) throw std::logic_error("Set the game layer before Engine::init()");
+    gameLayer_ = std::move(gameLayer);
+}
+void Engine::configureWidgets(std::unique_ptr<rpge::ui::IWidgetBackend> backend, const rpge::ui::WidgetBackendInfo& info) {
+    if (window_ || scene_) throw std::logic_error("Configure widgets before Engine::init()");
+    pendingWidgetBackend_ = std::move(backend); widgetBackendInfo_ = info;
+}
 void* Engine::queryModuleService(
     const std::string& name, std::uint32_t minimumVersion) const {
 #ifdef REPHOGE_BUILD_MODULES
@@ -212,14 +234,10 @@ void* Engine::queryModuleService(
 #endif
 }
 
-EntityID Engine::createEntity() {
-    EntityID id = m_nextEntityID++;
-    m_entities.push_back(id);
-    return id;
-}
+EntityID Engine::createEntity() { EntityID id = m_nextEntityID++; m_entities.insert(id); return id; }
 
 void Engine::destroyEntity(EntityID id) {
-    auto it = std::find(m_entities.begin(), m_entities.end(), id);
+    auto it = m_entities.find(id);
     if (it != m_entities.end()) {
         for (auto& storage : m_componentStorages) {
             storage.second->erase(id);
