@@ -4875,8 +4875,10 @@ struct VulkanRenderer::Impl {
 
     void createGeometryBuffers(const Scene& scene) {
         portalLayout = scene.portals;
-        sceneMesh = buildWorldSceneMesh(
-            portalLayout, scene.portalWorld(), scene.lightingWorld());
+        sceneMesh = scene.map() == TestMap::EditorWorld
+            ? MeshData{}
+            : buildWorldSceneMesh(
+                portalLayout, scene.portalWorld(), scene.lightingWorld());
         initializeSurfaceLighting(sceneMesh, portalLayout, surfaceLighting);
         portalBuffer = createVertexBuffer(sceneMesh.portals);
         mirrorBuffer = createVertexBuffer(sceneMesh.mirrors);
@@ -6934,18 +6936,16 @@ struct VulkanRenderer::Impl {
         int fps) {
         if (!initialized || framebufferWidth <= 0 || framebufferHeight <= 0) return;
 
-        const bool resolutionKeyDown =
-            glfwGetKey(window, GLFW_KEY_R) == GLFW_PRESS;
-        const bool taauDebugKeyDown =
-            glfwGetKey(window, GLFW_KEY_F7) == GLFW_PRESS;
+        // Debug and quality switches are driven by editor IPC, not game-window hotkeys.
+        const bool resolutionKeyDown = false;
+        const bool taauDebugKeyDown = false;
         if (taauDebugKeyDown && !taauDebugKeyWasDown) {
             taauDebugMode = (taauDebugMode + 1u) % 3u;
             taauHistoryValid = false;
         }
         taauDebugKeyWasDown = taauDebugKeyDown;
 
-        const bool fxaaToggleKeyDown =
-            glfwGetKey(window, GLFW_KEY_F8) == GLFW_PRESS;
+        const bool fxaaToggleKeyDown = false;
         if (fxaaToggleKeyDown && !fxaaToggleKeyWasDown) {
             fxaaEnabled = !fxaaEnabled;
         }

@@ -94,23 +94,6 @@ add_custom_command(TARGET Game3DBase POST_BUILD
     VERBATIM
 )
 add_custom_command(TARGET Game3DBase POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Demo"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Demo/DREAMCORE.world"
-        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Demo/DREAMCORE.world"
-    VERBATIM
-)
-add_custom_command(TARGET Game3DBase POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Levels/FirstPersonMap.world"
-        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels/FirstPersonMap.world"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Levels/ThirdPersonMap.world"
-        "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Levels/ThirdPersonMap.world"
-    VERBATIM
-)
-add_custom_command(TARGET Game3DBase POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
         "${CMAKE_CURRENT_SOURCE_DIR}/Project/Content/Materials"
         "$<TARGET_FILE_DIR:Game3DBase>/Project/Content/Materials"

@@ -38,13 +38,133 @@ std::filesystem::path projectContentDirectory() {
     return std::filesystem::current_path() / "Project" / "Content";
 #endif
 }
+
+void addMeshTriangle(std::vector<std::uint32_t>& indices,
+                     std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+    indices.push_back(a); indices.push_back(b); indices.push_back(c);
 }
 
-Scene::Scene() {
+void buildEditorShapeMesh(const std::string& type,
+                          std::vector<Vec3>& vertices,
+                          std::vector<std::uint32_t>& indices) {
+    constexpr double pi = 3.14159265358979323846;
+    vertices.clear();
+    indices.clear();
+    if (type == "TriangularPrism" || type == "Prism") {
+        const int sides = type == "TriangularPrism" ? 3 : 6;
+        for (int layer = 0; layer < 2; ++layer) {
+            const double y = layer == 0 ? -0.5 : 0.5;
+            for (int i = 0; i < sides; ++i) {
+                const double angle = 2.0 * pi * i / sides + pi / 6.0;
+                vertices.emplace_back(0.5 * std::cos(angle), y,
+                                      0.5 * std::sin(angle));
+            }
+        }
+        const auto capCenter = static_cast<std::uint32_t>(vertices.size());
+        vertices.emplace_back(0.0, -0.5, 0.0);
+        const auto topCenter = static_cast<std::uint32_t>(vertices.size());
+        vertices.emplace_back(0.0, 0.5, 0.0);
+        for (int i = 0; i < sides; ++i) {
+            const int next = (i + 1) % sides;
+            addMeshTriangle(indices, capCenter, static_cast<std::uint32_t>(next),
+                            static_cast<std::uint32_t>(i));
+            addMeshTriangle(indices, topCenter,
+                            static_cast<std::uint32_t>(sides + i),
+                            static_cast<std::uint32_t>(sides + next));
+            addMeshTriangle(indices, static_cast<std::uint32_t>(i),
+                            static_cast<std::uint32_t>(next),
+                            static_cast<std::uint32_t>(sides + next));
+            addMeshTriangle(indices, static_cast<std::uint32_t>(i),
+                            static_cast<std::uint32_t>(sides + next),
+                            static_cast<std::uint32_t>(sides + i));
+        }
+    } else if (type == "Pyramid") {
+        vertices = {{-0.5,-0.5,-0.5}, {0.5,-0.5,-0.5},
+                    {0.5,-0.5,0.5}, {-0.5,-0.5,0.5}, {0.0,0.5,0.0}};
+        addMeshTriangle(indices, 0, 2, 1);
+        addMeshTriangle(indices, 0, 3, 2);
+        for (std::uint32_t i = 0; i < 4; ++i)
+            addMeshTriangle(indices, i, (i + 1) % 4, 4);
+    } else if (type == "Wedge") {
+        vertices = {{-0.5,-0.5,-0.5}, {0.5,-0.5,-0.5},
+                    {-0.5,0.5,-0.5}, {-0.5,-0.5,0.5},
+                    {0.5,-0.5,0.5}, {-0.5,0.5,0.5}};
+        const std::uint32_t faces[][3] = {
+            {0,2,1},{3,4,5},{0,1,4},{0,4,3},
+            {0,3,5},{0,5,2},{1,2,5},{1,5,4}
+        };
+        for (const auto& face : faces)
+            addMeshTriangle(indices, face[0], face[1], face[2]);
+    } else if (type == "Torus") {
+        constexpr int majorSegments = 24, minorSegments = 12;
+        for (int major = 0; major < majorSegments; ++major) {
+            const double u = 2.0 * pi * major / majorSegments;
+            for (int minor = 0; minor < minorSegments; ++minor) {
+                const double v = 2.0 * pi * minor / minorSegments;
+                const double ring = 0.34 + 0.16 * std::cos(v);
+                vertices.emplace_back(ring * std::cos(u), 0.16 * std::sin(v),
+                                      ring * std::sin(u));
+            }
+        }
+        for (int major = 0; major < majorSegments; ++major) {
+            for (int minor = 0; minor < minorSegments; ++minor) {
+                const auto a = static_cast<std::uint32_t>(major * minorSegments + minor);
+                const auto b = static_cast<std::uint32_t>(
+                    ((major + 1) % majorSegments) * minorSegments + minor);
+                const auto c = static_cast<std::uint32_t>(
+                    ((major + 1) % majorSegments) * minorSegments +
+                    (minor + 1) % minorSegments);
+                const auto d = static_cast<std::uint32_t>(
+                    major * minorSegments + (minor + 1) % minorSegments);
+                addMeshTriangle(indices, a, b, c);
+                addMeshTriangle(indices, a, c, d);
+            }
+        }
+    } else if (type == "Capsule") {
+        constexpr int rings = 20, segments = 16;
+        constexpr double radius = 0.25;
+        for (int ring = 0; ring <= rings; ++ring) {
+            const double y = -0.5 + static_cast<double>(ring) / rings;
+            const double capOffset = std::max(0.0, std::abs(y) - 0.25);
+            const double r = std::sqrt(std::max(
+                0.0, radius * radius - capOffset * capOffset));
+            for (int segment = 0; segment < segments; ++segment) {
+                const double angle = 2.0 * pi * segment / segments;
+                vertices.emplace_back(r * std::cos(angle), y,
+                                      r * std::sin(angle));
+            }
+        }
+        for (int ring = 0; ring < rings; ++ring) {
+            for (int segment = 0; segment < segments; ++segment) {
+                const auto a = static_cast<std::uint32_t>(ring * segments + segment);
+                const auto b = static_cast<std::uint32_t>(
+                    ring * segments + (segment + 1) % segments);
+                const auto c = static_cast<std::uint32_t>(
+                    (ring + 1) * segments + (segment + 1) % segments);
+                const auto d = static_cast<std::uint32_t>((ring + 1) * segments + segment);
+                addMeshTriangle(indices, a, b, c);
+                addMeshTriangle(indices, a, c, d);
+            }
+        }
+    } else if (type == "Octahedron") {
+        vertices = {{0,0.5,0}, {0,-0.5,0}, {-0.5,0,0},
+                    {0.5,0,0}, {0,0,-0.5}, {0,0,0.5}};
+        const std::uint32_t faces[][3] = {
+            {0,2,4},{0,4,3},{0,3,5},{0,5,2},
+            {1,4,2},{1,3,4},{1,5,3},{1,2,5}
+        };
+        for (const auto& face : faces)
+            addMeshTriangle(indices, face[0], face[1], face[2]);
+    }
+}
+}
+
+Scene::Scene(bool editorMode) {
     gravityConfig.load(TFFSEL_GRAVITY_CONFIG);
     cameraUp_ = gravityConfig.up();
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
-    buildEnvironments();
+    if (!editorMode) buildEnvironments();
+    else map_ = TestMap::EditorWorld;
     physics.gravity = gravityConfig.acceleration();
 
     anim::Transform childBind;
@@ -229,6 +349,17 @@ bool Scene::saveEditorWorld() const {
         const_cast<World&>(*editorWorld_).save(editorWorldPath_);
 }
 
+std::string Scene::editorVisualScriptPath() const {
+    if (!editorWorld_ || editorWorldPath_.empty() ||
+        editorWorld_->visualScript.empty())
+        return {};
+    const std::filesystem::path relative =
+        std::filesystem::u8path(editorWorld_->visualScript);
+    if (relative.is_absolute()) return {};
+    return (std::filesystem::u8path(editorWorldPath_).parent_path() /
+            relative).lexically_normal().string();
+}
+
 std::size_t Scene::editorObjectCount() const {
     return editorWorld_ ? editorWorld_->objects().size() : 0;
 }
@@ -310,6 +441,20 @@ void Scene::rebuildEditorSceneView() {
                       static_cast<float>(tint.y),
                       static_cast<float>(tint.z)};
         prop.room = object.room;
+        if (object.type == "Sphere") {
+            prop.primitive = DynamicPrimitive::Sphere;
+        } else if (object.type == "Cylinder") {
+            prop.primitive = DynamicPrimitive::Cylinder;
+        } else if (object.type == "Cone") {
+            prop.primitive = DynamicPrimitive::Cone;
+        } else if (object.type == "Prism" || object.type == "TriangularPrism" ||
+                   object.type == "Pyramid" || object.type == "Wedge" ||
+                   object.type == "Torus" || object.type == "Capsule" ||
+                   object.type == "Octahedron") {
+            prop.primitive = DynamicPrimitive::Mesh;
+            buildEditorShapeMesh(object.type, prop.meshVertices, prop.meshIndices);
+            prop.geometryRevision = editorWorldRevision_ + 1;
+        }
         prop.orientation = Quat::fromAxisAngle(
             Vec3(0.0, 1.0, 0.0),
             object.yaw * 3.14159265358979323846 / 180.0);
@@ -359,8 +504,9 @@ void Scene::cycleChamberFog() {
 }
 
 void Scene::update(double dt) {
-    simulationTime_ += dt;
     rebuildEditorSceneView();
+    if (previewOnly_) return;
+    simulationTime_ += dt;
     if (map_ == TestMap::OpenLighting && !editorWorld_) {
         physicsShowcase_.step(dt);
     }
@@ -450,38 +596,8 @@ Portal Scene::mirrorSurface() const {
 void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputState) {
     if (inputHook_) inputHook_(window, dt);
     const auto keyDown = [&](int key) { return inputState ? inputState->isKeyDown(key) : glfwGetKey(window, key) == GLFW_PRESS; };
-    const bool helpKeyDown = keyDown(GLFW_KEY_F1);
-    if (helpKeyDown && !helpKeyWasDown_) {
-        helpVisible_ = !helpVisible_;
-    }
-    helpKeyWasDown_ = helpKeyDown;
-    const bool mapOneKeyDown = map_ != TestMap::EditorWorld && keyDown(GLFW_KEY_1);
-    if (mapOneKeyDown && !mapOneKeyWasDown_) {
-        setMap(TestMap::PortalRooms);
-    }
-    mapOneKeyWasDown_ = mapOneKeyDown;
-    const bool particlesKeyDown = keyDown(GLFW_KEY_P);
-    if (particlesKeyDown && !particlesKeyWasDown_) {
-        particlesEnabled_ = !particlesEnabled_;
-    }
-    particlesKeyWasDown_ = particlesKeyDown;
-    const bool mapTwoKeyDown = map_ != TestMap::EditorWorld && keyDown(GLFW_KEY_2);
-    if (mapTwoKeyDown && !mapTwoKeyWasDown_) {
-        setMap(TestMap::OpenLighting);
-    }
-    mapTwoKeyWasDown_ = mapTwoKeyDown;
-    const bool fogKeyDown = keyDown(GLFW_KEY_F);
-    if (fogKeyDown && !fogKeyWasDown_) {
-        cycleChamberFog();
-    }
-    fogKeyWasDown_ = fogKeyDown;
-    const double exposureStep = std::min(std::max(dt, 0.0), 0.05) * 0.75;
-    if (keyDown(GLFW_KEY_LEFT_BRACKET)) {
-        exposure_ = std::max(0.1, exposure_ - exposureStep);
-    }
-    if (keyDown(GLFW_KEY_RIGHT_BRACKET)) {
-        exposure_ = std::min(4.0, exposure_ + exposureStep);
-    }
+    // Gameplay/debug toggles are intentionally controlled by the editor now.
+    // This input path is limited to viewport navigation and camera look.
 
     constexpr double mouseSensitivity = 0.0025;
     cameraRotation_ = cameraApplyLook(
@@ -536,8 +652,8 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
         (basis.forward.z * forwardInput + basis.right.z * rightInput +
          gravityConfig.up().z * verticalInput) * speed;
 
-    if (editorWorld_) {
-        // Editor navigation is free-fly: do not clamp the camera to a demo room.
+    if (map_ == TestMap::EditorWorld) {
+        // The viewport owns navigation; preview worlds are never clamped to demo rooms.
         return;
     }
     if (map_ == TestMap::OpenLighting) {
@@ -645,7 +761,8 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
 }
 
 const char* Scene::zoneName() const {
-    if (editorWorld_) return "EDITOR SCENE";
+    if (map_ == TestMap::EditorWorld)
+        return editorWorld_ ? "EDITOR SCENE" : "EMPTY PREVIEW";
     if (map_ == TestMap::OpenLighting) {
         if (editorEnvironment_) {
             return cameraPosition_.x >= 100.0 ? "DREAMCORE FOG" : "DREAMCORE";
@@ -687,9 +804,16 @@ const char* Scene::debugViewName() const {
 void Scene::setMap(TestMap map) {
     if (map_ == map) return;
     map_ = map;
+    if (map_ == TestMap::EditorWorld && !editorWorld_) {
+        movingProps_.clear();
+        movingLights_.clear();
+        editorEnvironment_ = nullptr;
+    }
     cameraPosition_ = map_ == TestMap::OpenLighting
         ? Vec3(80.0, 1.6, 8.0)
-        : Vec3(0.0, 1.6, 3.0);
+        : map_ == TestMap::EditorWorld
+            ? Vec3(0.0, 2.2, 8.0)
+            : Vec3(0.0, 1.6, 3.0);
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
     firstMouseSample_ = true;
     pendingMouseDeltaX_ = 0.0;
@@ -697,19 +821,13 @@ void Scene::setMap(TestMap map) {
 }
 
 void Scene::onScroll(double yOffset) {
-    if (!cameraMouseLookEnabled_) return;
-    scrollRemainder_ += yOffset;
-    constexpr int viewCount = 7;
-    int current = static_cast<int>(debugView_);
-    while (scrollRemainder_ >= 1.0) {
-        current = (current + 1) % viewCount;
-        scrollRemainder_ -= 1.0;
-    }
-    while (scrollRemainder_ <= -1.0) {
-        current = (current + viewCount - 1) % viewCount;
-        scrollRemainder_ += 1.0;
-    }
-    debugView_ = static_cast<RenderDebugView>(current);
+    if (!cameraMouseLookEnabled_ || !std::isfinite(yOffset)) return;
+    const Vec3 forward = cameraRotation_.forward();
+    const double distance = std::clamp(yOffset, -10.0, 10.0) * 0.75;
+    cameraPosition_ = Vec3(
+        cameraPosition_.x + forward.x * distance,
+        cameraPosition_.y + forward.y * distance,
+        cameraPosition_.z + forward.z * distance);
 }
 
 void Scene::onMouseMove(double x, double y) {

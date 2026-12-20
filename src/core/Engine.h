@@ -37,6 +37,7 @@ public:
     ~Engine();
 
     bool init();
+    bool loadWorldFile(const std::string& path, bool previewOnly = false);
     void configureEditorHost(std::uint64_t parentWindowHandle,
                              const std::string& pipePath);
     void processInput(double dt);
@@ -111,6 +112,8 @@ private:
     std::string editorPipeBuffer_;
     script::ScriptRuntime scriptRuntime_;
     bool editorScriptLoaded_ = false;
+    bool editorScriptStarted_ = false;
+    bool editorPreviewOnly_ = true;
     std::uint64_t scriptObjectCounter_ = 1;
 
     bool connectEditorPipe();

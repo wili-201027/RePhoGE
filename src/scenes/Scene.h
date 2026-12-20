@@ -101,7 +101,7 @@ public:
     void setGameHud(std::vector<std::string> lines) { gameHud_ = std::move(lines); }
     const std::vector<std::string>& gameHud() const { return gameHud_; }
 
-    Scene();
+    explicit Scene(bool editorMode = false);
     void update(double dt);
 
     // Live editor world. The renderer consumes the same props/lights and
@@ -110,6 +110,10 @@ public:
     bool unloadEditorWorld();
     bool saveEditorWorld() const;
     bool hasEditorWorld() const noexcept { return editorWorld_ != nullptr; }
+    std::string editorVisualScriptPath() const;
+    void setPreviewOnly(bool enabled) noexcept { previewOnly_ = enabled; }
+    bool previewOnly() const noexcept { return previewOnly_; }
+    void setDebugView(RenderDebugView view) noexcept { debugView_ = view; }
     std::size_t editorObjectCount() const;
     std::string editorObjectNameAt(std::size_t index) const;
     bool setEditorObjectProperty(const std::string& objectName,
@@ -179,16 +183,20 @@ public:
         return environment(map_);
     }
     const lighting::Environment& environment(TestMap map) const {
-        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
-            editorEnvironment_)
+        if (map == TestMap::EditorWorld ||
+            (map == TestMap::OpenLighting && map_ == TestMap::EditorWorld))
+            return editorEnvironment_ ? *editorEnvironment_ : emptyEnvironment_;
+        if (map == TestMap::OpenLighting && editorEnvironment_ && map_ == TestMap::OpenLighting)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment
             : portalWorld_.environment;
     }
     lighting::Environment& editableEnvironment(TestMap map) {
-        if ((map == TestMap::OpenLighting || map == TestMap::EditorWorld) &&
-            editorEnvironment_)
+        if (map == TestMap::EditorWorld ||
+            (map == TestMap::OpenLighting && map_ == TestMap::EditorWorld))
+            return editorEnvironment_ ? *editorEnvironment_ : emptyEnvironment_;
+        if (map == TestMap::OpenLighting && editorEnvironment_ && map_ == TestMap::OpenLighting)
             return *editorEnvironment_;
         return map == TestMap::OpenLighting
             ? lightingWorld_.environment
@@ -264,6 +272,8 @@ private:
     std::string selectedEditorObject_;
     std::uint64_t editorWorldRevision_ = 0;
     lighting::Environment* editorEnvironment_ = nullptr;
+    lighting::Environment emptyEnvironment_;
+    bool previewOnly_ = false;
 
     void rebuildEditorSceneView();
     lighting::FogVolume* chamberFog_ = nullptr;

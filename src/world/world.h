@@ -126,11 +126,15 @@ public:
 
     lighting::Environment environment;
     std::string name = "Untitled";
+    // Relative path to the world-owned visual script (normally Scripts/<world>.vs).
+    std::string visualScript;
 
     // ---- discovery (for "Add object" menus) -------------------------------
     static std::vector<std::string> creatableClasses() {
         return {"SunLight", "PointLight", "SpotLight", "SkyDomeLight", "CubemapSkyLight",
-                "FogVolume", "Cube", "Plane", "MovingCube", "MovingLight", "Mirror", "Glass"};
+                "FogVolume", "Cube", "Plane", "MovingCube", "MovingLight", "Mirror", "Glass",
+                "Sphere", "Cylinder", "Cone", "Prism", "TriangularPrism", "Pyramid",
+                "Wedge", "Torus", "Capsule", "Octahedron"};
     }
 
     // ---- creation / removal -----------------------------------------------
@@ -223,6 +227,7 @@ public:
     // ---- serialization (plain text, diff friendly) ---------------------------
     void serialize(std::ostream& out) {
         out << "RePhoGE-World 1\n[World]\nname=" << name << "\nskyRoomMask=" << environment.skyRoomMask() << "\n";
+        if (!visualScript.empty()) out << "visualScript=" << visualScript << "\n";
         const auto dump = [&](Reflectable& object) {
             out << "\n[" << object.className() << "]\n";
             for (const Property& p : object.properties()) {
@@ -246,6 +251,7 @@ public:
         if (!std::getline(in, line) || line != "RePhoGE-World 1") return false;
         lighting::Environment loaded;
         std::string worldName = name;
+        std::string worldVisualScript;
         std::uint32_t mask = 0xFFFFFFFFu;
         Reflectable* current = nullptr;
         std::string section;
@@ -280,7 +286,10 @@ public:
             const std::string key = line.substr(0, eq), value = line.substr(eq + 1);
             if (section == "World") {
                 if (key == "name") worldName = value;
-                else if (key == "skyRoomMask") {
+                else if (key == "visualScript") {
+                    if (value.find_first_of("\\r\\n\\t") != std::string::npos) return false;
+                    worldVisualScript = value;
+                } else if (key == "skyRoomMask") {
                     std::istringstream parser(value);
                     std::uint64_t parsed = 0;
                     if (!(parser >> parsed) || parsed > 0xFFFFFFFFu) return false;
@@ -305,6 +314,7 @@ public:
         environment = std::move(loaded);
         geometry_ = std::move(loadedGeometry);
         name = worldName;
+        visualScript = worldVisualScript;
         touch();
         return true;
     }
@@ -346,7 +356,10 @@ private:
     static bool isGeometryClass(const std::string& className) {
         return className == "Cube" || className == "Plane" ||
             className == "MovingCube" || className == "MovingLight" || className == "Mirror" ||
-            className == "Glass";
+            className == "Glass" || className == "Sphere" || className == "Cylinder" ||
+            className == "Cone" || className == "Prism" || className == "TriangularPrism" ||
+            className == "Pyramid" || className == "Wedge" || className == "Torus" ||
+            className == "Capsule" || className == "Octahedron";
     }
     std::uint32_t skyMaskOrAll() const {
         return environment.skyRoomMask() ? environment.skyRoomMask() : 0xFFFFFFFFu;
