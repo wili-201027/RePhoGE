@@ -590,6 +590,15 @@ Portal Scene::mirrorSurface() const {
         return mirror;
     }
 
+    // EditorWorld is intentionally constructed without the portal-room demo.
+    // A zero-area surface is the renderer's explicit "no mirror" state.
+    if (map_ == TestMap::EditorWorld) {
+        Portal absent;
+        absent.halfWidth = 0.0;
+        absent.halfHeight = 0.0;
+        return absent;
+    }
+
     throw std::runtime_error("Portal-room world has no Mirror object.");
 }
 

@@ -35,6 +35,12 @@ int main() {
     assert(scene.map() == TestMap::PortalRooms);
     assert(scene.cameraPosition().x == 0.0);
 
+    scene.setMap(TestMap::EditorWorld);
+    const Portal absentEditorMirror = scene.mirrorSurface();
+    assert(absentEditorMirror.halfWidth == 0.0);
+    assert(absentEditorMirror.halfHeight == 0.0);
+    scene.setMap(TestMap::PortalRooms);
+
     const auto distanceSquared = [](const Vec3& lhs, const Vec3& rhs) {
         const double dx = lhs.x - rhs.x;
         const double dy = lhs.y - rhs.y;
