@@ -86,6 +86,7 @@ add_executable(Game3DBase
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
     src/render/RenderExecutionPolicy.h
+    src/render/RenderGraph.h src/render/RenderGraph.cpp
     src/render/DynamicVirtualGeometry.h
     src/runtime/RuntimeSystems.h
     src/physics/SpatialCollisionWorld.h
@@ -378,6 +379,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
     )
     add_test(NAME PhysicsEngineTests COMMAND PhysicsEngineTests)
+
+    add_executable(RenderGraphTests tests/RenderGraphTests.cpp src/render/RenderGraph.cpp)
+    target_include_directories(RenderGraphTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RenderGraphTests COMMAND RenderGraphTests)
 
     add_executable(WorkerPoolTests tests/WorkerPoolTests.cpp)
     target_include_directories(WorkerPoolTests PRIVATE
