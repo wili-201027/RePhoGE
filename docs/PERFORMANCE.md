@@ -39,6 +39,17 @@ does not replace profiling, and it does not guarantee a frame-rate increase.
 No `-march=native` or vendor-specific instruction set is enabled by default;
 the shipped binary must preserve the engine's portable CPU fallbacks.
 
+## HTML widget transport
+
+The WPF host currently samples each visible WebView2 surface at 10 Hz. Before
+creating the Base64 payload, it hashes the converted RGBA frame and skips the
+bridge message when the image is byte-identical to the last successfully sent
+frame. This avoids repeated Base64 allocations, JSON framing, local IPC traffic,
+and runtime Base64 decoding for static widgets. The capture and PNG conversion
+still happen, so this is a transport optimization rather than a GPU capture
+optimization. A shared GPU texture / zero-copy path would require a separate
+cross-process and cross-API resource-lifetime design.
+
 ## Optimization rules
 
 - Keep expensive work out of the steady-state frame loop. Avoid device-wide
