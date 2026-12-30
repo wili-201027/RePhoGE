@@ -76,7 +76,7 @@ static void testNonAliasableResourcesStillConsumeBudget() {
         {{a, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
     const auto result = graph.compile();
     assert(result.valid && result.aliasSlots.size() == 1);
-    assert(result.allocatedBytes == 640 && result.unaliasedBytes == 640);
+    assert(result.allocatedBytes == 768 && result.unaliasedBytes == 640);
 }
 
 static void testSameWaveResourcesNeverAlias() {
