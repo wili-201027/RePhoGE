@@ -163,8 +163,8 @@ public:
         return count;
     }
 
-    static MaterialBindingPath selectBindingPath(
-        const ExecutionPlan& plan) noexcept {
+    static rephoge::render::MaterialBindingPath selectBindingPath(
+        const rephoge::render::ExecutionPlan& plan) noexcept {
         return plan.materialBinding;
     }
 
