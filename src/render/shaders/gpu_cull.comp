@@ -1,0 +1,84 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct CullSection {
+    vec4 minimum;
+    vec4 maximum;
+    uvec4 metadata; // vertexCount, firstVertex, room, reserved
+};
+
+struct DrawCommand {
+    uint vertexCount;
+    uint instanceCount;
+    uint firstVertex;
+    uint firstInstance;
+};
+
+layout(std430, set = 0, binding = 0) readonly buffer SectionBuffer {
+    CullSection sections[];
+};
+
+layout(std430, set = 0, binding = 1) writeonly buffer DrawBuffer {
+    DrawCommand commands[];
+};
+
+layout(push_constant) uniform CullPushConstants {
+    mat4 viewProjection;
+    uint sectionCount;
+} pc;
+
+vec4 matrixRow(mat4 matrix, int row) {
+    return vec4(
+        matrix[0][row],
+        matrix[1][row],
+        matrix[2][row],
+        matrix[3][row]
+    );
+}
+
+bool outsidePlane(vec4 plane, vec3 minimum, vec3 maximum) {
+    vec3 positiveVertex = mix(
+        minimum,
+        maximum,
+        greaterThanEqual(plane.xyz, vec3(0.0))
+    );
+    // A small conservative slack reduces false rejection caused by temporal jitter.
+    return dot(plane.xyz, positiveVertex) + plane.w < -0.015;
+}
+
+bool visibleInFrustum(CullSection section) {
+    vec4 row0 = matrixRow(pc.viewProjection, 0);
+    vec4 row1 = matrixRow(pc.viewProjection, 1);
+    vec4 row2 = matrixRow(pc.viewProjection, 2);
+    vec4 row3 = matrixRow(pc.viewProjection, 3);
+
+    vec4 planes[6] = vec4[](
+        row3 + row0, // left
+        row3 - row0, // right
+        row3 + row1, // bottom
+        row3 - row1, // top
+        row2,        // Vulkan near plane: z >= 0
+        row3 - row2  // far plane
+    );
+
+    for (int i = 0; i < 6; ++i) {
+        if (outsidePlane(planes[i], section.minimum.xyz, section.maximum.xyz))
+            return false;
+    }
+    return true;
+}
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= pc.sectionCount)
+        return;
+
+    const CullSection section = sections[index];
+    const bool visible = visibleInFrustum(section);
+
+    commands[index].vertexCount = section.metadata.x;
+    commands[index].instanceCount = visible ? 1u : 0u;
+    commands[index].firstVertex = section.metadata.y;
+    commands[index].firstInstance = 0u;
+}

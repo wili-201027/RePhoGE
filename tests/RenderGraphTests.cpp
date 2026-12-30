@@ -1,12 +1,11 @@
 #include "render/RenderGraph.h"
-
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include <cassert>
 #include <iostream>
-
 using namespace rpge::render;
+
 static GraphResourceDesc resource(std::uint64_t size, std::uint64_t aliasClass = 7) {
     GraphResourceDesc d;
     d.kind = GraphResourceKind::Image;
@@ -37,11 +36,11 @@ static void testHazardsAndQueueTransfer() {
     assert(result.valid && result.passOrder.size() == 3);
     assert(result.parallelWaves.size() == 3);
     bool transfer = false;
-    for (const auto& b : result.barriers) transfer |= b.queueOwnershipTransfer;
+    for (const auto& barrier : result.barriers) transfer |= barrier.queueOwnershipTransfer;
     assert(transfer);
 }
 
-static void testAliasLifetimes() {
+static void testAliasing() {
     RenderGraph graph;
     auto a = graph.createResource("a", resource(1024));
     auto b = graph.createResource("b", resource(2048));
@@ -50,9 +49,8 @@ static void testAliasLifetimes() {
     graph.addPass({"writeA", GraphQueue::Graphics, {{a, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
     graph.addPass({"readA", GraphQueue::Graphics, {{a, GraphAccess::Read, GraphUsage::Sampled}}, {}});
     graph.addPass({"writeB", GraphQueue::Graphics, {{b, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
-    graph.addPass({"readBWriteC", GraphQueue::Graphics, {
-        {b, GraphAccess::Read, GraphUsage::Sampled},
-        {c, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
+    graph.addPass({"readB", GraphQueue::Graphics, {{b, GraphAccess::Read, GraphUsage::Sampled}}, {}});
+    graph.addPass({"writeC", GraphQueue::Graphics, {{c, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
     graph.addPass({"readC", GraphQueue::Graphics, {{c, GraphAccess::Read, GraphUsage::Sampled}}, {}});
     graph.addPass({"writeExternal", GraphQueue::Graphics, {{external, GraphAccess::Write, GraphUsage::Present}}, {}});
     const auto result = graph.compile();
@@ -69,64 +67,93 @@ static void testAliasLifetimes() {
     assert(aliasBarrier);
 }
 
+static void testNonAliasableResourcesStillConsumeBudget() {
+    RenderGraph graph;
+    auto d = resource(640);
+    d.aliasable = false;
+    auto a = graph.createResource("pinned", d);
+    graph.addPass({"write", GraphQueue::Graphics,
+        {{a, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
+    const auto result = graph.compile();
+    assert(result.valid && result.aliasSlots.size() == 1);
+    assert(result.allocatedBytes == 640 && result.unaliasedBytes == 640);
+}
+
 static void testSameWaveResourcesNeverAlias() {
     RenderGraph graph;
-    auto a = graph.createResource("a", resource(256));
+    auto aDesc = resource(256);
+    aDesc.concurrentQueueSharing = true;
+    auto a = graph.createResource("a", aDesc);
     auto b = graph.createResource("b", resource(256));
-    auto c = graph.importResource("c", resource(256));
     graph.addPass({"writeBoth", GraphQueue::Graphics, {
         {a, GraphAccess::Write, GraphUsage::ColorAttachment},
         {b, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
     graph.addPass({"readA", GraphQueue::Graphics, {{a, GraphAccess::Read, GraphUsage::Sampled}}, {}});
     graph.addPass({"readB", GraphQueue::Graphics, {{b, GraphAccess::Read, GraphUsage::Sampled}}, {}});
-    graph.addPass({"consume", GraphQueue::Graphics, {{c, GraphAccess::Write, GraphUsage::Present}}, {}});
     const auto result = graph.compile();
     assert(result.valid && result.aliasSlots.size() == 2);
 }
 
-static void testParallelWavesAcrossQueues() {
+static void testConcurrentReadersOnConcurrentResource() {
     RenderGraph graph;
-    auto input = graph.importResource("input", resource(256));
-    auto a = graph.createResource("a", resource(256));
-    auto b = graph.createResource("b", resource(256));
+    auto desc = resource(256);
+    desc.concurrentQueueSharing = true;
+    auto input = graph.importResource("input", desc);
+    auto aDesc = resource(256);
+    aDesc.concurrentQueueSharing = true;
+    auto bDesc = resource(256);
+    bDesc.concurrentQueueSharing = true;
+    auto a = graph.createResource("a", aDesc);
+    auto b = graph.createResource("b", bDesc);
     auto output = graph.createResource("output", resource(256));
     graph.addPass({"branchA", GraphQueue::Compute,
         {{input, GraphAccess::Read, GraphUsage::Sampled},
          {a, GraphAccess::Write, GraphUsage::Storage}}, {}});
-    graph.addPass({"branchB", GraphQueue::Transfer,
-        {{input, GraphAccess::Read, GraphUsage::TransferSource},
-         {b, GraphAccess::Write, GraphUsage::TransferDestination}}, {}});
+    graph.addPass({"branchB", GraphQueue::Graphics,
+        {{input, GraphAccess::Read, GraphUsage::Sampled},
+         {b, GraphAccess::Write, GraphUsage::Storage}}, {}});
     graph.addPass({"join", GraphQueue::Graphics,
         {{a, GraphAccess::Read, GraphUsage::Sampled},
          {b, GraphAccess::Read, GraphUsage::Sampled},
          {output, GraphAccess::Write, GraphUsage::ColorAttachment}}, {}});
     GraphCompileOptions options;
-    options.queueFamilies.compute = 1; options.queueFamilies.transfer = 2;
+    options.queueFamilies.compute = 1; options.queueFamilies.graphics = 0;
     const auto result = graph.compile(options);
     assert(result.valid && result.parallelWaves.size() == 2);
-    assert(result.parallelWaves[0].size() == 2);
+    assert(result.parallelWaves.front().size() == 2);
+    bool crossQueueDependency = false;
+    bool ownershipTransfer = false;
+    for (const auto& barrier : result.barriers) {
+        crossQueueDependency |= barrier.crossQueueDependency;
+        ownershipTransfer |= barrier.queueOwnershipTransfer;
+    }
+    assert(crossQueueDependency && !ownershipTransfer);
 }
 
 static void testInvalidReadAndCycles() {
     RenderGraph graph;
     auto temp = graph.createResource("temp", resource(256));
-    graph.addPass({"illegalRead", GraphQueue::Graphics, {{temp, GraphAccess::Read, GraphUsage::Sampled}}, {}});
+    graph.addPass({"illegalRead", GraphQueue::Graphics,
+        {{temp, GraphAccess::Read, GraphUsage::Sampled}}, {}});
     const auto invalid = graph.compile();
     assert(!invalid.valid && invalid.error.find("before first write") != std::string::npos);
 
     RenderGraph cyclic;
     auto imported = cyclic.importResource("imported", resource(256));
-    cyclic.addPass({"first", GraphQueue::Graphics, {{imported, GraphAccess::Read, GraphUsage::Sampled}}, {1}});
-    cyclic.addPass({"second", GraphQueue::Compute, {{imported, GraphAccess::Read, GraphUsage::Sampled}}, {0}});
+    cyclic.addPass({"first", GraphQueue::Graphics,
+        {{imported, GraphAccess::Read, GraphUsage::Sampled}}, {1}});
+    cyclic.addPass({"second", GraphQueue::Compute,
+        {{imported, GraphAccess::Read, GraphUsage::Sampled}}, {0}});
     const auto cycle = cyclic.compile();
     assert(!cycle.valid && cycle.error.find("cycle") != std::string::npos);
 }
 
 int main() {
     testHazardsAndQueueTransfer();
-    testAliasLifetimes();
+    testAliasing();
     testSameWaveResourcesNeverAlias();
-    testParallelWavesAcrossQueues();
+    testNonAliasableResourcesStillConsumeBudget();
+    testConcurrentReadersOnConcurrentResource();
     testInvalidReadAndCycles();
     std::cout << "RenderGraphTests OK\n";
 }

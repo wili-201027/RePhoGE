@@ -10,6 +10,7 @@ namespace rpge::render {
 namespace {
 bool reads(GraphAccess a) noexcept { return a == GraphAccess::Read || a == GraphAccess::ReadWrite; }
 bool writes(GraphAccess a) noexcept { return a == GraphAccess::Write || a == GraphAccess::ReadWrite; }
+std::size_t queueIndex(GraphQueue q) noexcept { return static_cast<std::size_t>(q); }
 std::uint32_t family(GraphQueue q, const GraphQueueFamilies& f) noexcept {
     switch (q) {
     case GraphQueue::Graphics: return f.graphics;
@@ -53,6 +54,8 @@ GraphResourceId RenderGraph::createResource(std::string name, const GraphResourc
 GraphResourceId RenderGraph::importResource(std::string name, const GraphResourceDesc& input) {
     if (name.empty()) throw std::invalid_argument("RenderGraph imported resource name is empty");
     if (resources_.size() >= InvalidGraphId) throw std::length_error("RenderGraph resource ID space exhausted");
+    if (input.sizeBytes == 0 || input.alignment == 0 || input.memoryTypeBits == 0)
+        throw std::invalid_argument("Invalid imported RenderGraph resource requirements: " + name);
     if (std::any_of(resources_.begin(), resources_.end(),
         [&name](const Resource& r) { return r.name == name; }))
         throw std::invalid_argument("Duplicate RenderGraph resource: " + name);
@@ -81,7 +84,6 @@ GraphPassId RenderGraph::addPass(const GraphPassDesc& desc) {
 }
 
 void RenderGraph::clear() noexcept { resources_.clear(); passes_.clear(); }
-
 const std::string& RenderGraph::resourceName(GraphResourceId id) const {
     if (id >= resources_.size()) throw std::out_of_range("Invalid RenderGraph resource ID");
     return resources_[id].name;
@@ -113,106 +115,124 @@ CompiledRenderGraph RenderGraph::compile(const GraphCompileOptions& options) con
         return true;
     };
 
-    // Preserve command order within each queue. Independent queues can still
-    // form concurrent waves; same-queue command buffers must not be reordered.
-    GraphPassId lastOnQueue[4] = {InvalidGraphId, InvalidGraphId, InvalidGraphId, InvalidGraphId};
-    const auto queueIndex = [](GraphQueue q) -> std::size_t { return static_cast<std::size_t>(q); };
-
+    GraphPassId lastOnQueue[4] = {
+        InvalidGraphId, InvalidGraphId, InvalidGraphId, InvalidGraphId};
+    struct ReaderUse { GraphPassId pass; GraphUsage usage; GraphQueue queue; };
     struct HazardState {
         GraphPassId writer = InvalidGraphId;
-        GraphUsage lastUsage = GraphUsage::Undefined;
-        GraphQueue lastQueue = GraphQueue::Graphics;
-        GraphPassId lastAccess = InvalidGraphId;
-        std::vector<GraphPassId> readers;
+        GraphUsage writerUsage = GraphUsage::Undefined;
+        GraphQueue writerQueue = GraphQueue::Graphics;
+        std::vector<ReaderUse> readers;
     };
     std::vector<HazardState> hazards(resourceCount);
     std::vector<std::vector<GraphPassId>> resourcePasses(resourceCount);
 
     for (GraphPassId id = 0; id < passCount; ++id) {
-        const GraphPassDesc& passDesc = passes_[id];
-        const std::size_t qi = queueIndex(passDesc.queue);
+        const GraphPassDesc& current = passes_[id];
+        const std::size_t qi = queueIndex(current.queue);
         if (qi >= 4) { out.error = "RenderGraph contains an invalid queue"; return out; }
         if (lastOnQueue[qi] != InvalidGraphId && !addEdge(lastOnQueue[qi], id)) return out;
         lastOnQueue[qi] = id;
 
-        for (GraphPassId dep : passDesc.dependsOn)
-            if (!addEdge(dep, id)) return out;
+        for (GraphPassId dependency : current.dependsOn)
+            if (!addEdge(dependency, id)) return out;
 
-        for (const GraphResourceUse& use : passDesc.resources) {
+        for (const GraphResourceUse& use : current.resources) {
             const GraphResourceId resource = use.resource;
-            if (resource >= resourceCount) { out.error = "Invalid resource in pass " + passDesc.name; return out; }
+            if (resource >= resourceCount) {
+                out.error = "Invalid resource in pass " + current.name;
+                return out;
+            }
             resourcePasses[resource].push_back(id);
             HazardState& state = hazards[resource];
             const bool read = reads(use.access);
             const bool write = writes(use.access);
-            if (read && state.writer == InvalidGraphId && !resources_[resource].desc.imported) {
+            const GraphResourceDesc& desc = resources_[resource].desc;
+
+            if (read && state.writer == InvalidGraphId && !desc.imported) {
                 out.error = "Transient resource read before first write: " +
-                    resources_[resource].name + " in " + passDesc.name;
+                    resources_[resource].name + " in " + current.name;
                 return out;
             }
 
             if (state.writer != InvalidGraphId && (read || write)) {
                 if (!addEdge(state.writer, id)) return out;
                 out.barriers.push_back({
-                    resource, state.writer, id, state.lastUsage, use.usage,
-                    state.lastQueue, passDesc.queue,
-                    family(state.lastQueue, options.queueFamilies) != family(passDesc.queue, options.queueFamilies),
-                    false
+                    resource, state.writer, id, state.writerUsage, use.usage,
+                    state.writerQueue, current.queue,
+                    !desc.concurrentQueueSharing &&
+                        family(state.writerQueue, options.queueFamilies) !=
+                            family(current.queue, options.queueFamilies),
+                    state.writerQueue != current.queue, false
                 });
             }
 
             if (write) {
-                for (GraphPassId reader : state.readers) {
-                    if (!addEdge(reader, id)) return out;
-                    // WAR dependency: the next write cannot start until every
-                    // reader of the previous version has finished.
+                for (const ReaderUse& reader : state.readers) {
+                    if (!addEdge(reader.pass, id)) return out;
                     out.barriers.push_back({
-                        resource, reader, id, use.usage, use.usage,
-                        passes_[reader].queue, passDesc.queue,
-                        family(passes_[reader].queue, options.queueFamilies) != family(passDesc.queue, options.queueFamilies),
-                        false
+                        resource, reader.pass, id, reader.usage, use.usage,
+                        reader.queue, current.queue,
+                        !desc.concurrentQueueSharing &&
+                            family(reader.queue, options.queueFamilies) !=
+                                family(current.queue, options.queueFamilies),
+                        reader.queue != current.queue, false
                     });
                 }
                 state.readers.clear();
                 state.writer = id;
-                state.lastUsage = use.usage;
-                state.lastQueue = passDesc.queue;
-                state.lastAccess = id;
+                state.writerUsage = use.usage;
+                state.writerQueue = current.queue;
             } else if (read) {
-                if (state.lastAccess != InvalidGraphId &&
-                    (state.lastUsage != use.usage ||
-                     family(state.lastQueue, options.queueFamilies) != family(passDesc.queue, options.queueFamilies))) {
-                    if (!addEdge(state.lastAccess, id)) return out;
-                    out.barriers.push_back({
-                        resource, state.lastAccess, id, state.lastUsage, use.usage,
-                        state.lastQueue, passDesc.queue,
-                        family(state.lastQueue, options.queueFamilies) != family(passDesc.queue, options.queueFamilies),
-                        false
-                    });
+                if (!state.readers.empty()) {
+                    const ReaderUse& last = state.readers.back();
+                    const bool familyChange =
+                        family(last.queue, options.queueFamilies) !=
+                        family(current.queue, options.queueFamilies);
+                    const bool layoutChange = last.usage != use.usage;
+                    const bool mustSerialize =
+                        layoutChange || (familyChange && !desc.concurrentQueueSharing);
+                    if (mustSerialize) {
+                        // Retire every outstanding reader before changing the
+                        // resource layout or transferring exclusive ownership.
+                        for (const ReaderUse& reader : state.readers) {
+                            if (!addEdge(reader.pass, id)) return out;
+                            out.barriers.push_back({
+                                resource, reader.pass, id, reader.usage, use.usage,
+                                reader.queue, current.queue,
+                                !desc.concurrentQueueSharing &&
+                                    family(reader.queue, options.queueFamilies) !=
+                                        family(current.queue, options.queueFamilies),
+                                reader.queue != current.queue, false
+                            });
+                        }
+                        state.readers.clear();
+                    }
                 }
-                state.readers.push_back(id);
-                state.lastUsage = use.usage;
-                state.lastQueue = passDesc.queue;
-                state.lastAccess = id;
+                state.readers.push_back({id, use.usage, current.queue});
             }
         }
     }
 
+    // Deterministic topological frontiers. The executor must synchronize at
+    // wave boundaries; that is also what makes transient alias reuse safe.
     std::set<GraphPassId> ready;
-    for (GraphPassId id = 0; id < passCount; ++id) if (indegree[id] == 0) ready.insert(id);
+    for (GraphPassId id = 0; id < passCount; ++id)
+        if (indegree[id] == 0) ready.insert(id);
     std::vector<std::size_t> waveIndex(passCount, 0);
     while (!ready.empty()) {
-        std::vector<GraphPassId> wave(ready.begin(), ready.end());
+        std::vector<GraphPassId> readyWave(ready.begin(), ready.end());
         ready.clear();
-        const std::size_t wave = out.parallelWaves.size();
-        for (GraphPassId id : wave) {
-            waveIndex[id] = wave;
+        const std::size_t waveNumber = out.parallelWaves.size();
+        for (GraphPassId id : readyWave) {
+            waveIndex[id] = waveNumber;
             out.passOrder.push_back(id);
         }
-        out.parallelWaves.push_back(std::move(wave));
-        for (GraphPassId id : out.parallelWaves.back())
+        out.parallelWaves.push_back(std::move(readyWave));
+        for (GraphPassId id : out.parallelWaves.back()) {
             for (GraphPassId next : edges[id])
                 if (--indegree[next] == 0) ready.insert(next);
+        }
     }
     if (out.passOrder.size() != passCount) {
         out.error = "RenderGraph contains a dependency cycle";
@@ -225,57 +245,70 @@ CompiledRenderGraph RenderGraph::compile(const GraphCompileOptions& options) con
         life.resource = resource;
         life.firstUse = std::numeric_limits<std::size_t>::max();
         life.lastUse = 0;
-        for (GraphPassId passId : resourcePasses[resource]) {
-            const std::size_t wave = waveIndex[passId];
-            life.firstUse = std::min(life.firstUse, wave);
-            life.lastUse = std::max(life.lastUse, wave);
+        for (GraphPassId pass : resourcePasses[resource]) {
+            life.firstUse = std::min(life.firstUse, waveIndex[pass]);
+            life.lastUse = std::max(life.lastUse, waveIndex[pass]);
         }
-        if (life.firstUse == std::numeric_limits<std::size_t>::max()) life.firstUse = 0;
+        if (life.firstUse == std::numeric_limits<std::size_t>::max())
+            life.firstUse = 0;
     }
 
-    if (options.enableTransientAliasing) {
-        std::vector<GraphResourceId> order;
-        for (GraphResourceId r = 0; r < resourceCount; ++r) {
-            const auto& d = resources_[r].desc;
-            if (!resourcePasses[r].empty() && !d.imported && d.transient && d.aliasable)
-                order.push_back(r);
-        }
-        std::stable_sort(order.begin(), order.end(), [&](GraphResourceId a, GraphResourceId b) {
+    std::vector<GraphResourceId> allocationOrder;
+    for (GraphResourceId resource = 0; resource < resourceCount; ++resource) {
+        const GraphResourceDesc& desc = resources_[resource].desc;
+        if (!resourcePasses[resource].empty() && !desc.imported && desc.transient)
+            allocationOrder.push_back(resource);
+    }
+    std::stable_sort(allocationOrder.begin(), allocationOrder.end(),
+        [&out](GraphResourceId a, GraphResourceId b) {
             return out.lifetimes[a].firstUse < out.lifetimes[b].firstUse;
         });
-        for (GraphResourceId resource : order) {
+
+    if (options.enableTransientAliasing) {
+        for (GraphResourceId resource : allocationOrder) {
             const GraphResourceDesc& desc = resources_[resource].desc;
             const GraphResourceLifetime& life = out.lifetimes[resource];
+            if (!desc.aliasable) {
+                if (!addBytes(out.unaliasedBytes, desc.sizeBytes)) {
+                    out.error = "RenderGraph memory accounting overflow"; return out;
+                }
+                GraphAliasSlot slot;
+                slot.kind = desc.kind; slot.sizeBytes = desc.sizeBytes;
+                slot.alignment = desc.alignment; slot.memoryTypeBits = desc.memoryTypeBits;
+                slot.aliasClass = desc.aliasClass; slot.usageMask = desc.usageMask;
+                slot.aliasable = false;
+                slot.lastUse = life.lastUse; slot.resources.push_back(resource);
+                out.aliasSlots.push_back(std::move(slot));
+                out.resourceAliasSlots[resource] = out.aliasSlots.size() - 1;
+                out.lifetimes[resource].aliasSlot = out.aliasSlots.size() - 1;
+                continue;
+            }
+
             if (!addBytes(out.unaliasedBytes, desc.sizeBytes)) {
                 out.error = "RenderGraph memory accounting overflow"; return out;
             }
-            std::size_t slotIndex = static_cast<std::size_t>(-1);
+            std::size_t selected = static_cast<std::size_t>(-1);
             for (std::size_t i = 0; i < out.aliasSlots.size(); ++i) {
                 const GraphAliasSlot& slot = out.aliasSlots[i];
-                if (slot.lastUse < life.firstUse &&
-                    slot.kind == desc.kind &&
-                    slot.aliasClass == desc.aliasClass &&
+                if (slot.aliasable && slot.lastUse < life.firstUse &&
+                    slot.kind == desc.kind && slot.aliasClass == desc.aliasClass &&
                     (slot.memoryTypeBits & desc.memoryTypeBits) != 0) {
-                    slotIndex = i;
-                    break;
+                    selected = i; break;
                 }
             }
-            if (slotIndex == static_cast<std::size_t>(-1)) {
+            if (selected == static_cast<std::size_t>(-1)) {
                 GraphAliasSlot slot;
-                slot.kind = desc.kind;
-                slot.sizeBytes = desc.sizeBytes;
-                slot.alignment = desc.alignment;
-                slot.memoryTypeBits = desc.memoryTypeBits;
-                slot.aliasClass = desc.aliasClass;
-                slot.usageMask = desc.usageMask;
-                slot.lastUse = life.lastUse;
-                slot.resources.push_back(resource);
+                slot.kind = desc.kind; slot.sizeBytes = desc.sizeBytes;
+                slot.alignment = desc.alignment; slot.memoryTypeBits = desc.memoryTypeBits;
+                slot.aliasClass = desc.aliasClass; slot.usageMask = desc.usageMask;
+                slot.aliasable = true;
+                slot.lastUse = life.lastUse; slot.resources.push_back(resource);
                 out.aliasSlots.push_back(std::move(slot));
-                slotIndex = out.aliasSlots.size() - 1;
+                selected = out.aliasSlots.size() - 1;
             } else {
-                GraphAliasSlot& slot = out.aliasSlots[slotIndex];
+                GraphAliasSlot& slot = out.aliasSlots[selected];
                 const GraphResourceId previousResource = slot.resources.back();
-                const GraphResourceLifetime& previousLife = out.lifetimes[previousResource];
+                const GraphResourceLifetime previousLife = out.lifetimes[previousResource];
                 slot.sizeBytes = std::max(slot.sizeBytes, desc.sizeBytes);
                 slot.alignment = std::max(slot.alignment, desc.alignment);
                 slot.memoryTypeBits &= desc.memoryTypeBits;
@@ -283,36 +316,40 @@ CompiledRenderGraph RenderGraph::compile(const GraphCompileOptions& options) con
                 slot.lastUse = life.lastUse;
                 slot.resources.push_back(resource);
 
-                // Insert one alias barrier per terminal pass in the previous
-                // resource's last wave. Wave boundaries are synchronization
-                // boundaries, so all readers are retired before reuse.
-                GraphPassId firstPass = InvalidGraphId;
-                GraphUsage firstUsage = GraphUsage::Undefined;
+                std::vector<std::pair<GraphPassId, GraphUsage>> firstPasses;
                 for (GraphPassId p : resourcePasses[resource]) {
-                    if (waveIndex[p] == life.firstUse) {
-                        firstPass = p;
-                        for (const auto& use : passes_[p].resources)
-                            if (use.resource == resource) { firstUsage = use.usage; break; }
-                        break;
+                    if (waveIndex[p] != life.firstUse) continue;
+                    for (const GraphResourceUse& use : passes_[p].resources) {
+                        if (use.resource == resource) {
+                            firstPasses.emplace_back(p, use.usage);
+                            break;
+                        }
                     }
                 }
                 for (GraphPassId previousPass : resourcePasses[previousResource]) {
-                    if (waveIndex[previousPass] != previousLife.lastUse || firstPass == InvalidGraphId)
-                        continue;
-                    GraphUsage before = GraphUsage::Undefined;
-                    for (const auto& use : passes_[previousPass].resources)
-                        if (use.resource == previousResource) { before = use.usage; break; }
-                    out.barriers.push_back({
-                        resource, previousPass, firstPass, before, firstUsage,
-                        passes_[previousPass].queue, passes_[firstPass].queue,
-                        family(passes_[previousPass].queue, options.queueFamilies) !=
-                            family(passes_[firstPass].queue, options.queueFamilies),
-                        true
-                    });
+                    if (waveIndex[previousPass] != previousLife.lastUse) continue;
+                    GraphUsage previousUsage = GraphUsage::Undefined;
+                    for (const GraphResourceUse& use : passes_[previousPass].resources) {
+                        if (use.resource == previousResource) {
+                            previousUsage = use.usage;
+                            break;
+                        }
+                    }
+                    for (const auto& first : firstPasses) {
+                        const GraphPassId firstPass = first.first;
+                        out.barriers.push_back({
+                            resource, previousPass, firstPass, previousUsage, first.second,
+                            passes_[previousPass].queue, passes_[firstPass].queue,
+                            !desc.concurrentQueueSharing &&
+                                family(passes_[previousPass].queue, options.queueFamilies) !=
+                                    family(passes_[firstPass].queue, options.queueFamilies),
+                            passes_[previousPass].queue != passes_[firstPass].queue, true
+                        });
+                    }
                 }
             }
-            out.resourceAliasSlots[resource] = slotIndex;
-            out.lifetimes[resource].aliasSlot = slotIndex;
+            out.resourceAliasSlots[resource] = selected;
+            out.lifetimes[resource].aliasSlot = selected;
         }
         for (const GraphAliasSlot& slot : out.aliasSlots) {
             std::uint64_t size = 0;
@@ -322,13 +359,20 @@ CompiledRenderGraph RenderGraph::compile(const GraphCompileOptions& options) con
             }
         }
     } else {
-        for (GraphResourceId r = 0; r < resourceCount; ++r) {
-            const auto& desc = resources_[r].desc;
-            if (resourcePasses[r].empty() || desc.imported || !desc.transient) continue;
+        for (GraphResourceId resource : allocationOrder) {
+            const GraphResourceDesc& desc = resources_[resource].desc;
             if (!addBytes(out.unaliasedBytes, desc.sizeBytes) ||
                 !addBytes(out.allocatedBytes, desc.sizeBytes)) {
                 out.error = "RenderGraph memory accounting overflow"; return out;
             }
+            GraphAliasSlot slot;
+            slot.kind = desc.kind; slot.sizeBytes = desc.sizeBytes;
+            slot.alignment = desc.alignment; slot.memoryTypeBits = desc.memoryTypeBits;
+            slot.aliasClass = desc.aliasClass; slot.usageMask = desc.usageMask;
+            slot.lastUse = out.lifetimes[resource].lastUse; slot.resources.push_back(resource);
+            out.aliasSlots.push_back(std::move(slot));
+            out.resourceAliasSlots[resource] = out.aliasSlots.size() - 1;
+            out.lifetimes[resource].aliasSlot = out.aliasSlots.size() - 1;
         }
     }
 

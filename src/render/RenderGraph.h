@@ -6,7 +6,6 @@
 #include <vector>
 
 namespace rpge::render {
-
 using GraphResourceId = std::uint32_t;
 using GraphPassId = std::uint32_t;
 inline constexpr std::uint32_t InvalidGraphId = 0xFFFFFFFFu;
@@ -30,6 +29,9 @@ struct GraphResourceDesc {
     bool transient = true;
     bool imported = false;
     bool aliasable = true;
+    // True only when the Vulkan resource is created with concurrent queue
+    // family sharing. Otherwise changing queue family requires ownership sync.
+    bool concurrentQueueSharing = false;
 };
 
 struct GraphResourceUse {
@@ -68,6 +70,7 @@ struct GraphBarrier {
     GraphQueue sourceQueue = GraphQueue::Graphics;
     GraphQueue destinationQueue = GraphQueue::Graphics;
     bool queueOwnershipTransfer = false;
+    bool crossQueueDependency = false;
     bool aliasTransition = false;
 };
 
@@ -78,6 +81,7 @@ struct GraphAliasSlot {
     std::uint32_t memoryTypeBits = 0xFFFFFFFFu;
     std::uint64_t aliasClass = 0;
     std::uint64_t usageMask = 0;
+    bool aliasable = true;
     std::size_t lastUse = 0;
     std::vector<GraphResourceId> resources;
 };
@@ -91,7 +95,8 @@ struct CompiledRenderGraph {
     bool valid = false;
     std::string error;
     std::vector<GraphPassId> passOrder;
-    // Waves execute in order; members of one wave may execute concurrently.
+    // A wave is a synchronized frontier. Passes in one wave are independent;
+    // an executor must finish/wait for the wave before beginning the next one.
     std::vector<std::vector<GraphPassId>> parallelWaves;
     std::vector<GraphBarrier> barriers;
     std::vector<GraphResourceLifetime> lifetimes;
@@ -107,8 +112,7 @@ struct CompiledRenderGraph {
         return count;
     }
     std::uint64_t bytesSaved() const noexcept {
-        return unaliasedBytes > allocatedBytes
-            ? unaliasedBytes - allocatedBytes : 0;
+        return unaliasedBytes > allocatedBytes ? unaliasedBytes - allocatedBytes : 0;
     }
 };
 
@@ -123,7 +127,6 @@ public:
     const GraphPassDesc& pass(GraphPassId id) const;
     std::size_t resourceCount() const noexcept { return resources_.size(); }
     std::size_t passCount() const noexcept { return passes_.size(); }
-
     CompiledRenderGraph compile(const GraphCompileOptions& options = {}) const;
 
 private:
@@ -131,5 +134,4 @@ private:
     std::vector<Resource> resources_;
     std::vector<GraphPassDesc> passes_;
 };
-
 } // namespace rpge::render

@@ -63,8 +63,18 @@ public:
         const std::size_t helpers = std::min<std::size_t>(threads_.size(), count - 1);
         auto group = std::make_shared<TaskGroup>(
             count, std::function<void(std::size_t)>(std::forward<Function>(callback)), helpers);
-        for (std::size_t i = 0; i < helpers; ++i) {
-            enqueue([group]() { executeGroup(group); finishGroup(group); });
+        std::size_t queued = 0;
+        try {
+            for (; queued < helpers; ++queued) {
+                enqueue([group]() { executeGroup(group); finishGroup(group); });
+            }
+        } catch (...) {
+            {
+                std::lock_guard<std::mutex> lock(group->mutex);
+                group->error = std::current_exception();
+            }
+            group->cancelled.store(true, std::memory_order_release);
+            group->pending.fetch_sub(helpers - queued, std::memory_order_acq_rel);
         }
         executeGroup(group);
         finishGroup(group);
@@ -76,7 +86,12 @@ public:
                 return group->pending.load(std::memory_order_acquire) == 0;
             });
         }
-        if (group->error) std::rethrow_exception(group->error);
+        std::exception_ptr error;
+        {
+            std::lock_guard<std::mutex> lock(group->mutex);
+            error = group->error;
+        }
+        if (error) std::rethrow_exception(error);
     }
 
 private:
@@ -104,17 +119,21 @@ private:
         if (started_) return;
         started_ = true;
         if (!workerLimit_) return;
-        threads_.reserve(workerLimit_);
         try {
+            threads_.reserve(workerLimit_);
             for (std::size_t i = 0; i < workerLimit_; ++i)
                 threads_.emplace_back([this]() { workerLoop(); });
         } catch (...) {
+            // Thread creation is an optimization, not a startup requirement.
+            // If the OS cannot provide the requested workers, roll back cleanly
+            // and keep the caller-thread implementation fully functional.
             { std::lock_guard<std::mutex> qlock(queueMutex_); stopping_ = true; }
             workAvailable_.notify_all();
-            for (auto& thread : threads_) if (thread.joinable()) thread.join();
+            for (auto& thread : threads_)
+                if (thread.joinable()) thread.join();
             threads_.clear();
             { std::lock_guard<std::mutex> qlock(queueMutex_); stopping_ = false; }
-            throw;
+            workerLimit_ = 0;
         }
     }
     void enqueue(std::function<void()> job) {

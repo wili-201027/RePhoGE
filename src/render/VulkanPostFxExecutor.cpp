@@ -1,5 +1,6 @@
 #include "render/VulkanPostFxExecutor.h"
 #include "modules/postprocess/PostProcess.h"
+#include "render/RenderGraph.h"
 
 #include <algorithm>
 #include <array>
@@ -201,93 +202,175 @@ struct VulkanPostFxExecutor::Impl {
 
     void createTargets() {
         std::unordered_map<std::string, std::size_t> targetIndices;
-        std::vector<postfx::TargetLifetime> targetLifetimes;
+        std::vector<VkExtent2D> targetExtents;
         for (std::size_t passIndex = 0; passIndex < passes.size(); ++passIndex) {
             const Pass& pass = passes[passIndex];
             const float scale = pass.desc.resolutionScale;
             if (!std::isfinite(scale) || scale <= 0.0f || scale > 1.0f ||
                 pass.desc.output.empty() || pass.desc.inputs.empty() ||
                 pass.desc.pushCount < 0 ||
-                pass.desc.pushCount >
-                    static_cast<int>(pass.desc.push.size())) {
+                pass.desc.pushCount > static_cast<int>(pass.desc.push.size())) {
                 throw std::runtime_error(
                     "Invalid postprocess pass description: " + pass.desc.name);
             }
             const VkExtent2D targetExtent = {
-                std::max(
-                    1u,
-                    static_cast<std::uint32_t>(
-                        std::ceil(static_cast<double>(config.extent.width) * scale))),
-                std::max(
-                    1u,
-                    static_cast<std::uint32_t>(
-                        std::ceil(static_cast<double>(config.extent.height) * scale)))
+                std::max(1u, static_cast<std::uint32_t>(
+                    std::ceil(static_cast<double>(config.extent.width) * scale))),
+                std::max(1u, static_cast<std::uint32_t>(
+                    std::ceil(static_cast<double>(config.extent.height) * scale)))
             };
             const auto existing = targetIndices.find(pass.desc.output);
             if (existing == targetIndices.end()) {
-                targetIndices.emplace(pass.desc.output, targetLifetimes.size());
-                targetLifetimes.push_back({
-                    targetExtent.width,
-                    targetExtent.height,
-                    passIndex,
-                    passIndex
-                });
+                targetIndices.emplace(pass.desc.output, targetExtents.size());
+                targetExtents.push_back(targetExtent);
             } else {
-                postfx::TargetLifetime& lifetime =
-                    targetLifetimes[existing->second];
-                if (lifetime.width != targetExtent.width ||
-                    lifetime.height != targetExtent.height) {
+                const VkExtent2D previous = targetExtents[existing->second];
+                if (previous.width != targetExtent.width ||
+                    previous.height != targetExtent.height) {
                     throw std::runtime_error(
                         "Postprocess output has inconsistent resolutions: " +
                         pass.desc.output);
                 }
-                lifetime.lastUse = std::max(lifetime.lastUse, passIndex);
             }
         }
 
-        for (std::size_t passIndex = 0; passIndex < passes.size(); ++passIndex) {
-            for (const std::string& input : passes[passIndex].desc.inputs) {
-                const auto target = targetIndices.find(
-                    input == "sceneColor" ? "postfxInput" : input);
-                if (target != targetIndices.end()) {
-                    if (targetLifetimes[target->second].firstWrite >= passIndex) {
-                        throw std::runtime_error(
-                            "Postprocess input is read before it is written: " +
-                            input);
-                    }
-                    targetLifetimes[target->second].lastUse = std::max(
-                        targetLifetimes[target->second].lastUse, passIndex);
-                }
-            }
-        }
-        const auto finalColor = targetIndices.find("postColor");
-        if (finalColor != targetIndices.end()) {
-            targetLifetimes[finalColor->second].lastUse = passes.size();
-        }
+        // Describe every attachment and its actual readers/writers in one graph.
+        // TAAU/depth/swapchain are imported resources owned by their respective
+        // renderer passes; postfx targets are transient and may be aliased.
+        rpge::render::RenderGraph graph;
+        std::unordered_map<std::string, rpge::render::GraphResourceId> resourceIds;
+        const auto makeImageDesc = [&](VkExtent2D extent, bool transient) {
+            rpge::render::GraphResourceDesc desc;
+            desc.kind = rpge::render::GraphResourceKind::Image;
+            const std::uint64_t bytesPerPixel =
+                config.colorFormat == VK_FORMAT_R32G32B32A32_SFLOAT ? 16u : 8u;
+            desc.sizeBytes = static_cast<std::uint64_t>(extent.width) *
+                static_cast<std::uint64_t>(extent.height) * bytesPerPixel;
+            desc.alignment = 256;
+            desc.memoryTypeBits = 0xFFFFFFFFu;
+            // Color format and exact extent are part of alias compatibility.
+            desc.aliasClass =
+                (static_cast<std::uint64_t>(config.colorFormat) << 48) ^
+                (static_cast<std::uint64_t>(extent.width) << 24) ^
+                static_cast<std::uint64_t>(extent.height);
+            desc.usageMask = 0x3u; // color attachment + sampled image
+            desc.transient = transient;
+            desc.aliasable = transient;
+            return desc;
+        };
+        const VkExtent2D fullExtent = config.extent;
+        const auto taauId = graph.importResource(
+            "taauRaw", makeImageDesc(fullExtent, false));
+        const auto depthId = graph.importResource(
+            "depth", makeImageDesc(fullExtent, false));
+        const auto swapchainId = graph.importResource(
+            "swapchain", makeImageDesc(fullExtent, false));
+        resourceIds.emplace("taauRaw", taauId);
+        resourceIds.emplace("depth", depthId);
+        resourceIds.emplace("swapchain", swapchainId);
 
-        // Keep this lifetime-based allocation intact: different logical targets
-        // share storage only when their dimensions match and lifetimes do not overlap.
-        const std::vector<std::size_t> physicalAssignments =
-            postfx::aliasTransientTargets(targetLifetimes);
-        std::size_t physicalCount = 0;
-        for (std::size_t allocation : physicalAssignments) {
-            physicalCount = std::max(physicalCount, allocation + 1);
-        }
-        physicalTargets.resize(physicalCount);
+        std::vector<rpge::render::GraphResourceId> targetResourceIds(
+            targetIndices.size(), rpge::render::InvalidGraphId);
         for (const auto& target : targetIndices) {
-            const postfx::TargetLifetime& lifetime =
-                targetLifetimes[target.second];
+            const VkExtent2D targetExtent = targetExtents[target.second];
+            const auto id = graph.createResource(
+                target.first, makeImageDesc(targetExtent, true));
+            resourceIds.emplace(target.first, id);
+            targetResourceIds[target.second] = id;
+        }
+
+        // Inputs produced outside this executor (TAAU scene color and the
+        // sampled scene depth) enter the graph as imported, non-aliasable images.
+        for (const Pass& pass : passes) {
+            for (const std::string& input : pass.desc.inputs) {
+                const std::string resolved =
+                    input == "sceneColor" ? "postfxInput" : input;
+                if (resourceIds.find(resolved) != resourceIds.end()) continue;
+                const auto external = graph.importResource(
+                    resolved, makeImageDesc(fullExtent, false));
+                resourceIds.emplace(resolved, external);
+            }
+        }
+
+        for (const Pass& pass : passes) {
+            rpge::render::GraphPassDesc graphPass;
+            graphPass.name = pass.desc.name;
+            graphPass.queue = rpge::render::GraphQueue::Graphics;
+            for (const std::string& input : pass.desc.inputs) {
+                const std::string resolved =
+                    input == "sceneColor" ? "postfxInput" : input;
+                const auto found = resourceIds.find(resolved);
+                if (found == resourceIds.end()) {
+                    throw std::runtime_error(
+                        "Postprocess pass reads an undeclared resource: " +
+                        pass.desc.name + " / " + resolved);
+                }
+                graphPass.resources.push_back({
+                    found->second,
+                    rpge::render::GraphAccess::Read,
+                    rpge::render::GraphUsage::Sampled
+                });
+            }
+            const auto output = resourceIds.find(pass.desc.output);
+            if (output == resourceIds.end()) {
+                throw std::runtime_error(
+                    "Postprocess pass writes an undeclared resource: " +
+                    pass.desc.name + " / " + pass.desc.output);
+            }
+            graphPass.resources.push_back({
+                output->second,
+                rpge::render::GraphAccess::Write,
+                rpge::render::GraphUsage::ColorAttachment
+            });
+            graph.addPass(graphPass);
+        }
+
+        // The postColor attachment remains live until the FXAA/presentation pass.
+        graph.addPass({
+            "fxaa_composite",
+            rpge::render::GraphQueue::Graphics,
+            {
+                {resourceIds.at("postColor"),
+                 rpge::render::GraphAccess::Read,
+                 rpge::render::GraphUsage::Sampled},
+                {swapchainId,
+                 rpge::render::GraphAccess::Write,
+                 rpge::render::GraphUsage::Present}
+            },
+            {}
+        });
+
+        const rpge::render::CompiledRenderGraph compiled = graph.compile();
+        if (!compiled.valid) {
+            throw std::runtime_error(
+                "Postprocess RenderGraph compilation failed: " + compiled.error);
+        }
+
+        physicalTargets.resize(compiled.aliasSlots.size());
+        for (const auto& target : targetIndices) {
+            const rpge::render::GraphResourceId resource =
+                targetResourceIds[target.second];
             const std::size_t physicalIndex =
-                physicalAssignments[target.second];
+                compiled.resourceAliasSlots[resource];
+            if (physicalIndex >= physicalTargets.size()) {
+                throw std::runtime_error(
+                    "Postprocess RenderGraph did not allocate target: " +
+                    target.first);
+            }
             LogicalTarget& logical = targets[target.first];
-            logical.extent = {lifetime.width, lifetime.height};
+            logical.extent = targetExtents[target.second];
             logical.physicalIndex = physicalIndex;
             PhysicalTarget& physical = physicalTargets[physicalIndex];
             if (physical.label.empty()) {
                 physical.extent = logical.extent;
                 physical.label = target.first;
+            } else if (physical.extent.width != logical.extent.width ||
+                       physical.extent.height != logical.extent.height) {
+                throw std::runtime_error(
+                    "Postprocess RenderGraph attempted an incompatible image alias");
             }
         }
+
         for (PhysicalTarget& target : physicalTargets) {
             target.frames.resize(config.frameCount);
             for (ColorTarget& frame : target.frames) {
