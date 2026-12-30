@@ -4207,9 +4207,10 @@ struct VulkanRenderer::Impl {
     }
 
     Buffer createVertexBuffer(const std::vector<Vertex>& vertices) {
-        if (vertices.empty()) {
-            throw std::runtime_error("Cannot upload an empty scene vertex buffer");
-        }
+        // Empty editor worlds intentionally have no portal/mirror/glass mesh.
+        // Represent absent optional geometry with an empty Buffer; draw sites
+        // must check vertexCount before binding it.
+        if (vertices.empty()) return {};
 
         Buffer buffer;
         buffer.size = static_cast<VkDeviceSize>(vertices.size() * sizeof(Vertex));
@@ -6536,20 +6537,22 @@ struct VulkanRenderer::Impl {
             scene.cameraPosition(), 0u);
         drawVisibleTranslucentSections(mainViewProjection);
 
-        vkCmdBindPipeline(
-            commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
-        bindBuffer(commandBuffer, glassBuffer);
-        pushConstants(
-            commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition(), 0u);
-        vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+        if (glassBuffer.vertexCount > 0) {
+            vkCmdBindPipeline(
+                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
+            bindBuffer(commandBuffer, glassBuffer);
+            pushConstants(
+                commandBuffer, mainViewProjection, Vec3(), 0.0, false,
+                scene.cameraPosition(), 0u);
+            vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+        }
 
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
         const CameraFrame camera = scene.cameraFrame();
         const std::optional<VkRect2D> mirrorRect =
             portalDepthRect(mirror, mainViewProjection);
-        if (mirrorRect) {
+        if (mirrorBuffer.vertexCount > 0 && mirrorRect) {
             vkCmdBindPipeline(
                 commandBuffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -6618,18 +6621,20 @@ struct VulkanRenderer::Impl {
                 mirrorNormal, mirrorClipDistance, true,
                 reflectedPosition, 1u);
             drawVisibleTranslucentSections(mirrorViewProjection);
-            vkCmdBindPipeline(
-                commandBuffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                glassStencilPipeline);
-            vkCmdSetStencilReference(
-                commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 3);
-            bindBuffer(commandBuffer, glassBuffer);
-            pushConstants(
-                commandBuffer, mirrorViewProjection,
-                mirrorNormal, mirrorClipDistance, true,
-                reflectedPosition, 1u);
-            vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+            if (glassBuffer.vertexCount > 0) {
+                vkCmdBindPipeline(
+                    commandBuffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    glassStencilPipeline);
+                vkCmdSetStencilReference(
+                    commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK, 3);
+                bindBuffer(commandBuffer, glassBuffer);
+                pushConstants(
+                    commandBuffer, mirrorViewProjection,
+                    mirrorNormal, mirrorClipDistance, true,
+                    reflectedPosition, 1u);
+                vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+            }
             setFullScissor();
         }
 
@@ -6638,7 +6643,8 @@ struct VulkanRenderer::Impl {
             const Portal& exit = scene.portals.portal(i ^ 1u);
             const std::optional<VkRect2D> portalRect =
                 portalDepthRect(entry, mainViewProjection);
-            if (!portalRect) continue;
+            // Each portal owns six vertices in the optional static portal mesh.
+            if (portalBuffer.vertexCount < (i + 1) * 6 || !portalRect) continue;
 
             vkCmdBindPipeline(
                 commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, portalMaskPipeline);
@@ -6726,23 +6732,25 @@ struct VulkanRenderer::Impl {
                 remotePosition,
                 portalPassIndex);
             drawVisibleTranslucentSections(remoteViewProjection);
-            vkCmdBindPipeline(
-                commandBuffer,
-                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                glassStencilPipeline);
-            vkCmdSetStencilReference(
-                commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK,
-                static_cast<std::uint32_t>(i + 1));
-            bindBuffer(commandBuffer, glassBuffer);
-            pushConstants(
-                commandBuffer,
-                remoteViewProjection,
-                clipNormal,
-                clipDistance,
-                true,
-                remotePosition,
-                portalPassIndex);
-            vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+            if (glassBuffer.vertexCount > 0) {
+                vkCmdBindPipeline(
+                    commandBuffer,
+                    VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    glassStencilPipeline);
+                vkCmdSetStencilReference(
+                    commandBuffer, VK_STENCIL_FACE_FRONT_AND_BACK,
+                    static_cast<std::uint32_t>(i + 1));
+                bindBuffer(commandBuffer, glassBuffer);
+                pushConstants(
+                    commandBuffer,
+                    remoteViewProjection,
+                    clipNormal,
+                    clipDistance,
+                    true,
+                    remotePosition,
+                    portalPassIndex);
+                vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
+            }
             setFullScissor();
         }
 

@@ -580,6 +580,15 @@ void Scene::consumeGpuParticleFrameInput(
 }
 
 Portal Scene::mirrorSurface() const {
+    // EditorWorld has its own geometry and does not participate in the
+    // PortalRooms demo's mirror/reflection pass.
+    if (map_ == TestMap::EditorWorld) {
+        Portal absent;
+        absent.halfWidth = 0.0;
+        absent.halfHeight = 0.0;
+        return absent;
+    }
+
     for (const auto& object : portalWorld_.geometryObjects()) {
         if (object->type != "Mirror") continue;
         Portal mirror;

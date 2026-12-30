@@ -2,6 +2,7 @@ using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using RePhoGE.Editor.Services;
 using System.IO;
+using System.Security.Cryptography;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Windows;
@@ -24,6 +25,7 @@ public partial class WidgetHostWindow : Window
         public long Revision { get; set; }
         public int Width { get; set; } = 1280;
         public int Height { get; set; } = 720;
+        public byte[]? LastFrameHash { get; set; }
     }
 
     private readonly Dictionary<string, WidgetSession> _widgets = new(StringComparer.Ordinal);
@@ -179,8 +181,12 @@ public partial class WidgetHostWindow : Window
         if (session is null) return;
         var width = Math.Clamp(ReadDouble(message, "width"), 1, 1920);
         var height = Math.Clamp(ReadDouble(message, "height"), 1, 1080);
-        session.Width = (int)Math.Ceiling(width);
-        session.Height = (int)Math.Ceiling(height);
+        var pixelWidth = (int)Math.Ceiling(width);
+        var pixelHeight = (int)Math.Ceiling(height);
+        if (pixelWidth != session.Width || pixelHeight != session.Height)
+            session.LastFrameHash = null;
+        session.Width = pixelWidth;
+        session.Height = pixelHeight;
         session.Browser.Width = width;
         session.Browser.Height = height;
         session.SurfaceWindow.Width = width;
@@ -260,16 +266,26 @@ public partial class WidgetHostWindow : Window
         for (var i = 0; i < bgra.Length; i += 4)
             (bgra[i], bgra[i + 2]) = (bgra[i + 2], bgra[i]);
 
-        session.Revision++;
+        // Static widgets should not resend identical full-resolution RGBA
+        // frames. The hash is committed only after the bridge accepts the frame,
+        // so a transient send failure is retried on the next capture tick.
+        var frameHash = SHA256.HashData(bgra);
+        if (session.LastFrameHash is { } previousHash &&
+            previousHash.AsSpan().SequenceEqual(frameHash))
+            return;
+
+        var nextRevision = session.Revision + 1;
         await _bridge!.SendAsync(new
         {
             type = "widget.frame",
             widgetId = session.Id,
             width = source.PixelWidth,
             height = source.PixelHeight,
-            revision = session.Revision,
+            revision = nextRevision,
             rgbaBase64 = Convert.ToBase64String(bgra)
         });
+        session.Revision = nextRevision;
+        session.LastFrameHash = frameHash;
     }
 
     private void UpdateWidgetCount() =>

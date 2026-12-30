@@ -59,6 +59,13 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
 
+Para una compilación Release con optimización LTO/IPO opcional:
+
+```bash
+cmake -B build-lto -DCMAKE_BUILD_TYPE=Release -DREPHOGE_ENABLE_LTO=ON
+cmake --build build-lto
+```
+
 Para ejecutar los tests unitarios:
 
 ```bash
@@ -72,8 +79,13 @@ Windows, con paneles modulares, jerarquía, inspector, navegador de contenido y
 consola. Arranca en una pantalla de bienvenida si no hay ningún proyecto
 abierto. El editor solo abre manifiestos `*.proj.rephoge`: valida su cabecera,
 el nombre y las carpetas obligatorias antes de cargar el contenido real. El
-viewport 3D y la ejecución del juego aún no están conectados. El runtime y el
-renderer permanecen separados en C++/Vulkan.
+viewport 3D aloja la ventana nativa de `Game3DBase` dentro de WPF mediante
+`HwndHost`. El runtime y el renderer siguen ejecutándose en C++/Vulkan como
+proceso independiente. El editor puede iniciar y detener el runtime, cargar y
+guardar mundos `.world` y editar en vivo los objetos reflejados compatibles.
+La escena todavía no es un editor general de mallas: la importación de geometría
+y assets, el ciclo completo de materiales GPU, los rigs de animación y la
+ejecución de scripts dentro del bucle de juego siguen pendientes.
 
 La estructura requerida para un proyecto es:
 
@@ -115,8 +127,8 @@ permite buscar y añadir nodos; sus pines muestran el tipo y la dimensión, y lo
 valores predeterminados se editan desde el panel de selección. La vista previa
 evalúa el grafo y muestra en WPF una esfera, cubo, cilindro, cono o STL
 ASCII/binario; aproxima las propiedades de superficie, pero todavía no genera
-el material compilado del renderer Vulkan. La edición tipada de animaciones,
-la depuración de scripts y la integración del viewport con C++ quedan pendientes.
+el material compilado del renderer Vulkan. La edición tipada de animaciones, la depuración de scripts y la compilación
+de los grafos de material al formato consumido por el renderer siguen pendientes.
 
 ---
 
@@ -125,7 +137,7 @@ la depuración de scripts y la integración del viewport con C++ quedan pendient
 - `W A S D`: Moverse
 - `Espacio` / `Ctrl Izq.`: Subir / bajar
 - `Ratón`: Mirar alrededor
-- `Rueda del ratón`: Cambiar vista de diagnóstico (`LIT`, `TFF INDIRECT`, `SEL DIRECT`, `NORMALS`, `DISTANCE LOG`, `MATERIAL INPUTS`, `ALBEDO`)
+- `Rueda del ratón`: Acercar y alejar la cámara (dolly). Los modos de diagnóstico se seleccionan mediante `Scene::setDebugView`.
 - `1` / `2`: Cambiar entre el mapa de salas con portales y el laboratorio de iluminación abierta
 - `[` / `]`: Bajar / subir exposición
 - `P`: Activar/desactivar la emisión de partículas
@@ -133,8 +145,9 @@ la depuración de scripts y la integración del viewport con C++ quedan pendient
 - `Esc`: Salir
 
 El ejecutable C++ inicia directamente el runtime, con el cursor capturado para
-controlar la cámara. El editor WPF de C# es una aplicación independiente; su
-viewport todavía no está conectado al renderer. En Windows, los errores fatales
+controlar la cámara. El editor WPF de C# es una aplicación independiente que hospeda el viewport
+nativo del runtime Vulkan; ambos procesos se mantienen separados y se
+comunican mediante el puente local. En Windows, los errores fatales
 muestran un diálogo con opciones para reiniciar, abrir el informe o cerrar. Los
 registros y reportes se guardan en `%LOCALAPPDATA%\RePhoGE\Logs`.
 
