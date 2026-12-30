@@ -2,10 +2,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <deque>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -13,175 +16,183 @@
 
 namespace engine {
 
+// Fixed-size CPU pool with independent task groups. A caller participates in
+// its own group while worker threads service groups from a shared queue.
+// Nested parallelFor calls execute serially to prevent recursive pool starvation.
 class WorkerPool {
+    struct TaskGroup {
+        TaskGroup(std::size_t count, std::function<void(std::size_t)> callback,
+                  std::size_t helperCount)
+            : taskCount(count), function(std::move(callback)), pending(helperCount + 1) {}
+        const std::size_t taskCount;
+        std::function<void(std::size_t)> function;
+        std::atomic<std::size_t> next{0};
+        std::atomic<std::size_t> pending{0};
+        std::atomic<bool> cancelled{false};
+        std::mutex mutex;
+        std::condition_variable completed;
+        std::exception_ptr error;
+    };
 public:
-    static WorkerPool& instance() {
-        static WorkerPool pool;
-        return pool;
+    static WorkerPool& instance() { static WorkerPool pool; return pool; }
+    WorkerPool(const WorkerPool&) = delete;
+    WorkerPool& operator=(const WorkerPool&) = delete;
+
+    // Configure before the first parallelFor. Zero explicitly requests serial mode.
+    bool configure(std::size_t workerThreads) {
+        std::lock_guard<std::mutex> lock(startMutex_);
+        if (started_) return false;
+        workerLimit_ = std::min<std::size_t>(workerThreads, 64);
+        return true;
+    }
+    std::size_t workerCount() const noexcept {
+        std::lock_guard<std::mutex> lock(startMutex_);
+        return threads_.size();
     }
 
     template <typename Function>
-    void parallelFor(
-        std::size_t count,
-        std::size_t parallelThreshold,
-        Function&& function) {
-        if (count == 0) return;
-        // Nested calls, small jobs and single-core fallbacks all run inline.
-        // The serial paths mark the thread as a worker so that a nested
-        // parallelFor() inside `function` never re-locks invocationMutex_
-        // (previously a self-deadlock on 1-CPU machines or count < threshold).
-        if (inWorkerThread_ || count < parallelThreshold) {
-            runSerial(count, function);
+    void parallelFor(std::size_t count, std::size_t threshold, Function&& callback) {
+        if (!count) return;
+        if (inWorkerThread_ || count < threshold) {
+            runSerial(count, callback);
             return;
         }
+        startWorkers();
+        if (threads_.empty()) { runSerial(count, callback); return; }
 
-        std::lock_guard<std::mutex> invocationLock(invocationMutex_);
-        if (threads_.empty()) startWorkers();
-        if (threads_.empty()) {
-            runSerial(count, function);
-            return;  // BUGFIX: without this the tasks ran a second time below.
-        }
-
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            task_ = std::forward<Function>(function);
-            taskCount_ = count;
-            nextTask_.store(0, std::memory_order_relaxed);
-            taskError_ = nullptr;
-            activeWorkers_ = threads_.size();
-            ++generation_;
-        }
-        workAvailable_.notify_all();
-
-        executeTasks();
-        {
-            std::unique_lock<std::mutex> lock(mutex_);
-            allWorkersDone_.wait(lock, [this]() {
-                return activeWorkers_ == 0;
-            });
-            task_ = {};
-            if (taskError_) std::rethrow_exception(taskError_);
-        }
-    }
-
-private:
-    WorkerPool() = default;
-
-    template <typename Function>
-    static void runSerial(std::size_t count, Function& function) {
-        struct Guard {
-            bool previous;
-            Guard() : previous(inWorkerThread_) { inWorkerThread_ = true; }
-            ~Guard() { inWorkerThread_ = previous; }
-        } guard;
-        for (std::size_t index = 0; index < count; ++index) {
-            function(index);
-        }
-    }
-
-    void startWorkers() {
-        const unsigned int reportedWorkers =
-            std::thread::hardware_concurrency();
-        const unsigned int workerCount = std::min(
-            reportedWorkers > 0 ? reportedWorkers - 1 : 0, 15u);
-        if (workerCount == 0) return;
-        threads_.reserve(workerCount);
+        const std::size_t helpers = std::min<std::size_t>(threads_.size(), count - 1);
+        auto group = std::make_shared<TaskGroup>(
+            count, std::function<void(std::size_t)>(std::forward<Function>(callback)), helpers);
+        std::size_t queued = 0;
         try {
-            for (unsigned int i = 0; i < workerCount; ++i) {
-                threads_.emplace_back([this]() { workerLoop(); });
+            for (; queued < helpers; ++queued) {
+                enqueue([group]() { executeGroup(group); finishGroup(group); });
             }
         } catch (...) {
             {
-                std::lock_guard<std::mutex> lock(mutex_);
-                stopping_ = true;
-                ++generation_;
+                std::lock_guard<std::mutex> lock(group->mutex);
+                group->error = std::current_exception();
             }
-            workAvailable_.notify_all();
-            for (std::thread& thread : threads_) {
-                if (thread.joinable()) thread.join();
-            }
-            threads_.clear();
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                stopping_ = false;
-            }
-            throw;
+            group->cancelled.store(true, std::memory_order_release);
+            group->pending.fetch_sub(helpers - queued, std::memory_order_acq_rel);
         }
-    }
+        executeGroup(group);
+        finishGroup(group);
 
-    ~WorkerPool() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-            ++generation_;
-        }
-        workAvailable_.notify_all();
-        for (std::thread& thread : threads_) {
-            if (thread.joinable()) thread.join();
-        }
-    }
-
-    void workerLoop() {
-        std::size_t observedGeneration = 0;
-        while (true) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            workAvailable_.wait(lock, [this, observedGeneration]() {
-                return stopping_ || generation_ != observedGeneration;
+        while (group->pending.load(std::memory_order_acquire) != 0) {
+            if (tryRunOne()) continue;
+            std::unique_lock<std::mutex> lock(group->mutex);
+            group->completed.wait_for(lock, std::chrono::milliseconds(1), [&]() {
+                return group->pending.load(std::memory_order_acquire) == 0;
             });
-            if (stopping_) return;
-            observedGeneration = generation_;
-            lock.unlock();
-
-            executeTasks();
-
-            lock.lock();
-            if (--activeWorkers_ == 0) {
-                allWorkersDone_.notify_one();
-            }
         }
+        std::exception_ptr error;
+        {
+            std::lock_guard<std::mutex> lock(group->mutex);
+            error = group->error;
+        }
+        if (error) std::rethrow_exception(error);
     }
 
-    void executeTasks() {
-        const bool wasInWorkerThread = inWorkerThread_;
-        inWorkerThread_ = true;
-        while (true) {
-            const std::size_t index =
-                nextTask_.fetch_add(1, std::memory_order_relaxed);
-            if (index >= taskCount_) break;
-            try {
-                task_(index);
-            } catch (...) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                if (!taskError_) taskError_ = std::current_exception();
-                nextTask_.store(taskCount_, std::memory_order_relaxed);
+private:
+    WorkerPool() {
+        const unsigned int reported = std::thread::hardware_concurrency();
+        workerLimit_ = reported > 1 ? std::min<std::size_t>(reported - 1, 15) : 0;
+    }
+    ~WorkerPool() {
+        { std::lock_guard<std::mutex> lock(queueMutex_); stopping_ = true; }
+        workAvailable_.notify_all();
+        for (auto& thread : threads_) if (thread.joinable()) thread.join();
+    }
+    struct ThreadRoleGuard {
+        bool previous = inWorkerThread_;
+        ThreadRoleGuard() { inWorkerThread_ = true; }
+        ~ThreadRoleGuard() { inWorkerThread_ = previous; }
+    };
+    template <typename Function>
+    static void runSerial(std::size_t count, Function& callback) {
+        ThreadRoleGuard guard;
+        for (std::size_t i = 0; i < count; ++i) callback(i);
+    }
+    void startWorkers() {
+        std::lock_guard<std::mutex> lock(startMutex_);
+        if (started_) return;
+        started_ = true;
+        if (!workerLimit_) return;
+        try {
+            threads_.reserve(workerLimit_);
+            for (std::size_t i = 0; i < workerLimit_; ++i)
+                threads_.emplace_back([this]() { workerLoop(); });
+        } catch (...) {
+            // Thread creation is an optimization, not a startup requirement.
+            // If the OS cannot provide the requested workers, roll back cleanly
+            // and keep the caller-thread implementation fully functional.
+            { std::lock_guard<std::mutex> qlock(queueMutex_); stopping_ = true; }
+            workAvailable_.notify_all();
+            for (auto& thread : threads_)
+                if (thread.joinable()) thread.join();
+            threads_.clear();
+            { std::lock_guard<std::mutex> qlock(queueMutex_); stopping_ = false; }
+            workerLimit_ = 0;
+        }
+    }
+    void enqueue(std::function<void()> job) {
+        { std::lock_guard<std::mutex> lock(queueMutex_); queue_.push_back(std::move(job)); }
+        workAvailable_.notify_one();
+    }
+    bool tryRunOne() {
+        std::function<void()> job;
+        { std::lock_guard<std::mutex> lock(queueMutex_);
+          if (queue_.empty()) return false;
+          job = std::move(queue_.front()); queue_.pop_front(); }
+        job();
+        return true;
+    }
+    void workerLoop() {
+        ThreadRoleGuard role;
+        for (;;) {
+            std::function<void()> job;
+            {
+                std::unique_lock<std::mutex> lock(queueMutex_);
+                workAvailable_.wait(lock, [this]() { return stopping_ || !queue_.empty(); });
+                if (stopping_ && queue_.empty()) return;
+                job = std::move(queue_.front()); queue_.pop_front();
+            }
+            job();
+        }
+    }
+    static void executeGroup(const std::shared_ptr<TaskGroup>& group) {
+        ThreadRoleGuard role;
+        while (!group->cancelled.load(std::memory_order_acquire)) {
+            const std::size_t index = group->next.fetch_add(1, std::memory_order_relaxed);
+            if (index >= group->taskCount) break;
+            try { group->function(index); }
+            catch (...) {
+                { std::lock_guard<std::mutex> lock(group->mutex);
+                  if (!group->error) group->error = std::current_exception(); }
+                group->cancelled.store(true, std::memory_order_release);
                 break;
             }
         }
-        inWorkerThread_ = wasInWorkerThread;
+    }
+    static void finishGroup(const std::shared_ptr<TaskGroup>& group) {
+        group->pending.fetch_sub(1, std::memory_order_acq_rel);
+        group->completed.notify_all();
     }
 
+    mutable std::mutex startMutex_;
+    bool started_ = false;
+    std::size_t workerLimit_ = 0;
     std::vector<std::thread> threads_;
-    std::mutex invocationMutex_;
-    std::mutex mutex_;
+    std::mutex queueMutex_;
     std::condition_variable workAvailable_;
-    std::condition_variable allWorkersDone_;
-    std::function<void(std::size_t)> task_;
-    std::atomic<std::size_t> nextTask_{0};
-    std::size_t taskCount_ = 0;
-    std::size_t activeWorkers_ = 0;
-    std::size_t generation_ = 0;
-    std::exception_ptr taskError_;
+    std::deque<std::function<void()>> queue_;
     bool stopping_ = false;
     inline static thread_local bool inWorkerThread_ = false;
 };
 
 template <typename Function>
-void parallelFor(
-    std::size_t count,
-    std::size_t parallelThreshold,
-    Function&& function) {
-    WorkerPool::instance().parallelFor(
-        count, parallelThreshold, std::forward<Function>(function));
+void parallelFor(std::size_t count, std::size_t threshold, Function&& function) {
+    WorkerPool::instance().parallelFor(count, threshold, std::forward<Function>(function));
 }
-
-}
+} // namespace engine

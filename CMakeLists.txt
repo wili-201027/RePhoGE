@@ -38,7 +38,7 @@ set(SHADER_OUTPUTS)
 foreach(SHADER
     render.vert render.frag render_single.frag fullscreen.vert taau.frag fxaa.vert fxaa.frag
     widget.vert widget.frag
-    irradiance_cube.comp prefilter_env.comp brdf_lut.comp)
+    irradiance_cube.comp prefilter_env.comp brdf_lut.comp gpu_cull.comp)
     set(SHADER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shaders/${SHADER}")
     set(SHADER_BINARY "${SHADER_OUTPUT_DIR}/${SHADER}.spv")
     add_custom_command(
@@ -86,6 +86,8 @@ add_executable(Game3DBase
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
     src/render/RenderExecutionPolicy.h
+    src/render/RenderGraph.h src/render/RenderGraph.cpp
+    src/render/RenderResourceManager.h src/render/MaterialCache.h
     src/render/DynamicVirtualGeometry.h
     src/runtime/RuntimeSystems.h
     src/physics/SpatialCollisionWorld.h
@@ -379,11 +381,28 @@ if(BUILD_TESTING)
     )
     add_test(NAME PhysicsEngineTests COMMAND PhysicsEngineTests)
 
+    add_executable(RenderGraphTests
+        tests/RenderGraphTests.cpp
+        src/render/RenderGraph.cpp
+    )
+    target_include_directories(RenderGraphTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RenderGraphTests COMMAND RenderGraphTests)
+
+    add_executable(RenderExecutionPolicyTests tests/RenderExecutionPolicyTests.cpp)
+    target_include_directories(RenderExecutionPolicyTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RenderExecutionPolicyTests COMMAND RenderExecutionPolicyTests)
+
+    add_executable(RenderResourceTests tests/RenderResourceTests.cpp)
+    target_include_directories(RenderResourceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(RenderResourceTests PRIVATE Threads::Threads)
+    add_test(NAME RenderResourceTests COMMAND RenderResourceTests)
+
     add_executable(WorkerPoolTests tests/WorkerPoolTests.cpp)
     target_include_directories(WorkerPoolTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
         ${CMAKE_CURRENT_SOURCE_DIR}/src
     )
+    target_link_libraries(WorkerPoolTests PRIVATE Threads::Threads)
     add_test(NAME WorkerPoolTests COMMAND WorkerPoolTests)
 
     add_executable(GravityConfigTests

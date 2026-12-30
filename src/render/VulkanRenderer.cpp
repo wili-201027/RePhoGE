@@ -12,6 +12,7 @@
 #include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
 #include "render/RenderExecutionPolicy.h"
+#include "core/WorkerPool.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
 #include "render/VirtualGeometry.h"
@@ -35,6 +36,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -2025,6 +2027,34 @@ struct VulkanRenderer::Impl {
         std::uint32_t vertexCount = 0;
     };
 
+    struct alignas(16) GpuCullSection {
+        float minimum[4];
+        float maximum[4];
+        std::uint32_t vertexCount;
+        std::uint32_t firstVertex;
+        std::uint32_t room;
+        std::uint32_t reserved;
+    };
+    static_assert(sizeof(GpuCullSection) == 48,
+                  "Unexpected GPU culling input layout");
+
+    struct GpuCullRoomRange {
+        std::uint32_t firstCommand = 0;
+        std::uint32_t commandCount = 0;
+    };
+
+    struct GpuCullFrame {
+        Buffer commands;
+        VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+    };
+
+    struct GpuCullPushConstants {
+        float viewProjection[16];
+        std::uint32_t sectionCount;
+    };
+    static_assert(sizeof(GpuCullPushConstants) == 68,
+                  "Unexpected GPU culling push constant layout");
+
     struct DepthTarget {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -2205,6 +2235,16 @@ struct VulkanRenderer::Impl {
     Buffer portalBuffer;
     Buffer mirrorBuffer;
     Buffer glassBuffer;
+    VkDescriptorSetLayout gpuCullDescriptorSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool gpuCullDescriptorPool = VK_NULL_HANDLE;
+    VkPipelineLayout gpuCullPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline gpuCullPipeline = VK_NULL_HANDLE;
+    Buffer gpuCullInput;
+    std::array<GpuCullFrame, MAX_FRAMES_IN_FLIGHT> gpuCullFrames{};
+    std::array<GpuCullRoomRange, MAX_RENDER_ROOMS> gpuCullRoomRanges{};
+    std::uint32_t gpuCullSectionCount = 0;
+    bool gpuCullEnabled = false;
+    bool multiDrawIndirectEnabled = false;
     MeshData sceneMesh;
     SurfaceLightingState surfaceLighting;
     PortalSystem portalLayout;
@@ -2273,6 +2313,9 @@ struct VulkanRenderer::Impl {
             glfwCreateWindowSurface(instance, window, nullptr, &surface),
             "glfwCreateWindowSurface");
         selectPhysicalDevice();
+        if (!engine::WorkerPool::instance().configure(executionPlan.cpuWorkerCount)) {
+            std::cerr << "[CPU workers] Pool already initialized; keeping its existing worker count.\n";
+        }
         createDevice();
         createCommandPool();
         createIblComputeResources();
@@ -2286,6 +2329,7 @@ struct VulkanRenderer::Impl {
         createPipelineLayout();
         createFxaaResources();
         createGeometryBuffers(scene);
+        createGpuCullResources();
         createLightingResources();
         createSwapchainResources();
         createPerformanceResources();
@@ -2332,6 +2376,7 @@ struct VulkanRenderer::Impl {
             destroySwapchainResources();
             particleExecutor.destroy();
             skinningExecutor.destroy();
+            destroyGpuCullResources();
             for (VkQueryPool& queryPool : timestampQueryPools) {
                 if (queryPool != VK_NULL_HANDLE) {
                     vkDestroyQueryPool(device, queryPool, nullptr);
@@ -2807,14 +2852,28 @@ struct VulkanRenderer::Impl {
                     candidate, &familyCount, queueProperties.data());
                 timestampValidBits =
                     queueProperties[graphicsFamily].timestampValidBits;
-                bool hasComputeQueue = false;
-                for (const VkQueueFamilyProperties& queue : queueProperties)
-                    hasComputeQueue = hasComputeQueue || (queue.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+                bool dedicatedComputeQueue = false;
+                for (const VkQueueFamilyProperties& queue : queueProperties) {
+                    dedicatedComputeQueue = dedicatedComputeQueue ||
+                        ((queue.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0 &&
+                         (queue.queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0);
+                }
+                VkPhysicalDeviceFeatures candidateFeatures{};
+                vkGetPhysicalDeviceFeatures(candidate, &candidateFeatures);
                 rephoge::render::DeviceCapabilities caps;
-                caps.graphicsQueue = true; caps.computeQueue = hasComputeQueue;
+                caps.graphicsQueue = true;
+                caps.computeQueue =
+                    (queueProperties[graphicsFamily].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0;
+                caps.dedicatedComputeQueue = dedicatedComputeQueue;
                 caps.discreteGpu = deviceProperties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+                caps.storageBuffers = deviceProperties.limits.maxStorageBufferRange >= 4096;
+                caps.multiDrawIndirect = candidateFeatures.multiDrawIndirect == VK_TRUE;
                 caps.deviceLocalBytes = static_cast<std::uint64_t>(localMemoryBytes);
                 caps.maxComputeInvocations = deviceProperties.limits.maxComputeWorkGroupInvocations;
+                caps.maxStorageBufferRange = deviceProperties.limits.maxStorageBufferRange;
+                caps.maxDrawIndirectCount = deviceProperties.limits.maxDrawIndirectCount;
+                caps.maxDescriptorSampledImages = deviceProperties.limits.maxPerStageDescriptorSampledImages;
+                caps.logicalCpuCores = std::thread::hardware_concurrency();
                 executionPlan = rephoge::render::makeExecutionPlan(caps);
             }
         }
@@ -2986,6 +3045,8 @@ struct VulkanRenderer::Impl {
         features.shaderStorageImageExtendedFormats =
             availableFeatures.shaderStorageImageExtendedFormats;
         features.independentBlend = availableFeatures.independentBlend;
+        features.multiDrawIndirect = availableFeatures.multiDrawIndirect;
+        multiDrawIndirectEnabled = features.multiDrawIndirect == VK_TRUE;
         iblExtendedStorageFormatsEnabled =
             features.shaderStorageImageExtendedFormats == VK_TRUE;
         independentBlendEnabled = features.independentBlend == VK_TRUE;
@@ -4909,6 +4970,347 @@ struct VulkanRenderer::Impl {
         }
     }
 
+    void createGpuCullResources() {
+        gpuCullEnabled = false;
+        if (!executionPlan.gpuDrivenCullingAvailable ||
+            surfaceLighting.renderSections.empty()) return;
+
+        VkPhysicalDeviceProperties properties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &properties);
+        if (properties.limits.maxStorageBufferRange < sizeof(GpuCullSection) ||
+            properties.limits.maxDrawIndirectCount == 0 ||
+            properties.limits.maxComputeWorkGroupSize[0] < 64 ||
+            properties.limits.maxComputeWorkGroupInvocations < 64) {
+            std::cout << "[GPU culling] Device limits/features unavailable; CPU fallback active.\n";
+            return;
+        }
+
+        std::vector<GpuCullSection> sections;
+        sections.reserve(surfaceLighting.renderSections.size());
+        for (const RenderSection& section : surfaceLighting.renderSections) {
+            if (section.room < 0 ||
+                section.room >= static_cast<int>(MAX_RENDER_ROOMS) ||
+                section.vertexCount > std::numeric_limits<std::uint32_t>::max()) {
+                return;
+            }
+            GpuCullSection input{};
+            input.minimum[0] = static_cast<float>(section.minimum.x);
+            input.minimum[1] = static_cast<float>(section.minimum.y);
+            input.minimum[2] = static_cast<float>(section.minimum.z);
+            input.maximum[0] = static_cast<float>(section.maximum.x);
+            input.maximum[1] = static_cast<float>(section.maximum.y);
+            input.maximum[2] = static_cast<float>(section.maximum.z);
+            const std::size_t roomBegin =
+                surfaceLighting.roomOffsets[section.room];
+            const std::size_t roomVertexCount =
+                surfaceLighting.roomVertexCounts[section.room];
+            if (section.offset < roomBegin ||
+                section.offset - roomBegin > roomVertexCount ||
+                section.vertexCount > roomVertexCount - (section.offset - roomBegin)) {
+                std::cerr << "[GPU culling] Invalid static section range; CPU fallback active.\n";
+                gpuCullRoomRanges = {};
+                return;
+            }
+            if (sections.size() >= std::numeric_limits<std::uint32_t>::max()) {
+                std::cerr << "[GPU culling] Static section count exceeds 32-bit command indexing; CPU fallback active.\n";
+                gpuCullRoomRanges = {};
+                return;
+            }
+            input.vertexCount = static_cast<std::uint32_t>(section.vertexCount);
+            input.firstVertex = static_cast<std::uint32_t>(
+                section.offset - roomBegin);
+            input.room = static_cast<std::uint32_t>(section.room);
+            GpuCullRoomRange& range = gpuCullRoomRanges[section.room];
+            if (range.commandCount == 0)
+                range.firstCommand = static_cast<std::uint32_t>(sections.size());
+            ++range.commandCount;
+            sections.push_back(input);
+        }
+        if (sections.empty()) return;
+
+        const VkDeviceSize inputBytes =
+            static_cast<VkDeviceSize>(sections.size() * sizeof(GpuCullSection));
+        const VkDeviceSize outputBytes =
+            static_cast<VkDeviceSize>(sections.size() * sizeof(VkDrawIndirectCommand));
+        if (inputBytes > properties.limits.maxStorageBufferRange ||
+            outputBytes > properties.limits.maxStorageBufferRange ||
+            (sections.size() + 63u) / 64u >
+                properties.limits.maxComputeWorkGroupCount[0]) {
+            std::cout << "[GPU culling] Section count exceeds limits; CPU fallback active.\n";
+            return;
+        }
+        // Include all per-frame indirect buffers and leave a safety margin for
+        // Vulkan allocation padding/driver bookkeeping. Never let this optional
+        // feature consume the memory reserved for the rest of the renderer.
+        constexpr VkDeviceSize CULLING_ALLOCATION_MARGIN = 16ull << 20;
+        const VkDeviceSize cullingPayload =
+            inputBytes + outputBytes * MAX_FRAMES_IN_FLIGHT;
+        if (executionPlan.gpuWorkBudgetBytes <= CULLING_ALLOCATION_MARGIN ||
+            cullingPayload >
+                executionPlan.gpuWorkBudgetBytes - CULLING_ALLOCATION_MARGIN) {
+            std::cout << "[GPU culling] Memory budget is insufficient; CPU fallback active.\n";
+            return;
+        }
+        for (const GpuCullRoomRange& range : gpuCullRoomRanges) {
+            if (multiDrawIndirectEnabled &&
+                range.commandCount > properties.limits.maxDrawIndirectCount) {
+                std::cout << "[GPU culling] Indirect draw count exceeds device limit; CPU fallback active.\n";
+                return;
+            }
+        }
+
+        const auto createBuffer = [&](VkDeviceSize size,
+                                      VkBufferUsageFlags usage,
+                                      VkMemoryPropertyFlags memoryFlags,
+                                      Buffer& output) {
+            VkBufferCreateInfo info{};
+            info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+            info.size = size;
+            info.usage = usage;
+            info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+            checkVk(vkCreateBuffer(device, &info, nullptr, &output.handle),
+                    "vkCreateBuffer(GPU culling)");
+            output.size = size;
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, output.handle, &requirements);
+            VkMemoryAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = findMemoryType(
+                requirements.memoryTypeBits, memoryFlags);
+            try {
+                checkVk(vkAllocateMemory(device, &allocation, nullptr, &output.memory),
+                        "vkAllocateMemory(GPU culling)");
+                checkVk(vkBindBufferMemory(device, output.handle, output.memory, 0),
+                        "vkBindBufferMemory(GPU culling)");
+            } catch (...) {
+                if (output.memory) vkFreeMemory(device, output.memory, nullptr);
+                vkDestroyBuffer(device, output.handle, nullptr);
+                output = {};
+                throw;
+            }
+        };
+
+        try {
+            createBuffer(
+                inputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                gpuCullInput);
+            void* mapped = nullptr;
+            checkVk(vkMapMemory(device, gpuCullInput.memory, 0, inputBytes, 0, &mapped),
+                    "vkMapMemory(GPU culling inputs)");
+            std::memcpy(mapped, sections.data(), static_cast<std::size_t>(inputBytes));
+            vkUnmapMemory(device, gpuCullInput.memory);
+
+            for (GpuCullFrame& frame : gpuCullFrames) {
+                createBuffer(
+                    outputBytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                    frame.commands);
+            }
+
+            std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
+            for (std::uint32_t i = 0; i < bindings.size(); ++i) {
+                bindings[i].binding = i;
+                bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                bindings[i].descriptorCount = 1;
+                bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo layoutInfo{};
+            layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            layoutInfo.bindingCount = static_cast<std::uint32_t>(bindings.size());
+            layoutInfo.pBindings = bindings.data();
+            checkVk(vkCreateDescriptorSetLayout(
+                device, &layoutInfo, nullptr, &gpuCullDescriptorSetLayout),
+                "vkCreateDescriptorSetLayout(GPU culling)");
+
+            VkDescriptorPoolSize poolSize{
+                VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT * 2)};
+            VkDescriptorPoolCreateInfo poolInfo{};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            poolInfo.maxSets = static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
+            poolInfo.poolSizeCount = 1;
+            poolInfo.pPoolSizes = &poolSize;
+            checkVk(vkCreateDescriptorPool(
+                device, &poolInfo, nullptr, &gpuCullDescriptorPool),
+                "vkCreateDescriptorPool(GPU culling)");
+
+            std::array<VkDescriptorSetLayout, MAX_FRAMES_IN_FLIGHT> layouts{};
+            layouts.fill(gpuCullDescriptorSetLayout);
+            VkDescriptorSetAllocateInfo setAllocation{};
+            setAllocation.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            setAllocation.descriptorPool = gpuCullDescriptorPool;
+            setAllocation.descriptorSetCount =
+                static_cast<std::uint32_t>(layouts.size());
+            setAllocation.pSetLayouts = layouts.data();
+            std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> sets{};
+            checkVk(vkAllocateDescriptorSets(
+                device, &setAllocation, sets.data()),
+                "vkAllocateDescriptorSets(GPU culling)");
+
+            for (std::size_t i = 0; i < gpuCullFrames.size(); ++i) {
+                gpuCullFrames[i].descriptorSet = sets[i];
+                VkDescriptorBufferInfo inputInfo{
+                    gpuCullInput.handle, 0, gpuCullInput.size};
+                VkDescriptorBufferInfo outputInfo{
+                    gpuCullFrames[i].commands.handle, 0,
+                    gpuCullFrames[i].commands.size};
+                std::array<VkWriteDescriptorSet, 2> writes{};
+                for (std::uint32_t binding = 0; binding < 2; ++binding) {
+                    writes[binding].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                    writes[binding].dstSet = sets[i];
+                    writes[binding].dstBinding = binding;
+                    writes[binding].descriptorCount = 1;
+                    writes[binding].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                }
+                writes[0].pBufferInfo = &inputInfo;
+                writes[1].pBufferInfo = &outputInfo;
+                vkUpdateDescriptorSets(
+                    device, static_cast<std::uint32_t>(writes.size()),
+                    writes.data(), 0, nullptr);
+            }
+
+            VkPushConstantRange pushRange{};
+            pushRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            pushRange.offset = 0;
+            pushRange.size = sizeof(GpuCullPushConstants);
+            VkPipelineLayoutCreateInfo pipelineLayoutInfo{};
+            pipelineLayoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            pipelineLayoutInfo.setLayoutCount = 1;
+            pipelineLayoutInfo.pSetLayouts = &gpuCullDescriptorSetLayout;
+            pipelineLayoutInfo.pushConstantRangeCount = 1;
+            pipelineLayoutInfo.pPushConstantRanges = &pushRange;
+            checkVk(vkCreatePipelineLayout(
+                device, &pipelineLayoutInfo, nullptr, &gpuCullPipelineLayout),
+                "vkCreatePipelineLayout(GPU culling)");
+
+            VkShaderModule shader = createShaderModule(
+                std::string(TFFSEL_SHADER_DIR) + "/gpu_cull.comp.spv");
+            VkPipelineShaderStageCreateInfo stage{};
+            stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            stage.module = shader;
+            stage.pName = "main";
+            VkComputePipelineCreateInfo pipelineInfo{};
+            pipelineInfo.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            pipelineInfo.stage = stage;
+            pipelineInfo.layout = gpuCullPipelineLayout;
+            const VkResult pipelineResult = vkCreateComputePipelines(
+                device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &gpuCullPipeline);
+            vkDestroyShaderModule(device, shader, nullptr);
+            checkVk(pipelineResult, "vkCreateComputePipelines(GPU culling)");
+
+            gpuCullSectionCount = static_cast<std::uint32_t>(sections.size());
+            gpuCullEnabled = true;
+            std::cout << "[GPU culling] Compute visibility + indirect commands ready for "
+                      << gpuCullSectionCount << " static sections.\n";
+        } catch (const std::exception& error) {
+            std::cerr << "[GPU culling] Initialization failed; CPU fallback: "
+                      << error.what() << std::endl;
+            destroyGpuCullResources();
+            gpuCullEnabled = false;
+        }
+    }
+
+    void destroyGpuCullResources() noexcept {
+        if (device == VK_NULL_HANDLE) return;
+        for (GpuCullFrame& frame : gpuCullFrames) {
+            destroyBuffer(frame.commands);
+            frame.descriptorSet = VK_NULL_HANDLE;
+        }
+        destroyBuffer(gpuCullInput);
+        if (gpuCullPipeline) {
+            vkDestroyPipeline(device, gpuCullPipeline, nullptr);
+            gpuCullPipeline = VK_NULL_HANDLE;
+        }
+        if (gpuCullPipelineLayout) {
+            vkDestroyPipelineLayout(device, gpuCullPipelineLayout, nullptr);
+            gpuCullPipelineLayout = VK_NULL_HANDLE;
+        }
+        if (gpuCullDescriptorPool) {
+            vkDestroyDescriptorPool(device, gpuCullDescriptorPool, nullptr);
+            gpuCullDescriptorPool = VK_NULL_HANDLE;
+        }
+        if (gpuCullDescriptorSetLayout) {
+            vkDestroyDescriptorSetLayout(device, gpuCullDescriptorSetLayout, nullptr);
+            gpuCullDescriptorSetLayout = VK_NULL_HANDLE;
+        }
+        gpuCullRoomRanges = {};
+        gpuCullSectionCount = 0;
+        gpuCullEnabled = false;
+    }
+
+    void recordGpuCull(VkCommandBuffer commandBuffer, const Scene& scene) {
+        if (!gpuCullEnabled || gpuCullPipeline == VK_NULL_HANDLE ||
+            currentFrame >= gpuCullFrames.size()) return;
+        const VkExtent2D projection = cameraProjectionExtent();
+        const Mat4 viewProjection = makeViewProjection(
+            scene.cameraPosition(), scene.cameraFrame(),
+            projection.width, projection.height);
+        GpuCullPushConstants constants{};
+        std::memcpy(constants.viewProjection, viewProjection.values,
+                    sizeof(constants.viewProjection));
+        constants.sectionCount = gpuCullSectionCount;
+        vkCmdBindPipeline(
+            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE, gpuCullPipeline);
+        const VkDescriptorSet descriptorSet =
+            gpuCullFrames[currentFrame].descriptorSet;
+        vkCmdBindDescriptorSets(
+            commandBuffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+            gpuCullPipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
+        vkCmdPushConstants(
+            commandBuffer, gpuCullPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+            0, sizeof(constants), &constants);
+        vkCmdDispatch(commandBuffer, (gpuCullSectionCount + 63u) / 64u, 1, 1);
+
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = gpuCullFrames[currentFrame].commands.handle;
+        barrier.offset = 0;
+        barrier.size = gpuCullFrames[currentFrame].commands.size;
+        vkCmdPipelineBarrier(
+            commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0,
+            0, nullptr, 1, &barrier, 0, nullptr);
+    }
+
+    void drawGpuCulledRoomSections(
+        VkCommandBuffer commandBuffer, std::size_t frameIndex) const {
+        if (!gpuCullEnabled || frameIndex >= gpuCullFrames.size()) return;
+        const VkBuffer indirect = gpuCullFrames[frameIndex].commands.handle;
+        for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
+            const GpuCullRoomRange range = gpuCullRoomRanges[room];
+            const Buffer& vertices = roomBuffers[frameIndex][room];
+            if (range.commandCount == 0 || vertices.vertexCount == 0) continue;
+            bindBuffer(commandBuffer, vertices);
+            const VkDeviceSize offset =
+                static_cast<VkDeviceSize>(range.firstCommand) *
+                sizeof(VkDrawIndirectCommand);
+            if (multiDrawIndirectEnabled && range.commandCount > 1) {
+                vkCmdDrawIndirect(
+                    commandBuffer, indirect, offset, range.commandCount,
+                    sizeof(VkDrawIndirectCommand));
+            } else {
+                for (std::uint32_t command = 0;
+                     command < range.commandCount; ++command) {
+                    vkCmdDrawIndirect(
+                        commandBuffer, indirect,
+                        offset + static_cast<VkDeviceSize>(command) *
+                            sizeof(VkDrawIndirectCommand),
+                        1, sizeof(VkDrawIndirectCommand));
+                }
+            }
+        }
+    }
+
     std::vector<int> visibleLightingRooms(const Scene& scene) const {
         if (scene.map() == TestMap::OpenLighting) return {8, 9};
         if (scene.map() == TestMap::EditorWorld) {
@@ -6393,6 +6795,7 @@ struct VulkanRenderer::Impl {
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
         recordPendingIblWork(commandBuffer);
+        recordGpuCull(commandBuffer, scene);
         particles::GpuEmitParams particleEmit = pendingParticleEmit;
         particles::GpuUpdateParams particleUpdate = pendingParticleUpdate;
         if (!hasPendingParticleInput) {
@@ -6464,10 +6867,24 @@ struct VulkanRenderer::Impl {
         const Buffer& overlayBuffer = overlayBuffers[currentFrame];
         const Portal mirror = scene.mirrorSurface();
         const auto drawVisibleRoomSections = [&](const Mat4& viewProjection) {
-            for (const RenderSection& section :
-                 surfaceLighting.renderSections) {
-                if (!boundsIntersectFrustum(
-                        section.minimum, section.maximum, viewProjection)) {
+            const std::size_t sectionCount =
+                surfaceLighting.renderSections.size();
+            std::vector<std::uint8_t> visible(sectionCount, 0u);
+            // Visibility tests are read-only and independent. Workers never call
+            // Vulkan or mutate Scene; the render thread records commands in order.
+            engine::parallelFor(sectionCount, 64, [&](std::size_t index) {
+                const RenderSection& section =
+                    surfaceLighting.renderSections[index];
+                visible[index] = boundsIntersectFrustum(
+                    section.minimum, section.maximum, viewProjection) ? 1u : 0u;
+            });
+            for (std::size_t index = 0; index < sectionCount; ++index) {
+                if (visible[index] == 0u) continue;
+                const RenderSection& section =
+                    surfaceLighting.renderSections[index];
+                if (section.room < 0 ||
+                    section.room >= static_cast<int>(MAX_RENDER_ROOMS) ||
+                    section.offset < surfaceLighting.roomOffsets[section.room]) {
                     continue;
                 }
                 const Buffer& buffer =
@@ -6525,8 +6942,13 @@ struct VulkanRenderer::Impl {
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
             scene.cameraPosition(), 0u);
-        drawVisibleRoomSections(mainViewProjection);
-        drawVisibleDynamicSections(mainViewProjection);
+        if (gpuCullEnabled) {
+            drawGpuCulledRoomSections(commandBuffer, currentFrame);
+            drawVisibleDynamicSections(mainViewProjection);
+        } else {
+            drawVisibleRoomSections(mainViewProjection);
+            drawVisibleDynamicSections(mainViewProjection);
+        }
 
         vkCmdBindPipeline(
             commandBuffer,
