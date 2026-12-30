@@ -4,6 +4,25 @@ project(Game3DBase)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# Link-time optimization is opt-in: it can improve cross-translation-unit
+# inlining in Release builds without imposing non-portable CPU instructions.
+option(REPHOGE_ENABLE_LTO "Enable link-time optimization for Release builds" OFF)
+if(REPHOGE_ENABLE_LTO)
+    include(CheckIPOSupported)
+    check_ipo_supported(
+        RESULT REPHOGE_IPO_SUPPORTED
+        OUTPUT REPHOGE_IPO_ERROR
+        LANGUAGES CXX
+    )
+    if(REPHOGE_IPO_SUPPORTED)
+        set(CMAKE_INTERPROCEDURAL_OPTIMIZATION_RELEASE ON)
+        message(STATUS "RePhoGE: Release LTO/IPO enabled")
+    else()
+        message(FATAL_ERROR
+            "REPHOGE_ENABLE_LTO was requested, but IPO is unsupported: ${REPHOGE_IPO_ERROR}")
+    endif()
+endif()
+
 configure_file(config/gravity.cfg config/gravity.cfg COPYONLY)
 
 # Ajusta ruta si usas vcpkg o libs propias

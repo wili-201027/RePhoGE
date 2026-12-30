@@ -5,7 +5,7 @@ build-clang64/*
 
 Editor/**/bin/
 Editor/**/obj/
-Editor/.vs/
+Editor/**/.vs/
 
 src/TFFSEL/Binaries/*
 src/TFFSEL/Config/*

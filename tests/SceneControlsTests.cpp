@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <limits>
 
 int main() {
     Scene scene;
@@ -34,31 +35,53 @@ int main() {
     assert(scene.map() == TestMap::PortalRooms);
     assert(scene.cameraPosition().x == 0.0);
 
-    scene.onScroll(0.5);
-    assert(scene.debugView() == RenderDebugView::Lit);
-    scene.onScroll(0.5);
-    assert(scene.debugView() == RenderDebugView::TffIndirect);
-    scene.onScroll(1.0);
-    assert(scene.debugView() == RenderDebugView::SelDirect);
-    scene.onScroll(-1.0);
-    assert(scene.debugView() == RenderDebugView::TffIndirect);
+    const auto distanceSquared = [](const Vec3& lhs, const Vec3& rhs) {
+        const double dx = lhs.x - rhs.x;
+        const double dy = lhs.y - rhs.y;
+        const double dz = lhs.z - rhs.z;
+        return dx * dx + dy * dy + dz * dz;
+    };
 
-    scene.onScroll(5.0);
+    // The mouse wheel is camera dolly/zoom, not a debug-view selector.
+    scene.setDebugView(RenderDebugView::Lit);
+    const Vec3 initialCameraPosition = scene.cameraPosition();
+    scene.onScroll(0.5);
+    const Vec3 firstZoomPosition = scene.cameraPosition();
+    assert(distanceSquared(initialCameraPosition, firstZoomPosition) > 1e-8);
+    assert(scene.debugView() == RenderDebugView::Lit);
+
+    scene.onScroll(0.5);
+    assert(distanceSquared(firstZoomPosition, scene.cameraPosition()) > 1e-8);
+    assert(scene.debugView() == RenderDebugView::Lit);
+
+    // Large wheel deltas are clamped to 10 steps (10 * 0.75 world units).
+    scene.setDebugView(RenderDebugView::Albedo);
+    const Vec3 beforeClampedScroll = scene.cameraPosition();
+    scene.onScroll(100.0);
+    const double clampedMovementSquared =
+        distanceSquared(beforeClampedScroll, scene.cameraPosition());
+    assert(clampedMovementSquared >= 56.20);
+    assert(clampedMovementSquared <= 56.26);
     assert(scene.debugView() == RenderDebugView::Albedo);
-    scene.onScroll(1.0);
-    assert(scene.debugView() == RenderDebugView::Lit);
-    scene.onScroll(4.0);
-    assert(scene.debugView() == RenderDebugView::Depth);
-    assert(std::strcmp(scene.debugViewName(), "DISTANCE LOG") == 0);
 
+    scene.setDebugView(RenderDebugView::Depth);
+    assert(std::strcmp(scene.debugViewName(), "DISTANCE LOG") == 0);
     scene.setCameraMouseLookEnabled(false);
+    const Vec3 cameraPositionBeforeDisabledInput = scene.cameraPosition();
     const double yawBeforeMouseMotion = scene.cameraYaw();
     scene.onMouseMove(0.0, 0.0);
     scene.onMouseMove(100.0, 50.0);
     scene.onScroll(1.0);
     scene.update(1.0 / 60.0);
     assert(scene.cameraYaw() == yawBeforeMouseMotion);
+    assert(distanceSquared(cameraPositionBeforeDisabledInput, scene.cameraPosition()) < 1e-12);
     assert(scene.debugView() == RenderDebugView::Depth);
+
+    scene.setCameraMouseLookEnabled(true);
+    const Vec3 cameraPositionBeforeInvalidScroll = scene.cameraPosition();
+    scene.onScroll(std::numeric_limits<double>::quiet_NaN());
+    scene.onScroll(std::numeric_limits<double>::infinity());
+    assert(distanceSquared(cameraPositionBeforeInvalidScroll, scene.cameraPosition()) < 1e-12);
 
     Scene animatedScene;
     assert(animatedScene.skinningVertices().size() == 36);

@@ -240,7 +240,6 @@ private:
     bool helpKeyWasDown_ = false;
     bool mapOneKeyWasDown_ = false;
     bool mapTwoKeyWasDown_ = false;
-    double scrollRemainder_ = 0.0;
     TestMap map_ = TestMap::PortalRooms;
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
