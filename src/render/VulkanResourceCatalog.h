@@ -16,6 +16,14 @@ namespace rpge::render {
 // Owns Vulkan allocations referenced by generation-checked resource handles.
 // All methods that touch VkDevice objects are renderer-thread operations.
 // retire()/collect() make the GPU completion serial the lifetime boundary.
+struct VulkanImageAliasDesc {
+    std::string key;
+    VkExtent2D extent = {};
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageUsageFlags usage = 0;
+    VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+};
+
 class VulkanResourceCatalog {
 public:
     VulkanResourceCatalog();
@@ -43,6 +51,13 @@ public:
         VkBufferUsageFlags usage,
         VkMemoryPropertyFlags memoryProperties,
         std::uint64_t completedSerial);
+
+    // Creates distinct alias-capable VkImages and binds them to one allocation.
+    // The operation is all-or-nothing; an empty result leaves no owned objects.
+    std::vector<ResourceHandle> createAliasedImages(
+        const std::string& allocationKey,
+        const std::vector<VulkanImageAliasDesc>& images,
+        std::uint64_t frameSerial);
 
     // Non-owning image views (TAAU history, depth targets, etc.) can still
     // participate in material identity and generation validation.
