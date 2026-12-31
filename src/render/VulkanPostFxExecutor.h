@@ -43,7 +43,8 @@ public:
         std::uint32_t frameCounter,
         float exposure,
         VkQueryPool timestampPool,
-        std::uint32_t timestampBase) const;
+        std::uint32_t timestampBase,
+        std::uint64_t frameSerial = 0) const;
 
     // Orders the final postColor read before the renderer's FXAA/presentation pass.
     void recordFinalCompositeBarrier(VkCommandBuffer commandBuffer) const;
@@ -53,6 +54,7 @@ public:
         std::size_t frameIndex,
         std::size_t sourceIndex,
         std::uint64_t frameSerial = 0) const;
+    void setRetireAfterSerial(std::uint64_t completedSerial) noexcept;
     std::size_t passCount() const;
     std::size_t logicalTargetCount() const;
     std::size_t physicalTargetCount() const;
