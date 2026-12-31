@@ -74,6 +74,44 @@ int main() {
     assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
     assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
 
+    // Snapshot copies share leases, so a resource cannot be evicted until
+    // the final in-flight snapshot copy has been released.
+    RenderResourceManager snapshotResources(64, 0);
+    ResourceHandle snapshotMesh = snapshotResources.registerResource(
+        {"snapshot/mesh", ResourceKind::Mesh, 64, 1, false});
+    assert(snapshotMesh);
+    assert(snapshotResources.commitResident(snapshotMesh, 64, 1).accepted);
+    RenderSnapshot leasedFrame;
+    leasedFrame.frameId = 32;
+    assert(leasedFrame.retainResource(snapshotResources, snapshotMesh));
+    assert(leasedFrame.valid());
+    {
+        RenderSnapshot queuedCopy = leasedFrame;
+        assert(queuedCopy.valid());
+        assert(!snapshotResources.markEvicted(snapshotMesh));
+        assert(!snapshotResources.unregisterResource(snapshotMesh));
+    }
+    assert(!snapshotResources.markEvicted(snapshotMesh));
+    leasedFrame.resourceLeases.clear();
+    leasedFrame.retainedResources.clear();
+    assert(snapshotResources.markEvicted(snapshotMesh));
+
+    MaterialCache snapshotMaterials;
+    MaterialKey snapshotKey;
+    snapshotKey.shaderVariant = 1234;
+    MaterialHandle snapshotMaterial = snapshotMaterials.intern(snapshotKey, 1);
+    RenderSnapshot materialFrame;
+    materialFrame.frameId = 33;
+    assert(materialFrame.retainMaterial(snapshotMaterials, snapshotMaterial));
+    {
+        RenderSnapshot materialCopy = materialFrame;
+        assert(materialCopy.valid());
+        assert(!snapshotMaterials.erase(snapshotMaterial));
+        assert(snapshotMaterials.evictUnused(100, 1) == 0);
+    }
+    materialFrame.materialLeases.clear();
+    assert(snapshotMaterials.erase(snapshotMaterial));
+
     // A waiting consumer wakes when a producer publishes a snapshot.
     RenderSnapshotQueue blockingQueue(2);
     std::atomic<std::uint64_t> consumed{0};
