@@ -41,6 +41,7 @@
 #include <tuple>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -2154,6 +2155,8 @@ struct VulkanRenderer::Impl {
     VkDescriptorSetLayout lightingDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingDescriptorPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
+    std::array<Buffer, MAX_FRAMES_IN_FLIGHT> renderInstanceBuffers = {};
+    std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
@@ -2208,6 +2211,8 @@ struct VulkanRenderer::Impl {
     std::uint64_t pendingWidgetRevision=0;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline roomPipeline = VK_NULL_HANDLE;
+    VkPipeline instancedPipeline = VK_NULL_HANDLE;
+    VkPipeline instancedPortalPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPortalPipeline = VK_NULL_HANDLE;
     VkPipeline portalMaskPipeline = VK_NULL_HANDLE;
@@ -3249,19 +3254,23 @@ struct VulkanRenderer::Impl {
     }
 
     void createLightingDescriptorSetLayout() {
-        std::array<VkDescriptorSetLayoutBinding, 7> bindings = {};
+        std::array<VkDescriptorSetLayoutBinding, 8> bindings = {};
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (std::uint32_t i = 1; i < bindings.size(); ++i) {
+        for (std::uint32_t i = 1; i <= 6; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType =
                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         }
+        bindings[7].binding = 7;
+        bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[7].descriptorCount = 1;
+        bindings[7].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
         VkDescriptorSetLayoutCreateInfo createInfo = {};
         createInfo.sType =
@@ -4383,6 +4392,54 @@ struct VulkanRenderer::Impl {
         return buffer;
     }
 
+    Buffer createRenderInstanceStorageBuffer(VkDeviceSize size) {
+        Buffer buffer;
+        buffer.size = std::max<VkDeviceSize>(size, sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = buffer.size;
+        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
+                "vkCreateBuffer(render instances)");
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(render instances)");
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(render instances)");
+        } catch (...) {
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
+        }
+        return buffer;
+    }
+
+    void writeRenderInstanceDescriptor(std::size_t frameIndex) {
+        VkDescriptorBufferInfo info{};
+        info.buffer = renderInstanceBuffers[frameIndex].handle;
+        info.offset = 0;
+        info.range = renderInstanceBuffers[frameIndex].size;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = lightingDescriptorSets[frameIndex];
+        write.dstBinding = 7;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
     void createLightingResources() {
         for (Buffer& buffer : lightingBuffers) {
             buffer.size = sizeof(GpuLightingData);
@@ -4412,13 +4469,23 @@ struct VulkanRenderer::Impl {
                 "vkBindBufferMemory(lighting)");
         }
 
-        std::array<VkDescriptorPoolSize, 2> poolSizes = {};
+        for (std::size_t i = 0; i < renderInstanceBuffers.size(); ++i) {
+            renderInstanceCapacity[i] = 256;
+            renderInstanceBuffers[i] = createRenderInstanceStorageBuffer(
+                static_cast<VkDeviceSize>(renderInstanceCapacity[i]) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        }
+
+        std::array<VkDescriptorPoolSize, 3> poolSizes = {};
         poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         poolSizes[0].descriptorCount =
             static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
         poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         poolSizes[1].descriptorCount =
             static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT * 6);
+        poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSizes[2].descriptorCount =
+            static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
         VkDescriptorPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.maxSets =
@@ -4463,14 +4530,18 @@ struct VulkanRenderer::Impl {
                 {surfaceMapSampler, cubeAlphaMask.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
             };
-            std::array<VkWriteDescriptorSet, 7> writes = {};
+            VkDescriptorBufferInfo instanceBufferInfo{};
+            instanceBufferInfo.buffer = renderInstanceBuffers[i].handle;
+            instanceBufferInfo.offset = 0;
+            instanceBufferInfo.range = renderInstanceBuffers[i].size;
+            std::array<VkWriteDescriptorSet, 8> writes = {};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = lightingDescriptorSets[i];
             writes[0].dstBinding = 0;
             writes[0].descriptorCount = 1;
             writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             writes[0].pBufferInfo = &bufferInfo;
-            for (std::size_t binding = 1; binding < writes.size(); ++binding) {
+            for (std::size_t binding = 1; binding <= 6; ++binding) {
                 VkWriteDescriptorSet& write = writes[binding];
                 write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 write.dstSet = lightingDescriptorSets[i];
@@ -4480,6 +4551,12 @@ struct VulkanRenderer::Impl {
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 write.pImageInfo = &imageInfos[binding - 1];
             }
+            writes[7].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[7].dstSet = lightingDescriptorSets[i];
+            writes[7].dstBinding = 7;
+            writes[7].descriptorCount = 1;
+            writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[7].pBufferInfo = &instanceBufferInfo;
             vkUpdateDescriptorSets(
                 device, static_cast<std::uint32_t>(writes.size()),
                 writes.data(), 0, nullptr);
@@ -6482,12 +6559,20 @@ struct VulkanRenderer::Impl {
         const VkShaderModule vertex =
             createShaderModule(shaderDir + "/render.vert.spv");
         VkShaderModule fragment = VK_NULL_HANDLE;
+        VkShaderModule instancedVertex = VK_NULL_HANDLE;
         VkShaderModule overlayFragment = VK_NULL_HANDLE;
         try {
+            instancedVertex = createShaderModule(shaderDir + "/render_instanced.vert.spv");
             fragment = createShaderModule(shaderDir + "/render.frag.spv");
             overlayFragment = createShaderModule(shaderDir + "/render_single.frag.spv");
             roomPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+            instancedPipeline = createGraphicsPipeline(
+                instancedVertex, fragment, false, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+            instancedPortalPipeline = createGraphicsPipeline(
+                instancedVertex, fragment, true, false, true, true,
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
@@ -6514,6 +6599,9 @@ struct VulkanRenderer::Impl {
             if (overlayFragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, overlayFragment, nullptr);
             }
+            if (instancedVertex != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, instancedVertex, nullptr);
+            }
             if (fragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, fragment, nullptr);
             }
@@ -6521,6 +6609,7 @@ struct VulkanRenderer::Impl {
             throw;
         }
         vkDestroyShaderModule(device, overlayFragment, nullptr);
+        vkDestroyShaderModule(device, instancedVertex, nullptr);
         vkDestroyShaderModule(device, fragment, nullptr);
         vkDestroyShaderModule(device, vertex, nullptr);
 
@@ -6621,6 +6710,14 @@ struct VulkanRenderer::Impl {
             }
         }
         fxaaFramebuffers.clear();
+        if (instancedPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, instancedPipeline, nullptr);
+            instancedPipeline = VK_NULL_HANDLE;
+        }
+        if (instancedPortalPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, instancedPortalPipeline, nullptr);
+            instancedPortalPipeline = VK_NULL_HANDLE;
+        }
         if (roomPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, roomPipeline, nullptr);
             roomPipeline = VK_NULL_HANDLE;
