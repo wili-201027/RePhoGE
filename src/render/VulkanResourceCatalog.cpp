@@ -31,6 +31,9 @@ std::uint64_t handleKey(MaterialHandle handle) noexcept {
 } // namespace
 
 struct VulkanResourceCatalog::Impl {
+    explicit Impl(std::uint64_t budgetBytes)
+        : resources(budgetBytes, 2) {}
+
     struct ResourceRecord {
         ResourceHandle handle;
         ResourceKind kind = ResourceKind::Other;
@@ -129,12 +132,18 @@ struct VulkanResourceCatalog::Impl {
         }
     }
 
-    bool validImage(ResourceHandle handle) const noexcept {
+    bool validResource(ResourceHandle handle) const noexcept {
         const auto found = resourceRecords.find(handleKey(handle));
         return found != resourceRecords.end() &&
             !found->second.retiring &&
-            found->second.view != VK_NULL_HANDLE &&
             resources.valid(handle);
+    }
+
+    bool validImage(ResourceHandle handle) const noexcept {
+        const auto found = resourceRecords.find(handleKey(handle));
+        return validResource(handle) &&
+            found->second.kind == ResourceKind::Texture &&
+            found->second.view != VK_NULL_HANDLE;
     }
 
     void destroyResource(ResourceRecord& record) noexcept {
@@ -177,10 +186,9 @@ void VulkanResourceCatalog::initialize(
     if (impl_ && impl_->initialized())
         throw std::logic_error("VulkanResourceCatalog is already initialized");
 
-    auto next = std::make_unique<Impl>();
+    auto next = std::make_unique<Impl>(residentBudgetBytes);
     next->physicalDevice = physicalDevice;
     next->device = device;
-    next->resources = RenderResourceManager(residentBudgetBytes, 2);
 
     VkDescriptorPoolSize poolSize{};
     poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -398,7 +406,7 @@ VkBuffer VulkanResourceCatalog::buffer(ResourceHandle handle) const noexcept {
 }
 
 bool VulkanResourceCatalog::valid(ResourceHandle handle) const noexcept {
-    return impl_ && impl_->validImage(handle);
+    return impl_ && impl_->validResource(handle);
 }
 
 bool VulkanResourceCatalog::acquireMaterial(
