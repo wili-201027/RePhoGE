@@ -10,6 +10,25 @@
 using namespace rpge::render;
 
 int main() {
+    // Vulkan descriptor layout and sampler identities must be part of the
+    // material key: otherwise equal shader/material data could reuse a set
+    // allocated against an incompatible descriptor layout or sampler.
+    MaterialCache cache;
+    MaterialKey baseKey;
+    baseKey.shaderVariant = 7;
+    baseKey.layoutSignature = 11;
+    MaterialKey differentLayout = baseKey;
+    differentLayout.descriptorLayoutIdentity = 101;
+    MaterialKey differentSampler = differentLayout;
+    differentSampler.samplerIdentity = 202;
+    const MaterialHandle baseMaterial = cache.intern(baseKey, 1);
+    const MaterialHandle layoutMaterial = cache.intern(differentLayout, 1);
+    const MaterialHandle samplerMaterial = cache.intern(differentSampler, 1);
+    assert(baseMaterial && layoutMaterial && samplerMaterial);
+    assert(baseMaterial != layoutMaterial);
+    assert(layoutMaterial != samplerMaterial);
+    assert(cache.intern(differentLayout, 2) == layoutMaterial);
+
     VulkanResourceCatalog catalog;
 
     assert(!catalog.valid({}));
