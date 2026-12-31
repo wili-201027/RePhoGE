@@ -152,6 +152,7 @@ private:
     double fpsLastUpdate_ = 0.0;
     std::uint64_t fpsFrameCount_ = 0;
     int displayedFps_ = 0;
+    std::uint64_t renderFrameId_ = 0;
 };
 
 template<typename T, typename... Args>
