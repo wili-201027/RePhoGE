@@ -45,12 +45,23 @@ GpuInstanceTable::SyncStats GpuInstanceTable::syncFromSnapshot(
 
         const InstanceMatrix current = makeInstanceMatrix(record.transform);
         const auto temporal = history.resolveMatrix(prop.stableId, current);
-        record.previous = temporal.previous;
         history.stageMatrix(prop.stableId, current);
 
+        // A matching Scene revision guarantees that transform, color and
+        // surface parameters are unchanged. Keep the existing 208-byte GPU
+        // record and avoid packing/memcmp on this stationary-object fast path.
+        if (prior != slots_.end() &&
+            sourceInstanceRevisions_[prior->second] == prop.instanceRevision) {
+            seenEpochs_[prior->second] = syncEpoch_;
+            ++stats.unchanged;
+            continue;
+        }
+
+        record.previous = temporal.previous;
         const UpsertResult result = upsert(record);
         if (result.firstInstance == InvalidSlot) continue;
         seenEpochs_[result.firstInstance] = syncEpoch_;
+        sourceInstanceRevisions_[result.firstInstance] = prop.instanceRevision;
         if (result.inserted) ++stats.inserted;
         else if (result.changed) ++stats.updated;
         else ++stats.unchanged;
