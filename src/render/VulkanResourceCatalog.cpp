@@ -399,6 +399,47 @@ ResourceHandle VulkanResourceCatalog::registerExternalImage(
     return handle;
 }
 
+ResourceHandle VulkanResourceCatalog::adoptImage(
+    const std::string& key,
+    VkImage image,
+    VkImageView view,
+    VkDeviceMemory memory,
+    std::uint64_t allocationBytes) {
+    if (!impl_ || !impl_->initialized() || key.empty() ||
+        image == VK_NULL_HANDLE || view == VK_NULL_HANDLE ||
+        memory == VK_NULL_HANDLE || allocationBytes == 0) {
+        return {};
+    }
+    ResourceHandle handle;
+    if (!impl_->addResident(
+            key, ResourceKind::Texture, allocationBytes, 0, handle)) {
+        return {};
+    }
+    Impl::ResourceRecord record;
+    record.handle = handle;
+    record.kind = ResourceKind::Texture;
+    record.image = image;
+    record.view = view;
+    record.memory = memory;
+    record.ownsImage = true;
+    record.ownsView = true;
+    record.ownsMemory = true;
+    try {
+        const auto inserted = impl_->resourceRecords.emplace(
+            handleKey(handle), std::move(record));
+        if (!inserted.second) {
+            impl_->removeKey(handle);
+            impl_->resources.unregisterResource(handle);
+            return {};
+        }
+    } catch (...) {
+        impl_->removeKey(handle);
+        impl_->resources.unregisterResource(handle);
+        throw;
+    }
+    return handle;
+}
+
 VkImage VulkanResourceCatalog::image(ResourceHandle handle) const noexcept {
     if (!impl_ || !handle) return VK_NULL_HANDLE;
     const auto found = impl_->resourceRecords.find(handleKey(handle));
