@@ -1,0 +1,64 @@
+# Vulkan resource catalog
+
+## Current integration
+
+`VulkanResourceCatalog` is the renderer-thread owner for generation-checked
+Vulkan resources and material descriptor sets. It uses the existing
+`RenderResourceManager` for resident-byte accounting and `MaterialCache` for
+material-key deduplication.
+
+The current post-process integration covers:
+
+- Vulkan-owned post-process color images, image views and device memory.
+- Non-owning registration of TAAU history and depth image views.
+- Per-pass descriptor sets and FXAA descriptors acquired through the shared
+  material cache.
+- Last-use serial propagation from command recording to material and texture
+  records.
+- Deferred descriptor/resource retirement after the corresponding frame
+  fence has signalled.
+- Device-idle shutdown that destroys the catalog descriptor pool before
+  releasing catalog-owned images and buffers.
+
+All catalog operations that touch Vulkan objects are renderer-thread
+operations. The catalog is not a concurrent resource-loading service.
+
+## Lifetime contract
+
+The renderer reserves a monotonically increasing serial while recording a
+frame and commits it only after `vkQueueSubmit` succeeds. The serial is stored
+alongside the frame-slot fence. A successful wait of that fence advances the
+completed serial; swapchain teardown additionally waits for all frame fences
+and presentation idle before retiring its post-process resources.
+
+Material records retain texture handles. Retiring a texture also retires
+materials that reference it. Collection frees descriptor sets before
+destroying image views, images, buffers or their memory. External image views
+are registered as non-owning: the subsystem that created them remains
+responsible for destroying them.
+
+## Deliberate limitations
+
+This is an incremental integration, not yet a full Vulkan asset system:
+
+- The renderer's post-process targets use the catalog. Scene color, velocity,
+  depth, TAAU history creation, static material textures, lighting resources,
+  geometry buffers and renderer pipelines still have their existing owners.
+- The catalog currently uses one ordinary combined-image-sampler descriptor
+  pool. Bindless indexing and descriptor-buffer support are not enabled.
+- Catalog images and buffers currently receive individual Vulkan memory
+  allocations. Render-graph alias slots are not yet Vulkan memory aliases.
+- External image byte estimates are accounting metadata, not queried Vulkan
+  allocation sizes. The catalog does not own those external allocations.
+- The default resident budget is 512 MiB. Applications with unusually large
+  post-process graphs should configure the catalog budget from their device
+  memory policy before enabling more catalog-owned resources.
+- `tests/VulkanResourceCatalogTests.cpp` currently covers no-device lifecycle
+  and invalid-input behavior. It is not yet registered as a CTest target; the
+  full Vulkan-device creation, descriptor reuse and deferred-retirement paths
+  still require GPU-backed validation.
+
+The next increment should move static textures and scene targets into the
+catalog, add precise external-resource allocation metadata, register the
+lifecycle tests in CMake, and then add descriptor-indexing only when device
+features and limits justify it.
