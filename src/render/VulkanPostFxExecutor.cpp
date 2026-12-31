@@ -156,15 +156,28 @@ struct VulkanPostFxExecutor::Impl {
 
     void registerExternalImages() {
         if (!config.resourceCatalog) return;
-        const std::uint64_t pixels =
-            static_cast<std::uint64_t>(config.extent.width) *
-            static_cast<std::uint64_t>(config.extent.height);
+        const VkExtent2D taauExtent =
+            config.taauHistoryExtent.width > 0 &&
+                    config.taauHistoryExtent.height > 0
+                ? config.taauHistoryExtent
+                : config.extent;
+        const VkExtent2D depthExtent =
+            config.depthExtent.width > 0 &&
+                    config.depthExtent.height > 0
+                ? config.depthExtent
+                : config.extent;
+        const std::uint64_t taauPixels =
+            static_cast<std::uint64_t>(taauExtent.width) *
+            static_cast<std::uint64_t>(taauExtent.height);
+        const std::uint64_t depthPixels =
+            static_cast<std::uint64_t>(depthExtent.width) *
+            static_cast<std::uint64_t>(depthExtent.height);
         for (std::size_t i = 0; i < config.taauHistoryViews.size(); ++i) {
             taauResourceHandles[i] =
                 config.resourceCatalog->registerExternalImage(
                     "postfx/external/taau/" + std::to_string(i),
                     config.taauHistoryViews[i],
-                    std::max<std::uint64_t>(1, pixels * 8u));
+                    std::max<std::uint64_t>(1, taauPixels * 8u));
             if (!taauResourceHandles[i]) {
                 throw std::runtime_error(
                     "Failed to register external TAAU history image");
@@ -177,7 +190,7 @@ struct VulkanPostFxExecutor::Impl {
                 config.resourceCatalog->registerExternalImage(
                     "postfx/external/depth/" + std::to_string(i),
                     config.depthViews[i],
-                    std::max<std::uint64_t>(1, pixels * 4u));
+                    std::max<std::uint64_t>(1, depthPixels * 4u));
             if (!depthResourceHandles[i]) {
                 throw std::runtime_error(
                     "Failed to register external depth image");
