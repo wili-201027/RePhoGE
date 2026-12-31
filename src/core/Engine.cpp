@@ -9,6 +9,7 @@ extern "C" IGameLayer* REPHOGE_GAME_LAYER_FACTORY();
 #include "core/ErrorReporter.h"
 #include "scenes/Scene.h"
 #include "render/VulkanRenderer.h"
+#include "render/RenderSnapshot.h"
 #ifdef REPHOGE_BUILD_MODULES
 #include "modules/host/ModuleHost.h"
 #endif
@@ -417,8 +418,9 @@ void Engine::render() {
         }
     }
 
+    const auto snapshot = scene_->buildRenderSnapshot(++renderFrameId_);
     renderer_->draw(
-        *scene_, width, height, displayedFps_);
+        *scene_, snapshot, width, height, displayedFps_);
 }
 
 bool Engine::isRunning() const {
