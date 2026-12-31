@@ -29,18 +29,6 @@ std::uint64_t vkHandleIdentity(VkHandle handle) noexcept {
     }
 }
 
-std::uint64_t mixIdentity(
-    std::uint64_t base,
-    std::uint64_t identity) noexcept {
-    identity ^= identity >> 30;
-    identity *= 0xbf58476d1ce4e5b9ull;
-    identity ^= identity >> 27;
-    identity *= 0x94d049bb133111ebull;
-    identity ^= identity >> 31;
-    return base ^ (identity + 0x9e3779b97f4a7c15ull +
-        (base << 6) + (base >> 2));
-}
-
 std::uint64_t handleKey(ResourceHandle handle) noexcept {
     return (static_cast<std::uint64_t>(handle.generation) << 32) |
         static_cast<std::uint64_t>(handle.index);
