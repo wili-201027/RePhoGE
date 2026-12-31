@@ -50,6 +50,7 @@ public:
             slot = static_cast<std::uint32_t>(gpu_.size());
             slots_.emplace(record.stableId, slot);
             gpu_.emplace_back();
+            dirty_.push_back(false);
             inserted = true;
         } else {
             slot = found->second;
@@ -90,7 +91,7 @@ public:
             dirty_[slot] = true;
         }
         gpu_.pop_back();
-        dirty_.erase(last);
+        dirty_.pop_back();
         return true;
     }
 
