@@ -43,8 +43,9 @@ This is an incremental integration, not yet a full Vulkan asset system:
 
 - The renderer's post-process targets and three static material textures
   (`wallNormalMap`, `wallAoMap`, and `cubeAlphaMask`) use the catalog.
-  Scene color, velocity, depth, TAAU history creation, lighting resources,
-  geometry buffers and renderer pipelines still have their existing owners.
+  Scene color, velocity, depth, TAAU history creation, geometry buffers and
+  renderer pipelines still have their existing owners. IBL irradiance and
+  prefiltered cubemaps plus the BRDF LUT are adopted by the catalog.
 - The catalog currently uses one ordinary combined-image-sampler descriptor
   pool. Bindless indexing and descriptor-buffer support are not enabled.
 - Catalog images and buffers currently receive individual Vulkan memory
@@ -61,7 +62,7 @@ This is an incremental integration, not yet a full Vulkan asset system:
   descriptor-layout and sampler identities. GPU-backed descriptor allocation,
   descriptor reuse, and deferred-retirement still require device validation.
 
-The next increment should move scene targets and lighting resources into the
-catalog, replace estimated external-resource byte counts with queried
+The next increment should move scene targets and remaining lighting resources
+into the catalog, replace estimated external-resource byte counts with queried
 allocation metadata where the owning subsystem exposes it, and add
 descriptor-indexing only when device features and limits justify it.
