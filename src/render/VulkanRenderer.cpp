@@ -7558,7 +7558,6 @@ struct VulkanRenderer::Impl {
     }
 
     void draw(
-        Scene& scene,
         const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
         int framebufferHeight,
@@ -7721,7 +7720,7 @@ struct VulkanRenderer::Impl {
                 light.position[0], light.position[1], light.position[2]));
         }
         objectMotion.valid = true;
-        previousPortals = scene.portals;
+        previousPortals = snapshot.portalSystem;
         hasPreviousPortals = true;
 
         VkPresentInfoKHR present = {};
@@ -7753,12 +7752,11 @@ void VulkanRenderer::initialize(GLFWwindow* window, const Scene& scene) {
 }
 
 void VulkanRenderer::draw(
-    Scene& scene,
     const rpge::render::RenderSnapshot& snapshot,
     int framebufferWidth,
     int framebufferHeight,
     int fps) {
-    impl_->draw(scene, snapshot, framebufferWidth, framebufferHeight, fps);
+    impl_->draw(snapshot, framebufferWidth, framebufferHeight, fps);
 }
 
 void VulkanRenderer::setWidgetFrame(const std::vector<std::uint8_t>& rgba8,
