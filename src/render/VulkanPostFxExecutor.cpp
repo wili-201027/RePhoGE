@@ -1,6 +1,7 @@
 #include "render/VulkanPostFxExecutor.h"
 #include "modules/postprocess/PostProcess.h"
 #include "render/RenderGraph.h"
+#include "render/VulkanRenderGraphSync.h"
 
 #include <algorithm>
 #include <array>
@@ -90,6 +91,8 @@ struct VulkanPostFxExecutor::Impl {
     std::unordered_map<std::string, LogicalTarget> targets;
     std::vector<PhysicalTarget> physicalTargets;
     std::vector<Pass> passes;
+    rpge::render::CompiledRenderGraph compiledGraph;
+    std::vector<rpge::render::VulkanGraphBarrierBatch> barriersBeforePass;
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorPool fxaaDescriptorPool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> fxaaDescriptorSets;
@@ -344,6 +347,27 @@ struct VulkanPostFxExecutor::Impl {
         if (!compiled.valid) {
             throw std::runtime_error(
                 "Postprocess RenderGraph compilation failed: " + compiled.error);
+        }
+        // All postprocess passes currently execute on the graphics queue.
+        // Translate their incoming graph dependencies to Vulkan memory
+        // barriers. Attachment layout transitions remain owned by render passes.
+        compiledGraph = compiled;
+        barriersBeforePass.assign(
+            passes.size() + 1,
+            rpge::render::VulkanGraphBarrierBatch{});
+        for (std::size_t passIndex = 0;
+             passIndex < barriersBeforePass.size();
+             ++passIndex) {
+            std::string barrierError;
+            if (!rpge::render::buildVulkanGraphBarrierBatch(
+                    compiledGraph,
+                    static_cast<rpge::render::GraphPassId>(passIndex),
+                    barriersBeforePass[passIndex],
+                    &barrierError)) {
+                throw std::runtime_error(
+                    "Postprocess Vulkan synchronization planning failed: " +
+                    barrierError);
+            }
         }
 
         physicalTargets.resize(compiled.aliasSlots.size());
@@ -780,6 +804,13 @@ struct VulkanPostFxExecutor::Impl {
         }
     }
 
+    void recordFinalCompositeBarrier(VkCommandBuffer commandBuffer) const {
+        if (barriersBeforePass.size() > passes.size()) {
+            rpge::render::recordVulkanGraphBarrierBatch(
+                commandBuffer, barriersBeforePass[passes.size()]);
+        }
+    }
+
     void destroy() {
         if (config.device == VK_NULL_HANDLE) return;
         for (Pass& pass : passes) {
@@ -846,6 +877,8 @@ struct VulkanPostFxExecutor::Impl {
         VkQueryPool timestampPool,
         std::uint32_t timestampBase) const {
         for (std::size_t passIndex = 0; passIndex < passes.size(); ++passIndex) {
+            rpge::render::recordVulkanGraphBarrierBatch(
+                commandBuffer, barriersBeforePass[passIndex]);
             const Pass& pass = passes[passIndex];
             std::array<float, 24> push = pass.desc.push;
             if (pass.desc.name == "ssao" && pass.desc.pushCount > 4) {
@@ -945,6 +978,11 @@ VkDescriptorSet VulkanPostFxExecutor::fxaaDescriptorSet(
             SOURCES_PER_IMAGE +
         sourceIndex;
     return impl_->fxaaDescriptorSets.at(index);
+}
+
+void VulkanPostFxExecutor::recordFinalCompositeBarrier(
+    VkCommandBuffer commandBuffer) const {
+    impl_->recordFinalCompositeBarrier(commandBuffer);
 }
 
 std::size_t VulkanPostFxExecutor::passCount() const {
