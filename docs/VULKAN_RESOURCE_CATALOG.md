@@ -53,12 +53,12 @@ This is an incremental integration, not yet a full Vulkan asset system:
 - The default resident budget is 512 MiB. Applications with unusually large
   post-process graphs should configure the catalog budget from their device
   memory policy before enabling more catalog-owned resources.
-- `tests/VulkanResourceCatalogTests.cpp` currently covers no-device lifecycle
-  and invalid-input behavior. It is not yet registered as a CTest target; the
-  full Vulkan-device creation, descriptor reuse and deferred-retirement paths
-  still require GPU-backed validation.
+- `VulkanResourceCatalogTests` is registered with CTest. It covers no-device
+  lifecycle, invalid-input behavior, and material-key separation by Vulkan
+  descriptor-layout and sampler identities. GPU-backed descriptor allocation,
+  descriptor reuse, and deferred-retirement still require device validation.
 
 The next increment should move static textures and scene targets into the
-catalog, add precise external-resource allocation metadata, register the
-lifecycle tests in CMake, and then add descriptor-indexing only when device
-features and limits justify it.
+catalog, replace estimated external-resource byte counts with queried
+allocation metadata, and add descriptor-indexing only when device features
+and limits justify it.
