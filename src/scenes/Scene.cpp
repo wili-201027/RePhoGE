@@ -564,8 +564,39 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
         }
     }
 
-    snapshot.environmentLights =
-        environment(TestMap::OpenLighting).gatherLights();
+    const auto copyEnvironment = [](const lighting::Environment& source) {
+        rpge::render::RenderEnvironmentSnapshot result;
+        result.lights = source.gatherLights();
+        result.skyRoomMask = source.skyRoomMask();
+        result.revision = source.revision();
+        result.skyRevision = source.skyRevision();
+        if (source.skyLight()) {
+            auto clone = source.skyLight()->clone();
+            result.sky = std::shared_ptr<const lighting::SkyLight>(clone.release());
+        }
+        for (const auto& fog : source.fogVolumes()) {
+            if (fog) result.fogVolumes.push_back(*fog);
+        }
+        return result;
+    };
+    snapshot.activeEnvironment = copyEnvironment(environment(map_));
+    snapshot.openLightingEnvironment = copyEnvironment(environment(TestMap::OpenLighting));
+    snapshot.environmentLights = snapshot.openLightingEnvironment.lights;
+    snapshot.portalSystem = portals;
+    snapshot.mirrorSurface = mirrorSurface();
+    snapshot.mapId = static_cast<std::uint32_t>(map_);
+    snapshot.debugViewId = static_cast<std::uint32_t>(debugView_);
+    snapshot.cameraRotation = cameraRotation_;
+    snapshot.exposure = exposure_;
+    snapshot.chamberFogType = static_cast<int>(chamberFogType());
+    snapshot.hudLines = gameHud_;
+    snapshot.zoneName = zoneName();
+    snapshot.helpVisible = helpVisible_;
+    snapshot.skinningVertices = skinningVertices();
+    snapshot.skinningPalette = skinningPalette_;
+    snapshot.previousSkinningPalette = previousSkinningPalette_;
+    snapshot.physicsShowcaseMesh = physicsShowcase_.mesh();
+    snapshot.physicsShowcaseRoom = physicsShowcase_.room();
 
     consumeGpuParticleFrameInput(snapshot.particleEmit, snapshot.particleUpdate);
     snapshot.hasParticleInput = true;
