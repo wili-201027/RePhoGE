@@ -1,6 +1,7 @@
 #pragma once
 
 #include "modules/animation/Skinning.h"
+#include "render/VulkanResourceCatalog.h"
 
 #include <vulkan/vulkan.h>
 
@@ -25,7 +26,8 @@ public:
         VkPhysicalDevice physicalDevice,
         VkDevice device,
         std::uint32_t graphicsQueueFamily,
-        const std::string& shaderDirectory);
+        const std::string& shaderDirectory,
+        rpge::render::VulkanResourceCatalog* resourceCatalog = nullptr);
     void createRenderResources(
         VkRenderPass renderPass,
         const std::string& shaderDirectory);
@@ -42,7 +44,8 @@ public:
         std::size_t frameIndex,
         const std::vector<anim::SkinVertex>& vertices,
         const std::vector<anim::SkinMatrix>& currentPalette,
-        const std::vector<anim::SkinMatrix>& previousPalette);
+        const std::vector<anim::SkinMatrix>& previousPalette,
+        std::uint64_t frameSerial);
     void recordDraw(
         VkCommandBuffer commandBuffer,
         std::size_t frameIndex,
@@ -59,6 +62,7 @@ private:
         VkBuffer handle = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        rpge::render::ResourceHandle catalogResource;
     };
 
     struct alignas(16) DrawUniform {
@@ -79,6 +83,8 @@ private:
         std::uint32_t vertexCount = 0;
     };
 
+    rpge::render::VulkanResourceCatalog* resourceCatalog_ = nullptr;
+    std::uint64_t lastUseSerial_ = 0;
     VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     std::array<Frame, FRAME_COUNT> frames_{};
@@ -98,7 +104,10 @@ private:
     std::uint32_t findMemoryType(
         std::uint32_t typeFilter,
         VkMemoryPropertyFlags properties) const;
-    Buffer createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage);
+    Buffer createHostBuffer(
+        VkDeviceSize size,
+        VkBufferUsageFlags usage,
+        const char* catalogKey);
     VkShaderModule createShaderModule(const std::string& path) const;
     VkPipeline createComputePipeline(const std::string& path) const;
     void createComputeResources(const std::string& shaderDirectory);
