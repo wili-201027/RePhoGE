@@ -35,6 +35,11 @@ int main() {
     assert(catalog.image({}) == VK_NULL_HANDLE);
     assert(catalog.imageView({}) == VK_NULL_HANDLE);
     assert(catalog.buffer({}) == VK_NULL_HANDLE);
+    assert(!catalog.adoptBuffer(
+        "invalid/null-buffer", VK_NULL_HANDLE, VK_NULL_HANDLE, 256));
+    assert(!catalog.adoptImage(
+        "invalid/null-image", VK_NULL_HANDLE, VK_NULL_HANDLE,
+        VK_NULL_HANDLE, 256));
     assert(catalog.residentBytes() == 0);
     assert(catalog.resourceCount() == 0);
     assert(catalog.materialCount() == 0);
