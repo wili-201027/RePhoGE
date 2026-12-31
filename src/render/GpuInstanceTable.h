@@ -106,15 +106,6 @@ public:
         const RenderSnapshot& snapshot,
         InstanceTransformHistory& history);
 
-    // Revisions let the hot path skip packing and comparing the 208-byte GPU
-    // record for stationary objects. Temporal history is still staged.
-    bool markSnapshotPropUnchanged(
-        std::uint64_t stableId,
-        std::uint64_t sourceRevision,
-        std::uint64_t seenEpoch);
-    void setSnapshotPropRevision(std::uint64_t stableId,
-                                 std::uint64_t sourceRevision);
-
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
     }
