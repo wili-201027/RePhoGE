@@ -412,6 +412,19 @@ if(BUILD_TESTING)
     target_link_libraries(RenderResourceTests PRIVATE Threads::Threads)
     add_test(NAME RenderResourceTests COMMAND RenderResourceTests)
 
+    add_executable(VulkanResourceCatalogTests
+        tests/VulkanResourceCatalogTests.cpp
+        src/render/VulkanResourceCatalog.cpp
+    )
+    target_include_directories(VulkanResourceCatalogTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(VulkanResourceCatalogTests PRIVATE
+        Vulkan::Vulkan
+        Threads::Threads
+    )
+    add_test(NAME VulkanResourceCatalogTests COMMAND VulkanResourceCatalogTests)
+
     add_executable(WorkerPoolTests tests/WorkerPoolTests.cpp)
     target_include_directories(WorkerPoolTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
