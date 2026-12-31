@@ -2253,8 +2253,12 @@ struct VulkanRenderer::Impl {
     SurfaceLightingState surfaceLighting;
     PortalSystem portalLayout;
     std::array<FrameSync, MAX_FRAMES_IN_FLIGHT> frames = {};
+    std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> frameSubmittedSerials = {};
     std::vector<VkFence> imagesInFlight;
     std::size_t currentFrame = 0;
+    std::uint64_t nextGpuSubmissionSerial = 1;
+    std::uint64_t lastSubmittedGpuSerial = 0;
+    std::uint64_t completedGpuSerial = 0;
     std::uint64_t taaFrameCounter = 0;
     bool taauHistoryValid = false;
     Vec3 previousCameraPosition;
@@ -2370,6 +2374,8 @@ struct VulkanRenderer::Impl {
     void cleanup() {
         if (device != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device);
+            completedGpuSerial = std::max(
+                completedGpuSerial, lastSubmittedGpuSerial);
             for (FrameSync& frame : frames) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) {
                     vkDestroySemaphore(device, frame.imageAvailable, nullptr);
@@ -5874,6 +5880,7 @@ struct VulkanRenderer::Impl {
         for (const DepthTarget& target : depthTargets) {
             config.depthViews.push_back(target.sampledView);
         }
+        config.retireAfterSerial = completedGpuSerial;
         postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
             std::move(config));
     }
@@ -6464,8 +6471,11 @@ struct VulkanRenderer::Impl {
         presentReadySemaphores.clear();
         destroyWidgetSurfaceResources();
         destroyCaptureBuffer(); capturedFrameBytes.clear(); capturedFrameWidth=capturedFrameHeight=0; captureRequested=false;
+        if (postFxExecutor) {
+            postFxExecutor->setRetireAfterSerial(completedGpuSerial);
+        }
         postFxExecutor.reset();
-        resourceCatalog.collect(std::numeric_limits<std::uint64_t>::max());
+        resourceCatalog.collect(completedGpuSerial);
         taauPass.destroy();
         particleExecutor.destroyRenderResources();
         skinningExecutor.destroyRenderResources();
@@ -6762,7 +6772,8 @@ struct VulkanRenderer::Impl {
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
-        const Scene& scene) {
+        const Scene& scene,
+        std::uint64_t frameSerial) {
         const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx = static_cast<std::uint32_t>(
             taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
@@ -7225,7 +7236,8 @@ struct VulkanRenderer::Impl {
                 static_cast<std::uint32_t>(currentFrame), writeIdx,
                 static_cast<std::uint32_t>(taaFrameCounter),
                 static_cast<float>(scene.exposure()),
-                timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT);
+                timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT,
+                frameSerial);
         } else {
             const std::size_t passCount =
                 postFxExecutor ? postFxExecutor->passCount() : 0;
@@ -7262,7 +7274,8 @@ struct VulkanRenderer::Impl {
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaaPipeline);
         const VkDescriptorSet fxaaDescriptorSet =
             postFxExecutor->fxaaDescriptorSet(
-                imageIndex, currentFrame, usePostFx ? 0u : writeIdx + 1u);
+                imageIndex, currentFrame, usePostFx ? 0u : writeIdx + 1u,
+                frameSerial);
         vkCmdBindDescriptorSets(
             commandBuffer,
             VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -7353,6 +7366,25 @@ struct VulkanRenderer::Impl {
         checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     }
 
+    void markFenceCompleted(VkFence fence) noexcept {
+        if (fence == VK_NULL_HANDLE) return;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (frames[i].inFlight == fence) {
+                completedGpuSerial = std::max(
+                    completedGpuSerial, frameSubmittedSerials[i]);
+                return;
+            }
+        }
+    }
+
+    std::uint64_t beginGpuSubmissionSerial() {
+        if (nextGpuSubmissionSerial == 0 ||
+            nextGpuSubmissionSerial == std::numeric_limits<std::uint64_t>::max()) {
+            throw std::overflow_error("Vulkan GPU submission serial exhausted");
+        }
+        return nextGpuSubmissionSerial++;
+    }
+
     void recreateSwapchain() {
         int width = 0;
         int height = 0;
@@ -7368,11 +7400,15 @@ struct VulkanRenderer::Impl {
                     vkWaitForFences(
                         device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
                     "vkWaitForFences(swapchain resize)");
+                markFenceCompleted(frame.inFlight);
             }
         }
         checkVk(
             vkQueueWaitIdle(presentQueue),
             "vkQueueWaitIdle(swapchain presentation)");
+        completedGpuSerial = std::max(
+            completedGpuSerial, lastSubmittedGpuSerial);
+        resourceCatalog.collect(completedGpuSerial);
         destroySwapchainResources();
         createSwapchainResources();
     }
@@ -7418,6 +7454,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
             "vkWaitForFences");
+        markFenceCompleted(frame.inFlight);
+        resourceCatalog.collect(completedGpuSerial);
         releaseDeferredStaging(currentFrame);
         if (collectGpuTimings(currentFrame)) {
             const auto quality = adaptiveRenderQuality.observe(frameGpuMilliseconds);
@@ -7454,6 +7492,8 @@ struct VulkanRenderer::Impl {
                 vkWaitForFences(
                     device, 1, &imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX),
                 "vkWaitForFences(swapchain image)");
+            markFenceCompleted(imagesInFlight[imageIndex]);
+            resourceCatalog.collect(completedGpuSerial);
         }
         imagesInFlight[imageIndex] = frame.inFlight;
 
@@ -7472,7 +7512,8 @@ struct VulkanRenderer::Impl {
             hasPendingParticleInput = true;
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
-        recordCommands(frame.commandBuffer, imageIndex, scene);
+        const std::uint64_t frameSerial = beginGpuSubmissionSerial();
+        recordCommands(frame.commandBuffer, imageIndex, scene, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
@@ -7497,7 +7538,15 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
-        if(captureRequested&&captureSupported){checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),"vkWaitForFences(frame capture)");publishCapturedFrame();}
+        frameSubmittedSerials[currentFrame] = frameSerial;
+        lastSubmittedGpuSerial = frameSerial;
+        if(captureRequested&&captureSupported){
+            checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),
+                    "vkWaitForFences(frame capture)");
+            markFenceCompleted(frame.inFlight);
+            resourceCatalog.collect(completedGpuSerial);
+            publishCapturedFrame();
+        }
         timestampQueriesSubmitted[currentFrame] =
             timestampQueryPools[currentFrame] != VK_NULL_HANDLE;
         ++taaFrameCounter;
