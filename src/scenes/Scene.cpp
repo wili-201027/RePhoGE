@@ -516,18 +516,56 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.cameraRight = {frame.right.x, frame.right.y, frame.right.z};
     snapshot.cameraUp = {frame.up.x, frame.up.y, frame.up.z};
 
+    snapshot.props.reserve(movingProps_.size());
     snapshot.movingObjects.reserve(movingProps_.size());
     for (const MovingTestProp& prop : movingProps_) {
-        if (prop.stableId == 0) continue;
-        snapshot.movingObjects.push_back({
-            prop.stableId, {prop.center.x, prop.center.y, prop.center.z}});
+        rpge::render::RenderPropSnapshot copy;
+        copy.stableId = prop.stableId;
+        copy.primitive = static_cast<std::uint8_t>(prop.primitive);
+        copy.orientation = prop.orientation;
+        copy.meshVertices = prop.meshVertices;
+        copy.meshIndices = prop.meshIndices;
+        copy.geometryRevision = prop.geometryRevision;
+        copy.center = prop.center;
+        copy.size = prop.size;
+        copy.color = prop.color;
+        copy.room = prop.room;
+        copy.surfaceMaterial = prop.surfaceMaterial;
+        copy.motionAxis = prop.motionAxis;
+        copy.motionAmplitude = prop.motionAmplitude;
+        copy.motionFrequency = prop.motionFrequency;
+        copy.motionPhase = prop.motionPhase;
+        copy.material = prop.material;
+        snapshot.props.push_back(std::move(copy));
+        if (prop.stableId != 0) {
+            snapshot.movingObjects.push_back({
+                prop.stableId, {prop.center.x, prop.center.y, prop.center.z}});
+        }
     }
+
+    snapshot.movingLightData.reserve(movingLights_.size());
     snapshot.movingLights.reserve(movingLights_.size());
     for (const MovingTestLight& light : movingLights_) {
-        if (light.stableId == 0) continue;
-        snapshot.movingLights.push_back({
-            light.stableId, {light.position.x, light.position.y, light.position.z}});
+        rpge::render::RenderMovingLightSnapshot copy;
+        copy.stableId = light.stableId;
+        copy.position = light.position;
+        copy.basePosition = light.basePosition;
+        copy.color = light.color;
+        copy.energy = light.energy;
+        copy.room = light.room;
+        copy.motionAxis = light.motionAxis;
+        copy.motionAmplitude = light.motionAmplitude;
+        copy.motionFrequency = light.motionFrequency;
+        copy.motionPhase = light.motionPhase;
+        snapshot.movingLightData.push_back(std::move(copy));
+        if (light.stableId != 0) {
+            snapshot.movingLights.push_back({
+                light.stableId, {light.position.x, light.position.y, light.position.z}});
+        }
     }
+
+    snapshot.environmentLights =
+        environment(TestMap::OpenLighting).gatherLights();
 
     consumeGpuParticleFrameInput(snapshot.particleEmit, snapshot.particleUpdate);
     snapshot.hasParticleInput = true;
