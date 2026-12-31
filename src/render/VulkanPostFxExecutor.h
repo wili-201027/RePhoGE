@@ -2,6 +2,8 @@
 
 #include <vulkan/vulkan.h>
 
+#include "render/VulkanResourceCatalog.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +25,7 @@ public:
         std::size_t frameCount = 0;
         std::array<VkImageView, 2> taauHistoryViews = {};
         std::vector<VkImageView> depthViews;
+        rpge::render::VulkanResourceCatalog* resourceCatalog = nullptr;
     };
 
     explicit VulkanPostFxExecutor(Config config);
