@@ -1862,10 +1862,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 std::abs(prop.size.y), prop.color, 20);
             break;
         case DynamicPrimitive::Triangle: {
-            if (prop.meshVertices.size() >= 3) {
-                builder.triangle(vertices, transformLocal(prop.meshVertices[0]),
-                    transformLocal(prop.meshVertices[1]),
-                    transformLocal(prop.meshVertices[2]), prop.color);
+            if (prop.meshVertices().size() >= 3) {
+                builder.triangle(vertices, transformLocal(prop.meshVertices()[0]),
+                    transformLocal(prop.meshVertices()[1]),
+                    transformLocal(prop.meshVertices()[2]), prop.color);
             } else {
                 const Vec3 a = transformLocal(Vec3(-0.5, -0.5, 0.0));
                 const Vec3 b = transformLocal(Vec3( 0.5, -0.5, 0.0));
@@ -1876,25 +1876,25 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
         case DynamicPrimitive::Polygon: {
             std::vector<Vec3> points;
-            points.reserve(prop.meshVertices.size());
-            for (const Vec3& vertex : prop.meshVertices)
+            points.reserve(prop.meshVertices().size());
+            for (const Vec3& vertex : prop.meshVertices())
                 points.push_back(transformLocal(vertex));
             builder.polygon(vertices, points, prop.color);
             break;
         }
         case DynamicPrimitive::Mesh: {
             bool usedVirtualGeometry = false;
-            if (prop.stableId != 0 && prop.meshVertices.size() >= 3 &&
-                prop.meshIndices.size() >= 3 && prop.meshIndices.size() % 3 == 0) {
+            if (prop.stableId != 0 && prop.meshVertices().size() >= 3 &&
+                prop.meshIndices().size() >= 3 && prop.meshIndices().size() % 3 == 0) {
                 DynamicMeshSource source;
                 source.stableId = prop.stableId;
                 source.geometryRevision = prop.geometryRevision;
                 source.position = prop.center;
                 source.scale = prop.size;
                 source.orientation = prop.orientation;
-                source.indices = prop.meshIndices;
-                source.vertices.reserve(prop.meshVertices.size());
-                for (const Vec3& vertex : prop.meshVertices) {
+                source.indices = prop.meshIndices();
+                source.vertices.reserve(prop.meshVertices().size());
+                for (const Vec3& vertex : prop.meshVertices()) {
                     source.vertices.push_back({
                         static_cast<float>(vertex.x),
                         static_cast<float>(vertex.y),
@@ -1921,10 +1921,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
             }
             if (!usedVirtualGeometry) {
                 std::vector<Vec3> points;
-                points.reserve(prop.meshVertices.size());
-                for (const Vec3& vertex : prop.meshVertices)
+                points.reserve(prop.meshVertices().size());
+                for (const Vec3& vertex : prop.meshVertices())
                     points.push_back(transformLocal(vertex));
-                builder.indexedMesh(vertices, points, prop.meshIndices, prop.color);
+                builder.indexedMesh(vertices, points, prop.meshIndices(), prop.color);
             }
             break;
         }
