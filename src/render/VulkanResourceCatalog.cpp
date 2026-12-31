@@ -337,7 +337,7 @@ ResourceHandle VulkanResourceCatalog::createImage(
     }
 }
 
-ResourceHandle VulkanResourceCatalog::createAliasedImages(
+std::vector<ResourceHandle> VulkanResourceCatalog::createAliasedImages(
     const std::string& allocationKey,
     const std::vector<VulkanImageAliasDesc>& images,
     std::uint64_t frameSerial) {
