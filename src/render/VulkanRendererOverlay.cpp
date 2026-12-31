@@ -2,7 +2,7 @@
 
 #include "editor/EditorLayout.h"
 #include "editor/EditorOverlay.h"
-#include "scenes/Scene.h"
+
 
 #include <algorithm>
 #include <array>
@@ -131,7 +131,7 @@ void appendScreenText(
 } // namespace
 
 std::vector<Vertex> buildOverlayMesh(
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     int fps,
     std::uint32_t width,
     std::uint32_t height,
@@ -317,20 +317,20 @@ std::vector<Vertex> buildOverlayMesh(
     } else {
         const std::array<float, 3> panel = {0.025f, 0.035f, 0.055f};
         const std::uint32_t panelWidth = std::min<std::uint32_t>(width - 16, 1040);
-        const std::uint32_t panelHeight = scene.helpVisible() ? 110 : 25;
+        const std::uint32_t panelHeight = snapshot.helpVisible ? 110 : 25;
         appendScreenQuad(
             vertices, 8, 8, 8 + panelWidth, 8 + panelHeight,
             width, height, panel);
 
         appendScreenText(
             vertices,
-            "FPS " + std::to_string(fps) + " | MAP " + scene.zoneName() +
-                " | VIEW " + scene.debugViewName() + extraStatus,
+            "FPS " + std::to_string(fps) + " | MAP " + snapshot.zoneName +
+                " | VIEW " + snapshot.debugViewName + extraStatus,
             14, 12, 1.5, width, height, textColor);
     }
     if (!(editorOverlay && editorOverlay->visible)) {
         double hudY = scene.helpVisible() ? 120.0 : 40.0;
-        for (const std::string& line : scene.gameHud()) {
+        for (const std::string& line : snapshot.hudLines) {
             appendScreenText(
                 vertices, line, 14, hudY, 2.5, width, height, textColor);
             hudY += 26.0;
