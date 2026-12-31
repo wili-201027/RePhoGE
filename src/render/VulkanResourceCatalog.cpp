@@ -80,6 +80,7 @@ struct VulkanResourceCatalog::Impl {
     MaterialCache materials;
     struct SharedImageAllocation {
         VkDeviceMemory memory = VK_NULL_HANDLE;
+        ResourceHandle accountingHandle;
         std::size_t references = 0;
     };
 
@@ -189,6 +190,9 @@ struct VulkanResourceCatalog::Impl {
                         allocation->second.memory != VK_NULL_HANDLE) {
                         vkFreeMemory(device, allocation->second.memory, nullptr);
                     }
+                    removeKey(allocation->second.accountingHandle);
+                    resources.unregisterResource(
+                        allocation->second.accountingHandle);
                     sharedImageAllocations.erase(allocation);
                 }
             }
@@ -350,35 +354,78 @@ ResourceHandle VulkanResourceCatalog::createAliasedImages(
         VkMemoryRequirements requirements{};
         ResourceHandle handle;
     };
+
+    const std::string accountingKey =
+        "__vulkan_alias_allocation__/" + allocationKey;
     std::vector<PendingImage> pending(images.size());
-    VkDeviceMemory memory = VK_NULL_HANDLE;
     std::vector<ResourceHandle> registered;
+    std::vector<ResourceHandle> result;
+    registered.reserve(images.size());
+    result.reserve(images.size());
+
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    ResourceHandle accountingHandle;
+    bool sharedAllocationInserted = false;
     std::uint64_t allocationBytes = 0;
     std::uint32_t memoryTypeBits = 0xFFFFFFFFu;
 
     const auto rollback = [&]() noexcept {
         for (PendingImage& item : pending) {
-            if (item.view != VK_NULL_HANDLE)
+            if (item.view != VK_NULL_HANDLE) {
                 vkDestroyImageView(impl_->device, item.view, nullptr);
-            if (item.image != VK_NULL_HANDLE)
+                item.view = VK_NULL_HANDLE;
+            }
+            if (item.image != VK_NULL_HANDLE) {
                 vkDestroyImage(impl_->device, item.image, nullptr);
+                item.image = VK_NULL_HANDLE;
+            }
+            if (item.handle) {
+                impl_->resourceRecords.erase(handleKey(item.handle));
+            }
         }
-        if (memory != VK_NULL_HANDLE)
+        if (sharedAllocationInserted) {
+            const auto allocation =
+                impl_->sharedImageAllocations.find(allocationKey);
+            if (allocation != impl_->sharedImageAllocations.end()) {
+                if (allocation->second.memory != VK_NULL_HANDLE) {
+                    vkFreeMemory(
+                        impl_->device, allocation->second.memory, nullptr);
+                }
+                impl_->sharedImageAllocations.erase(allocation);
+            }
+        } else if (memory != VK_NULL_HANDLE) {
             vkFreeMemory(impl_->device, memory, nullptr);
+        }
+
         for (ResourceHandle handle : registered) {
             impl_->removeKey(handle);
             impl_->resources.unregisterResource(handle);
         }
+        if (accountingHandle) {
+            impl_->removeKey(accountingHandle);
+            impl_->resources.unregisterResource(accountingHandle);
+        }
     };
 
     try {
+        if (impl_->registeredKeys.find(accountingKey) !=
+            impl_->registeredKeys.end()) {
+            return {};
+        }
+
         for (std::size_t i = 0; i < images.size(); ++i) {
             const VulkanImageAliasDesc& desc = images[i];
-            if (desc.key.empty() || desc.extent.width == 0 ||
-                desc.extent.height == 0 || desc.format == VK_FORMAT_UNDEFINED ||
-                desc.usage == 0 || desc.aspect == 0 ||
+            if (desc.key.empty() || desc.key == accountingKey ||
+                desc.extent.width == 0 || desc.extent.height == 0 ||
+                desc.format == VK_FORMAT_UNDEFINED || desc.usage == 0 ||
+                desc.aspect == 0 ||
                 impl_->registeredKeys.find(desc.key) !=
-                    impl_->registeredKeys.end()) {
+                    impl_->registeredKeys.end() ||
+                std::find_if(
+                    images.begin(), images.begin() + static_cast<std::ptrdiff_t>(i),
+                    [&desc](const VulkanImageAliasDesc& prior) {
+                        return prior.key == desc.key;
+                    }) != images.begin() + static_cast<std::ptrdiff_t>(i)) {
                 return {};
             }
 
@@ -398,15 +445,38 @@ ResourceHandle VulkanResourceCatalog::createAliasedImages(
             checkVk(vkCreateImage(
                 impl_->device, &imageInfo, nullptr, &pending[i].image),
                 "vkCreateImage(aliased catalog)");
-            vkGetImageMemoryRequirements(
-                impl_->device, pending[i].image, &pending[i].requirements);
+
+            VkImageMemoryRequirementsInfo2 requirementsInfo{};
+            requirementsInfo.sType =
+                VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2;
+            requirementsInfo.image = pending[i].image;
+            VkMemoryDedicatedRequirements dedicatedRequirements{};
+            dedicatedRequirements.sType =
+                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
+            VkMemoryRequirements2 requirements2{};
+            requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
+            requirements2.pNext = &dedicatedRequirements;
+            vkGetImageMemoryRequirements2(
+                impl_->device, &requirementsInfo, &requirements2);
+            pending[i].requirements = requirements2.memoryRequirements;
+            if (dedicatedRequirements.requiresDedicatedAllocation == VK_TRUE) {
+                rollback();
+                return {};
+            }
+
             allocationBytes = std::max<std::uint64_t>(
                 allocationBytes, pending[i].requirements.size);
             memoryTypeBits &= pending[i].requirements.memoryTypeBits;
         }
+
+        // Every image is bound at offset zero, which satisfies each individual
+        // memory alignment requirement. The allocation size is the largest
+        // requirement, and the memory type must be supported by all images.
         if (memoryTypeBits == 0 || allocationBytes == 0 ||
-            !impl_->budgetAllows(allocationBytes *
-                static_cast<std::uint64_t>(images.size()))) {
+            images.size() >
+                std::numeric_limits<std::uint64_t>::max() - allocationBytes ||
+            !impl_->budgetAllows(
+                allocationBytes + static_cast<std::uint64_t>(images.size()))) {
             rollback();
             return {};
         }
@@ -430,19 +500,27 @@ ResourceHandle VulkanResourceCatalog::createAliasedImages(
             viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = images[i].format;
             viewInfo.subresourceRange.aspectMask = images[i].aspect;
+            viewInfo.subresourceRange.baseMipLevel = 0;
             viewInfo.subresourceRange.levelCount = 1;
+            viewInfo.subresourceRange.baseArrayLayer = 0;
             viewInfo.subresourceRange.layerCount = 1;
             checkVk(vkCreateImageView(
                 impl_->device, &viewInfo, nullptr, &pending[i].view),
                 "vkCreateImageView(aliased image)");
         }
 
-        // Charge the shared allocation conservatively to every logical image.
-        // This overestimates residency, but can never under-budget aliased memory.
+        // Account the shared VkDeviceMemory once, plus one byte per logical
+        // image handle so RenderResourceManager can still track each generation.
+        if (!impl_->addResident(
+                accountingKey, ResourceKind::Other,
+                allocationBytes, frameSerial, accountingHandle)) {
+            rollback();
+            return {};
+        }
         for (std::size_t i = 0; i < images.size(); ++i) {
             if (!impl_->addResident(
-                    images[i].key, ResourceKind::Texture,
-                    allocationBytes, frameSerial, pending[i].handle)) {
+                    images[i].key, ResourceKind::Texture, 1,
+                    frameSerial, pending[i].handle)) {
                 rollback();
                 return {};
             }
@@ -451,26 +529,40 @@ ResourceHandle VulkanResourceCatalog::createAliasedImages(
 
         Impl::SharedImageAllocation shared;
         shared.memory = memory;
+        shared.accountingHandle = accountingHandle;
         shared.references = images.size();
-        impl_->sharedImageAllocations.emplace(allocationKey, shared);
+        const auto inserted = impl_->sharedImageAllocations.emplace(
+            allocationKey, shared);
+        if (!inserted.second) {
+            rollback();
+            return {};
+        }
+        sharedAllocationInserted = true;
         memory = VK_NULL_HANDLE;
 
-        std::vector<ResourceHandle> result;
-        result.reserve(images.size());
         for (std::size_t i = 0; i < images.size(); ++i) {
             Impl::ResourceRecord record;
             record.handle = pending[i].handle;
             record.kind = ResourceKind::Texture;
             record.image = pending[i].image;
             record.view = pending[i].view;
-            record.memory = impl_->sharedImageAllocations.at(allocationKey).memory;
+            record.memory = shared.memory;
             record.ownsImage = true;
             record.ownsView = true;
             record.sharedAllocationKey = allocationKey;
-            impl_->resourceRecords.emplace(handleKey(record.handle), record);
-            result.push_back(record.handle);
-            pending[i].image = VK_NULL_HANDLE;
-            pending[i].view = VK_NULL_HANDLE;
+            const auto resourceInserted = impl_->resourceRecords.emplace(
+                handleKey(record.handle), std::move(record));
+            if (!resourceInserted.second) {
+                rollback();
+                return {};
+            }
+            result.push_back(pending[i].handle);
+        }
+
+        for (PendingImage& item : pending) {
+            item.image = VK_NULL_HANDLE;
+            item.view = VK_NULL_HANDLE;
+            item.handle = {};
         }
         return result;
     } catch (...) {
