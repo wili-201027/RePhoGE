@@ -180,10 +180,17 @@ public:
         UploadPlan plan;
         plan.instanceCount = static_cast<std::uint32_t>(gpu_.size());
         plan.revision = revision_;
-        // Count changes do not imply that every record changed. Appends are
-        // represented by the new slots' revisions; removals only change the
-        // logical draw count unless compaction moved a surviving record.
-        (void)uploadedCount;
+        // A newly allocated per-frame buffer has no valid records, so seed it
+        // with one contiguous upload. Later appends/edits use slot revisions;
+        // removals only reduce the draw count unless compaction moved a record.
+        if (uploadedCount == 0 && !gpu_.empty()) {
+            plan.fullUpload = true;
+            plan.ranges.push_back({
+                0u, static_cast<std::uint32_t>(gpu_.size()), 0u,
+                gpu_.size() * sizeof(VulkanRendererInternal::GpuRenderInstanceData)
+            });
+            return plan;
+        }
         plan.ranges = dirtyRangesSince(uploadedRevision);
         return plan;
     }
