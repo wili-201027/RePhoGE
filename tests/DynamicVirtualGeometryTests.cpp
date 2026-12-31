@@ -16,6 +16,12 @@ int main(){
     source.geometry=geometry;
     assert(cache.buildOrUpdate(source));
     assert(!cache.buildOrUpdate(source));
+    assert(cache.stats().rebuiltMeshes==1);
+    auto impostor=std::make_shared<rpge::render::RenderGeometrySnapshot>(*geometry);
+    rpge::render::DynamicMeshSource stale=source;
+    stale.geometry=impostor;
+    rpge::render::DynamicMeshSelection staleSelection;
+    assert(!cache.select(stale,view,0,staleSelection));
     vgeo::View view;view.cameraPosition={0,0,-4};view.useFrustum=false;
     view.pixelErrorThreshold=1.0f;
     rpge::render::DynamicMeshSelection selection;
@@ -33,6 +39,7 @@ int main(){
     revised->indices={0,1,4,1,2,4,2,3,4,3,0,4};
     source.geometryRevision=2;source.geometry=revised;
     assert(cache.buildOrUpdate(source));
+    assert(cache.stats().rebuiltMeshes==2);
     assert(cache.size()==1);
     assert(cache.erase(source.stableId));
 }
