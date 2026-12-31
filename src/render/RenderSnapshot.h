@@ -3,6 +3,7 @@
 #include "render/RenderResourceManager.h"
 
 #include <array>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -12,8 +13,6 @@
 
 namespace rpge::render {
 
-// Stable identity is independent from the Scene container's address/order.
-// Generation changes whenever an entity's render identity is recycled.
 struct RenderObjectId {
     std::uint32_t index = 0xFFFFFFFFu;
     std::uint32_t generation = 0;
@@ -62,9 +61,9 @@ struct RenderSnapshot {
     }
 };
 
-// Bounded hand-off queue. It never silently discards a snapshot: publish()
-// returns false when full or when a stale/out-of-order frame is submitted.
-// This provides explicit back-pressure while preserving resource lifetimes.
+// Bounded hand-off queue with explicit back-pressure and deterministic shutdown.
+// publish() never overwrites queued work. waitAcquire() blocks without polling
+// and returns null only after close() and after all queued snapshots are drained.
 class RenderSnapshotQueue {
 public:
     explicit RenderSnapshotQueue(std::size_t capacity = 2)
@@ -72,11 +71,14 @@ public:
 
     bool publish(std::shared_ptr<const RenderSnapshot> snapshot) {
         if (!snapshot || !snapshot->valid()) return false;
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (queue_.size() >= capacity_) return false;
-        if (snapshot->frameId <= lastPublishedFrame_) return false;
-        lastPublishedFrame_ = snapshot->frameId;
-        queue_.push_back(std::move(snapshot));
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (closed_ || queue_.size() >= capacity_ ||
+                snapshot->frameId <= lastPublishedFrame_) return false;
+            lastPublishedFrame_ = snapshot->frameId;
+            queue_.push_back(std::move(snapshot));
+        }
+        available_.notify_one();
         return true;
     }
 
@@ -86,6 +88,28 @@ public:
         auto snapshot = std::move(queue_.front());
         queue_.pop_front();
         return snapshot;
+    }
+
+    std::shared_ptr<const RenderSnapshot> waitAcquire() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        available_.wait(lock, [this] { return closed_ || !queue_.empty(); });
+        if (queue_.empty()) return {};
+        auto snapshot = std::move(queue_.front());
+        queue_.pop_front();
+        return snapshot;
+    }
+
+    void close() noexcept {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+        }
+        available_.notify_all();
+    }
+
+    bool closed() const noexcept {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return closed_;
     }
 
     std::size_t size() const noexcept {
@@ -103,8 +127,10 @@ public:
 private:
     const std::size_t capacity_;
     mutable std::mutex mutex_;
+    std::condition_variable available_;
     std::deque<std::shared_ptr<const RenderSnapshot>> queue_;
     std::uint64_t lastPublishedFrame_ = 0;
+    bool closed_ = false;
 };
 
 } // namespace rpge::render
