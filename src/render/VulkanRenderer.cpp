@@ -2334,7 +2334,7 @@ struct VulkanRenderer::Impl {
         createIblComputeResources();
         particleExecutor.initialize(
             physicalDevice, device, graphicsFamily,
-            PARTICLE_SHADER_DIR, 4096);
+            PARTICLE_SHADER_DIR, 4096, &resourceCatalog);
         skinningExecutor.initialize(
             physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR);
         createMaterialTextures();
@@ -6949,7 +6949,7 @@ struct VulkanRenderer::Impl {
         }
         particleUpdate.maxParticles = particleExecutor.capacity();
         particleExecutor.recordCompute(
-            commandBuffer, particleEmit, particleUpdate);
+            commandBuffer, particleEmit, particleUpdate, frameSerial);
         skinningExecutor.recordCompute(
             commandBuffer, currentFrame,
             scene.skinningVertices(), scene.skinningPalette(),
