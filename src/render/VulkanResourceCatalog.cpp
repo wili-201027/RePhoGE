@@ -440,6 +440,44 @@ ResourceHandle VulkanResourceCatalog::adoptImage(
     return handle;
 }
 
+ResourceHandle VulkanResourceCatalog::adoptBuffer(
+    const std::string& key,
+    VkBuffer buffer,
+    VkDeviceMemory memory,
+    std::uint64_t allocationBytes) {
+    if (!impl_ || !impl_->initialized() || key.empty() ||
+        buffer == VK_NULL_HANDLE || memory == VK_NULL_HANDLE ||
+        allocationBytes == 0) {
+        return {};
+    }
+    ResourceHandle handle;
+    if (!impl_->addResident(
+            key, ResourceKind::Buffer, allocationBytes, 0, handle)) {
+        return {};
+    }
+    Impl::ResourceRecord record;
+    record.handle = handle;
+    record.kind = ResourceKind::Buffer;
+    record.buffer = buffer;
+    record.memory = memory;
+    record.ownsBuffer = true;
+    record.ownsMemory = true;
+    try {
+        const auto inserted = impl_->resourceRecords.emplace(
+            handleKey(handle), std::move(record));
+        if (!inserted.second) {
+            impl_->removeKey(handle);
+            impl_->resources.unregisterResource(handle);
+            return {};
+        }
+    } catch (...) {
+        impl_->removeKey(handle);
+        impl_->resources.unregisterResource(handle);
+        throw;
+    }
+    return handle;
+}
+
 VkImage VulkanResourceCatalog::image(ResourceHandle handle) const noexcept {
     if (!impl_ || !handle) return VK_NULL_HANDLE;
     const auto found = impl_->resourceRecords.find(handleKey(handle));
