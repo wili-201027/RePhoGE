@@ -50,6 +50,22 @@ int main() {
         },
         1);
     assert(unavailableAliases.empty());
+    assert(catalog.createAliasedImages(
+        "",
+        {
+            {"test/alias-empty-a", {64, 64}, VK_FORMAT_R8G8B8A8_UNORM,
+             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT},
+            {"test/alias-empty-b", {64, 64}, VK_FORMAT_R8G8B8A8_UNORM,
+             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT}
+        },
+        1).empty());
+    assert(catalog.createAliasedImages(
+        "test/one-image",
+        {
+            {"test/alias-only", {64, 64}, VK_FORMAT_R8G8B8A8_UNORM,
+             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT}
+        },
+        1).empty());
     assert(catalog.residentBytes() == 0);
     assert(catalog.resourceCount() == 0);
     assert(catalog.materialCount() == 0);
