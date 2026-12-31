@@ -48,6 +48,10 @@ class DynamicVirtualGeometry {
         std::uint64_t lastSelectionKey=0;
         std::vector<std::uint32_t> selectedClusters;
         vgeo::SelectionStats selectionStats;
+        mutable std::uint64_t expandedKey=0;
+        mutable bool expandedValid=false;
+        mutable std::vector<Vec3> expandedPositions;
+        mutable std::vector<std::uint32_t> expandedIndices;
     };
 public:
     bool buildOrUpdate(const DynamicMeshSource& source,
@@ -81,6 +85,9 @@ public:
         entry.valid=true;
         entry.lastSelectionKey=0;
         entry.selectedClusters.clear();
+        entry.expandedValid=false;
+        entry.expandedPositions.clear();
+        entry.expandedIndices.clear();
         return true;
     }
 
@@ -118,27 +125,50 @@ public:
            selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
            selection.sourceIndices.size()%3!=0)return false;
-        const auto& baseVertices=found->second.mesh.positions();
-        const std::size_t base=positions.size();
-        if(base>std::numeric_limits<std::uint32_t>::max()-
-                   selection.sourceIndices.size())return false;
+        Entry& entry=found->second;
+        std::uint64_t key=0x455850414E444544ull;
+        const auto addDouble=[&](double value) {
+            std::uint64_t bits=0;
+            static_assert(sizeof(bits)==sizeof(value));
+            std::memcpy(&bits,&value,sizeof(bits));
+            key=mix(key,bits);
+        };
+        addDouble(source.position.x);addDouble(source.position.y);addDouble(source.position.z);
+        addDouble(source.scale.x);addDouble(source.scale.y);addDouble(source.scale.z);
         const Quat rotation=source.orientation.normalized();
-        std::vector<std::uint32_t> remap(baseVertices.size(),
-            std::numeric_limits<std::uint32_t>::max());
-        for(std::uint32_t original:selection.sourceIndices){
-            if(original>=baseVertices.size())return false;
-            if(remap[original]==std::numeric_limits<std::uint32_t>::max()){
-                const auto& p=baseVertices[original];
-                const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
-                const Vec3 rotated=rotation.rotate(local);
-                remap[original]=static_cast<std::uint32_t>(positions.size());
-                positions.emplace_back(source.position.x+rotated.x,
-                                        source.position.y+rotated.y,
-                                        source.position.z+rotated.z);
+        addDouble(rotation.w);addDouble(rotation.x);addDouble(rotation.y);addDouble(rotation.z);
+        key=mix(key,selection.sourceIndices.size());
+        for(std::uint32_t index:selection.sourceIndices) key=mix(key,index);
+        if(!entry.expandedValid || entry.expandedKey!=key) {
+            const auto& baseVertices=entry.mesh.positions();
+            std::vector<std::uint32_t> remap(baseVertices.size(),
+                std::numeric_limits<std::uint32_t>::max());
+            std::vector<Vec3> expandedPositions;
+            std::vector<std::uint32_t> expandedIndices;
+            expandedIndices.reserve(selection.sourceIndices.size());
+            for(std::uint32_t original:selection.sourceIndices) {
+                if(original>=baseVertices.size()) return false;
+                if(remap[original]==std::numeric_limits<std::uint32_t>::max()) {
+                    const auto& p=baseVertices[original];
+                    const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
+                    const Vec3 rotated=rotation.rotate(local);
+                    remap[original]=static_cast<std::uint32_t>(expandedPositions.size());
+                    expandedPositions.emplace_back(source.position.x+rotated.x,
+                        source.position.y+rotated.y,source.position.z+rotated.z);
+                }
+                expandedIndices.push_back(remap[original]);
             }
-            indices.push_back(remap[original]);
+            entry.expandedPositions=std::move(expandedPositions);
+            entry.expandedIndices=std::move(expandedIndices);
+            entry.expandedKey=key;
+            entry.expandedValid=true;
         }
-        (void)base;
+        if(positions.size()>std::numeric_limits<std::uint32_t>::max()-
+            entry.expandedPositions.size()) return false;
+        const std::uint32_t base=static_cast<std::uint32_t>(positions.size());
+        positions.insert(positions.end(),entry.expandedPositions.begin(),entry.expandedPositions.end());
+        indices.reserve(indices.size()+entry.expandedIndices.size());
+        for(std::uint32_t index:entry.expandedIndices) indices.push_back(base+index);
         return true;
     }
 
