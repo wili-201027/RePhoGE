@@ -15,6 +15,7 @@
 #include "modules/physicsx/PhysicsShowcase.h"
 #include "world/world.h"
 #include "core/InputSystem.h"
+#include "render/RenderSnapshot.h"
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -103,6 +104,9 @@ public:
 
     explicit Scene(bool editorMode = false);
     void update(double dt);
+    // Deep-copy the render-facing state for one frame. The returned value owns
+    // all data it exposes and contains no pointers or references into Scene.
+    rpge::render::RenderSnapshot buildRenderSnapshot(std::uint64_t frameId);
 
     // Live editor world. The renderer consumes the same props/lights and
     // lighting::Environment as the standalone runtime.
