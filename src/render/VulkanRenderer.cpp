@@ -5542,13 +5542,16 @@ struct VulkanRenderer::Impl {
 
         vgeo::View dynamicView;
         const VkExtent2D dynamicProjection = cameraProjectionExtent();
+        const Vec3 snapshotCameraPosition(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame snapshotCamera = cameraFrameFromRotation(snapshot.cameraRotation);
         const Mat4 dynamicViewProjection = makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
+            snapshotCameraPosition, snapshotCamera,
             dynamicProjection.width, dynamicProjection.height);
         dynamicView.cameraPosition = {
-            static_cast<float>(scene.cameraPosition().x),
-            static_cast<float>(scene.cameraPosition().y),
-            static_cast<float>(scene.cameraPosition().z)};
+            static_cast<float>(snapshotCameraPosition.x),
+            static_cast<float>(snapshotCameraPosition.y),
+            static_cast<float>(snapshotCameraPosition.z)};
         dynamicView.frustum = vgeo::extractFrustumPlanes(dynamicViewProjection.values);
         dynamicView.useFrustum = true;
         dynamicView.focalPixels = 0.5f * static_cast<float>(dynamicProjection.height) /
@@ -5658,7 +5661,7 @@ struct VulkanRenderer::Impl {
                 std::to_string(terrainStats.totalTriangles) + " TRIS";
         }
         const std::vector<Vertex> overlay = VulkanRendererInternal::buildOverlayMesh(
-            scene, fps, extent.width, extent.height, extra, nullptr);
+            snapshot, fps, extent.width, extent.height, extra, nullptr);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -7254,7 +7257,7 @@ struct VulkanRenderer::Impl {
             // ANTERIOR de los portales (si se han movido, la velocidad
             // aparente de lo visto a través de ellos sigue siendo correcta).
             const PortalSystem& previousPortalPose =
-                hasPreviousPortals ? previousPortals : scene.portals;
+                hasPreviousPortals ? previousPortals : snapshot.portalSystem;
             const Vec3 previousRemotePosition =
                 previousPortalPose.mapPosition(temporalPreviousPosition, i);
             const CameraFrame previousRemoteCamera = {
