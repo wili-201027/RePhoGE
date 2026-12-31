@@ -41,13 +41,26 @@ struct RenderInstanceSnapshot {
     std::uint32_t flags = 0;
 };
 
+struct RenderGeometrySnapshot {
+    std::uint64_t revision = 0;
+    std::vector<Vec3> vertices;
+    std::vector<std::uint32_t> indices;
+};
+
 struct RenderPropSnapshot {
     std::uint64_t stableId = 0;
     std::uint8_t primitive = 0;
     Quat orientation;
-    std::vector<Vec3> meshVertices;
-    std::vector<std::uint32_t> meshIndices;
+    std::shared_ptr<const RenderGeometrySnapshot> geometry;
     std::uint64_t geometryRevision = 0;
+    const std::vector<Vec3>& meshVertices() const noexcept {
+        static const std::vector<Vec3> empty;
+        return geometry ? geometry->vertices : empty;
+    }
+    const std::vector<std::uint32_t>& meshIndices() const noexcept {
+        static const std::vector<std::uint32_t> empty;
+        return geometry ? geometry->indices : empty;
+    }
     Vec3 center;
     Vec3 size;
     std::array<float, 3> color{};
