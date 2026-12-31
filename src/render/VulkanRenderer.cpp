@@ -5358,13 +5358,17 @@ struct VulkanRenderer::Impl {
         gpuCullEnabled = false;
     }
 
-    void recordGpuCull(VkCommandBuffer commandBuffer, const Scene& scene) {
+    void recordGpuCull(
+        VkCommandBuffer commandBuffer,
+        const rpge::render::RenderSnapshot& snapshot) {
         if (!gpuCullEnabled || gpuCullPipeline == VK_NULL_HANDLE ||
             currentFrame >= gpuCullFrames.size()) return;
+        const Vec3 position(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame frame = cameraFrameFromRotation(snapshot.cameraRotation);
         const VkExtent2D projection = cameraProjectionExtent();
         const Mat4 viewProjection = makeViewProjection(
-            cameraPosition, camera,
-            projection.width, projection.height);
+            position, frame, projection.width, projection.height);
         GpuCullPushConstants constants{};
         std::memcpy(constants.viewProjection, viewProjection.values,
                     sizeof(constants.viewProjection));
@@ -6906,7 +6910,6 @@ struct VulkanRenderer::Impl {
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
-        const Scene& scene,
         const rpge::render::RenderSnapshot& snapshot,
         std::uint64_t frameSerial) {
         const Vec3 cameraPosition(
@@ -6954,7 +6957,7 @@ struct VulkanRenderer::Impl {
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
         recordPendingIblWork(commandBuffer);
-        recordGpuCull(commandBuffer, scene);
+        recordGpuCull(commandBuffer, snapshot);
         particles::GpuEmitParams particleEmit = pendingParticleEmit;
         particles::GpuUpdateParams particleUpdate = pendingParticleUpdate;
         if (!hasPendingParticleInput) {
@@ -7130,7 +7133,6 @@ struct VulkanRenderer::Impl {
 
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
-        const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
         const std::optional<VkRect2D> mirrorRect =
             portalDepthRect(mirror, mainViewProjection);
         if (mirrorBuffer.vertexCount > 0 && mirrorRect) {
@@ -7221,7 +7223,7 @@ struct VulkanRenderer::Impl {
 
         for (std::size_t i = 0; i < 2; ++i) {
             const Portal& entry = snapshot.portalSystem.portal(i);
-            const Portal& exit = scene.portals.portal(i ^ 1u);
+            const Portal& exit = snapshot.portalSystem.portal(i ^ 1u);
             const std::optional<VkRect2D> portalRect =
                 portalDepthRect(entry, mainViewProjection);
             // Each portal owns six vertices in the optional static portal mesh.
@@ -7657,7 +7659,7 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        recordCommands(frame.commandBuffer, imageIndex, scene, snapshot, frameSerial);
+        recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
