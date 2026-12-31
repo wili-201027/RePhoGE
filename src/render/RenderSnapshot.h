@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/RenderResourceManager.h"
+#include "render/MaterialCache.h"
 #include "modules/particles/ParticleGpuLayout.h"
 #include "math/Quat.h"
 #include "physics/Material.h"
