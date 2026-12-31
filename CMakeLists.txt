@@ -81,6 +81,7 @@ add_executable(Game3DBase
     src/render/VulkanSkinningExecutor.h src/render/VulkanSkinningExecutor.cpp
     src/render/VulkanTaauPass.h src/render/VulkanTaauPass.cpp
     src/render/VulkanPostFxExecutor.h src/render/VulkanPostFxExecutor.cpp
+    src/render/VulkanResourceCatalog.h src/render/VulkanResourceCatalog.cpp
     src/render/VulkanRendererTypes.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
