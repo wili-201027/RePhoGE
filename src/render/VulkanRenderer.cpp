@@ -1892,14 +1892,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 source.position = prop.center;
                 source.scale = prop.size;
                 source.orientation = prop.orientation;
-                source.indices = prop.meshIndices();
-                source.vertices.reserve(prop.meshVertices().size());
-                for (const Vec3& vertex : prop.meshVertices()) {
-                    source.vertices.push_back({
-                        static_cast<float>(vertex.x),
-                        static_cast<float>(vertex.y),
-                        static_cast<float>(vertex.z)});
-                }
+                source.geometry = prop.geometry;
                 dynamicGeometry.buildOrUpdate(source);
                 DynamicMeshSelection selection;
                 std::vector<Vec3> worldPositions;
