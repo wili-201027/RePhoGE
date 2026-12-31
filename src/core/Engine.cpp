@@ -420,7 +420,7 @@ void Engine::render() {
 
     const auto snapshot = scene_->buildRenderSnapshot(++renderFrameId_);
     renderer_->draw(
-        *scene_, snapshot, width, height, displayedFps_);
+        snapshot, width, height, displayedFps_);
 }
 
 bool Engine::isRunning() const {
