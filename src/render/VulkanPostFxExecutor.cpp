@@ -51,6 +51,7 @@ struct VulkanPostFxExecutor::Impl {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        rpge::render::ResourceHandle resource;
     };
 
     struct LogicalTarget {
@@ -72,6 +73,7 @@ struct VulkanPostFxExecutor::Impl {
         VkPipeline pipeline = VK_NULL_HANDLE;
         std::vector<VkFramebuffer> framebuffers;
         std::vector<VkDescriptorSet> descriptorSets;
+        std::vector<rpge::render::MaterialHandle> descriptorMaterials;
     };
 
     explicit Impl(Config input) : config(std::move(input)) {
@@ -96,6 +98,81 @@ struct VulkanPostFxExecutor::Impl {
     VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
     VkDescriptorPool fxaaDescriptorPool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> fxaaDescriptorSets;
+    std::vector<rpge::render::MaterialHandle> fxaaDescriptorMaterials;
+    std::array<rpge::render::ResourceHandle, 2> taauResourceHandles{};
+    std::vector<rpge::render::ResourceHandle> depthResourceHandles;
+    std::vector<rpge::render::MaterialHandle> ownedMaterials;
+
+    static std::uint64_t hashString(const std::string& value) noexcept {
+        std::uint64_t hash = 1469598103934665603ull;
+        for (unsigned char ch : value) {
+            hash ^= ch;
+            hash *= 1099511628211ull;
+        }
+        return hash;
+    }
+
+    void rememberMaterial(rpge::render::MaterialHandle handle) {
+        if (!handle) return;
+        if (std::find(ownedMaterials.begin(), ownedMaterials.end(), handle) ==
+            ownedMaterials.end()) {
+            ownedMaterials.push_back(handle);
+        }
+    }
+
+    rpge::render::ResourceHandle inputResource(
+        const std::string& name,
+        std::size_t imageIndex,
+        std::size_t frameIndex,
+        std::uint32_t historyIndex) const {
+        if (name == "taauRaw") {
+            if (historyIndex >= taauResourceHandles.size()) return {};
+            return taauResourceHandles[historyIndex];
+        }
+        if (name == "depth") {
+            if (imageIndex >= depthResourceHandles.size()) return {};
+            return depthResourceHandles[imageIndex];
+        }
+        const auto target = targets.find(
+            name == "sceneColor" ? "postfxInput" : name);
+        if (target == targets.end() ||
+            target->second.physicalIndex >= physicalTargets.size() ||
+            frameIndex >= config.frameCount) {
+            return {};
+        }
+        return physicalTargets[target->second.physicalIndex]
+            .frames[frameIndex].resource;
+    }
+
+    void registerExternalImages() {
+        if (!config.resourceCatalog) return;
+        const std::uint64_t pixels =
+            static_cast<std::uint64_t>(config.extent.width) *
+            static_cast<std::uint64_t>(config.extent.height);
+        for (std::size_t i = 0; i < config.taauHistoryViews.size(); ++i) {
+            taauResourceHandles[i] =
+                config.resourceCatalog->registerExternalImage(
+                    "postfx/external/taau/" + std::to_string(i),
+                    config.taauHistoryViews[i],
+                    std::max<std::uint64_t>(1, pixels * 8u));
+            if (!taauResourceHandles[i]) {
+                throw std::runtime_error(
+                    "Failed to register external TAAU history image");
+            }
+        }
+        depthResourceHandles.resize(config.depthViews.size());
+        for (std::size_t i = 0; i < config.depthViews.size(); ++i) {
+            depthResourceHandles[i] =
+                config.resourceCatalog->registerExternalImage(
+                    "postfx/external/depth/" + std::to_string(i),
+                    config.depthViews[i],
+                    std::max<std::uint64_t>(1, pixels * 4u));
+            if (!depthResourceHandles[i]) {
+                throw std::runtime_error(
+                    "Failed to register external depth image");
+            }
+        }
+    }
 
     void initialize() {
         if (config.physicalDevice == VK_NULL_HANDLE ||
@@ -127,6 +204,7 @@ struct VulkanPostFxExecutor::Impl {
             throw std::runtime_error("Postprocess pass list is empty");
         }
 
+        registerExternalImages();
         createTargets();
         createPassResources();
         createFxaaDescriptors();
@@ -151,7 +229,34 @@ struct VulkanPostFxExecutor::Impl {
     void createColorTarget(
         ColorTarget& target,
         VkExtent2D extent,
-        const char* label) {
+        const std::string& label) {
+        if (config.resourceCatalog) {
+            target.resource = config.resourceCatalog->createImage(
+                label,
+                extent,
+                config.colorFormat,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                    VK_IMAGE_USAGE_SAMPLED_BIT,
+                VK_IMAGE_ASPECT_COLOR_BIT,
+                0);
+            if (!target.resource) {
+                throw std::runtime_error(
+                    "Vulkan resource catalog could not allocate " + label);
+            }
+            target.image = config.resourceCatalog->image(target.resource);
+            target.view = config.resourceCatalog->imageView(target.resource);
+            if (target.image == VK_NULL_HANDLE ||
+                target.view == VK_NULL_HANDLE) {
+                config.resourceCatalog->retireResource(
+                    target.resource,
+                    std::numeric_limits<std::uint64_t>::max());
+                target = {};
+                throw std::runtime_error(
+                    "Vulkan resource catalog returned an incomplete image " + label);
+            }
+            return;
+        }
+
         VkImageCreateInfo imageInfo = {};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
@@ -397,8 +502,15 @@ struct VulkanPostFxExecutor::Impl {
 
         for (PhysicalTarget& target : physicalTargets) {
             target.frames.resize(config.frameCount);
-            for (ColorTarget& frame : target.frames) {
-                createColorTarget(frame, target.extent, target.label.c_str());
+            for (std::size_t frameIndex = 0;
+                 frameIndex < config.frameCount;
+                 ++frameIndex) {
+                ColorTarget& frame = target.frames[frameIndex];
+                createColorTarget(
+                    frame,
+                    target.extent,
+                    "postfx/" + target.label + "/frame/" +
+                        std::to_string(frameIndex));
             }
         }
     }
