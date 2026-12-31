@@ -5325,13 +5325,18 @@ struct VulkanRenderer::Impl {
 
     void destroyGpuCullResources() noexcept {
         if (device == VK_NULL_HANDLE) return;
+        // Descriptor sets must be released before the buffers they reference.
+        if (gpuCullDescriptorPool) {
+            vkDestroyDescriptorPool(device, gpuCullDescriptorPool, nullptr);
+            gpuCullDescriptorPool = VK_NULL_HANDLE;
+        }
         for (GpuCullFrame& frame : gpuCullFrames) {
-            destroyBuffer(frame.commands);
             frame.descriptorSet = VK_NULL_HANDLE;
+            destroyBuffer(frame.commands);
         }
         destroyBuffer(gpuCullInput);
-        // Failed/disabled initialization has no submitted GPU users for these
-        // allocations. Reclaim their catalog records immediately.
+        // Reclaim retired catalog allocations only after descriptor references
+        // have been removed and the relevant frame fences have completed.
         resourceCatalog.collect(completedGpuSerial);
         if (gpuCullPipeline) {
             vkDestroyPipeline(device, gpuCullPipeline, nullptr);
@@ -5340,10 +5345,6 @@ struct VulkanRenderer::Impl {
         if (gpuCullPipelineLayout) {
             vkDestroyPipelineLayout(device, gpuCullPipelineLayout, nullptr);
             gpuCullPipelineLayout = VK_NULL_HANDLE;
-        }
-        if (gpuCullDescriptorPool) {
-            vkDestroyDescriptorPool(device, gpuCullDescriptorPool, nullptr);
-            gpuCullDescriptorPool = VK_NULL_HANDLE;
         }
         if (gpuCullDescriptorSetLayout) {
             vkDestroyDescriptorSetLayout(device, gpuCullDescriptorSetLayout, nullptr);
