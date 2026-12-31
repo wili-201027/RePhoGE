@@ -2502,6 +2502,7 @@ struct VulkanRenderer::Impl {
                 brdfLutSampler = VK_NULL_HANDLE;
             }
             for (Buffer& buffer : lightingBuffers) destroyBuffer(buffer);
+            for (Buffer& buffer : renderInstanceBuffers) destroyBuffer(buffer);
             if (pipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
                 pipelineLayout = VK_NULL_HANDLE;
