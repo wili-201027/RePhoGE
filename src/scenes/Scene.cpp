@@ -545,20 +545,22 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
 
     snapshot.props.reserve(movingProps_.size());
     snapshot.movingObjects.reserve(movingProps_.size());
-    for (const MovingTestProp& prop : movingProps_) {
+    for (MovingTestProp& prop : movingProps_) {
+        if (!prop.geometrySnapshot &&
+            (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
+            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+            geometry->revision = prop.geometryRevision;
+            geometry->vertices = prop.meshVertices;
+            geometry->indices = prop.meshIndices;
+            prop.geometrySnapshot = std::move(geometry);
+        }
         rpge::render::RenderPropSnapshot copy;
         copy.stableId = prop.stableId;
         copy.primitive = static_cast<std::uint8_t>(prop.primitive);
         copy.orientation = prop.orientation;
         copy.geometryRevision = prop.geometryRevision;
         copy.geometry = prop.geometrySnapshot;
-        if (!copy.geometry && (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
-            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
-            geometry->revision = prop.geometryRevision;
-            geometry->vertices = prop.meshVertices;
-            geometry->indices = prop.meshIndices;
-            copy.geometry = std::move(geometry);
-        }
+        if (!copy.geometry) copy.geometry = prop.geometrySnapshot;
         copy.center = prop.center;
         copy.size = prop.size;
         copy.color = prop.color;
