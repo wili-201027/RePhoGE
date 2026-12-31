@@ -7231,6 +7231,12 @@ struct VulkanRenderer::Impl {
             }
         }
 
+        // The graph tracks postColor's attachment write -> FXAA sampled read.
+        // This memory dependency is distinct from the render pass layout change.
+        if (usePostFx) {
+            postFxExecutor->recordFinalCompositeBarrier(commandBuffer);
+        }
+
         // Presentación y HUD; los diagnósticos TAAU mantienen el camino directo.
         renderBegin.renderPass = fxaaRenderPass;
         renderBegin.framebuffer = fxaaFramebuffers[imageIndex];

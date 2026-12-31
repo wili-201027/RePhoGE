@@ -388,6 +388,16 @@ if(BUILD_TESTING)
     target_include_directories(RenderGraphTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME RenderGraphTests COMMAND RenderGraphTests)
 
+    add_executable(VulkanRenderGraphSyncTests
+        tests/VulkanRenderGraphSyncTests.cpp
+        src/render/RenderGraph.cpp
+    )
+    target_include_directories(VulkanRenderGraphSyncTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(VulkanRenderGraphSyncTests PRIVATE Vulkan::Vulkan)
+    add_test(NAME VulkanRenderGraphSyncTests COMMAND VulkanRenderGraphSyncTests)
+
     add_executable(RenderExecutionPolicyTests tests/RenderExecutionPolicyTests.cpp)
     target_include_directories(RenderExecutionPolicyTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME RenderExecutionPolicyTests COMMAND RenderExecutionPolicyTests)
