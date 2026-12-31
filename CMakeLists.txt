@@ -392,6 +392,10 @@ if(BUILD_TESTING)
     target_include_directories(RenderExecutionPolicyTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME RenderExecutionPolicyTests COMMAND RenderExecutionPolicyTests)
 
+    add_executable(AdaptiveRenderQualityTests tests/AdaptiveRenderQualityTests.cpp)
+    target_include_directories(AdaptiveRenderQualityTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME AdaptiveRenderQualityTests COMMAND AdaptiveRenderQualityTests)
+
     add_executable(RenderResourceTests tests/RenderResourceTests.cpp)
     target_include_directories(RenderResourceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(RenderResourceTests PRIVATE Threads::Threads)
