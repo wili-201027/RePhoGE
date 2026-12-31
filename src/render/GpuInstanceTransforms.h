@@ -73,9 +73,28 @@ public:
         return result;
     }
 
+    Pair resolveMatrix(std::uint64_t stableId, const InstanceMatrix& current) const {
+        Pair result;
+        result.current = current;
+        const auto it = committed_.find(stableId);
+        if (stableId != 0 && it != committed_.end()) {
+            result.previous = it->second;
+            result.hadPrevious = true;
+        } else {
+            result.previous = current;
+        }
+        return result;
+    }
+
+    void beginFrame() noexcept { staged_.clear(); }
+
     void stage(std::uint64_t stableId, const InstanceTransform& transform) {
+        stageMatrix(stableId, makeInstanceMatrix(transform));
+    }
+
+    void stageMatrix(std::uint64_t stableId, const InstanceMatrix& matrix) {
         if (stableId == 0) return;
-        staged_[stableId] = makeInstanceMatrix(transform);
+        staged_[stableId] = matrix;
     }
 
     void commitFrame() {
