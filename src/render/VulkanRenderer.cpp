@@ -5869,6 +5869,8 @@ struct VulkanRenderer::Impl {
         config.renderPass = taauPass.renderPass();
         config.colorFormat = sceneColorFormat;
         config.extent = extent;
+        config.taauHistoryExtent = taauPass.outputExtent();
+        config.depthExtent = renderExtent;
         config.sampler = fxaaSampler;
         config.fxaaDescriptorSetLayout = fxaaDescriptorSetLayout;
         config.swapchainImageCount = swapchainImages.size();
