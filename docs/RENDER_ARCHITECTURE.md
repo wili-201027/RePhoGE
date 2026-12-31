@@ -58,12 +58,21 @@ topological order, synchronized dependency waves, logical transitions,
 queue-family transfer requirements and transient alias slots. The Vulkan
 post-process target allocator now consumes its alias-slot plan.
 
-The current executor still records the existing render passes in their
-existing command buffer. The graph's barrier descriptions are planning data;
-they are not yet translated into a general Vulkan synchronization2 backend.
-Actual Vulkan image memory requirements, tiling compatibility, queue
-ownership release/acquire commands and semaphore submission must be supplied
-by that backend before using the graph to schedule independent GPU queues.
+The post-process executor now compiles the graph into per-destination
+Vulkan memory-barrier batches and records them immediately before each
+post-process render pass. It also records the graph dependency from the final
+postColor write to the FXAA sampled read. These barriers provide memory
+visibility and execution ordering; attachment layout transitions continue to
+be performed by the render-pass declarations.
+
+This first Vulkan translation is intentionally restricted to the current
+single graphics-queue post-process path. It rejects cross-queue dependencies
+instead of pretending a pipeline barrier can synchronize different queues.
+Separate queues still require semaphore submission dependencies and, for
+exclusive resources, matching queue-family release/acquire barriers. The
+executor also does not yet allocate or alias VkDeviceMemory from actual Vulkan
+image requirements: its current alias plan chooses compatible logical targets,
+but each physical target is still allocated separately.
 
 ## Resource and material catalogues
 
