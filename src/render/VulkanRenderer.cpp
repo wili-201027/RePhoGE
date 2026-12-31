@@ -2074,6 +2074,7 @@ struct VulkanRenderer::Impl {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        rpge::render::ResourceHandle catalogResource;
     };
     struct WidgetTexture {
         VkImage image=VK_NULL_HANDLE; VkDeviceMemory imageMemory=VK_NULL_HANDLE;
@@ -2387,7 +2388,6 @@ struct VulkanRenderer::Impl {
 
             destroySwapchainResources();
             resourceCatalog.collect(std::numeric_limits<std::uint64_t>::max());
-            resourceCatalog.shutdown();
             particleExecutor.destroy();
             skinningExecutor.destroy();
             destroyGpuCullResources();
@@ -2430,6 +2430,9 @@ struct VulkanRenderer::Impl {
                 vkDestroyDescriptorPool(device, lightingDescriptorPool, nullptr);
                 lightingDescriptorPool = VK_NULL_HANDLE;
             }
+            // Material descriptor sets no longer reference these catalog-owned
+            // images. Device idle was established at cleanup entry.
+            resourceCatalog.shutdown();
             destroySampledImage(wallNormalMap);
             destroySampledImage(wallAoMap);
             destroySampledImage(cubeAlphaMask);
@@ -3495,7 +3498,9 @@ struct VulkanRenderer::Impl {
         throw std::runtime_error("No compatible Vulkan memory type was found");
     }
 
-    SampledImage createSampledImage(const TextureUploadData& texture) {
+    SampledImage createSampledImage(
+        const TextureUploadData& texture,
+        const std::string& catalogKey = {}) {
         if (texture.pixels.empty() || texture.regions.empty()) {
             throw std::runtime_error("Cannot upload an empty material texture");
         }
@@ -3686,6 +3691,17 @@ struct VulkanRenderer::Impl {
             vkCreateImageView(
                 device, &viewInfo, nullptr, &image.view),
             "vkCreateImageView(material texture)");
+
+        // Upload and transition are complete before ownership is transferred.
+        // On budget/catalog failure the renderer keeps the legacy local owner.
+        if (!catalogKey.empty()) {
+            image.catalogResource = resourceCatalog.adoptImage(
+                catalogKey,
+                image.image,
+                image.view,
+                image.memory,
+                static_cast<std::uint64_t>(imageRequirements.size));
+        }
         return image;
     }
 
@@ -3928,7 +3944,7 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        wallNormalMap = createSampledImage(normal);
+        wallNormalMap = createSampledImage(normal, "material/wall-normal");
 
         TextureUploadData ao;
         ao.format = VK_FORMAT_R8_UNORM;
@@ -3945,7 +3961,7 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        wallAoMap = createSampledImage(ao);
+        wallAoMap = createSampledImage(ao, "material/wall-ao");
 
         TextureUploadData mask;
         mask.format = VK_FORMAT_R8_UNORM;
@@ -3963,7 +3979,7 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        cubeAlphaMask = createSampledImage(mask);
+        cubeAlphaMask = createSampledImage(mask, "material/cube-alpha-mask");
 
         activeIbl = createEmptyIblGeneration();
         if (iblComputeSupported) {
@@ -4033,6 +4049,12 @@ struct VulkanRenderer::Impl {
     }
 
     void destroySampledImage(SampledImage& image) {
+        if (image.catalogResource) {
+            // VulkanResourceCatalog owns the image/view/allocation and has
+            // already waited for device idle during renderer shutdown.
+            image = {};
+            return;
+        }
         if (image.view != VK_NULL_HANDLE) {
             vkDestroyImageView(device, image.view, nullptr);
             image.view = VK_NULL_HANDLE;
