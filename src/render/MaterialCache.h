@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -46,6 +47,21 @@ struct MaterialKey {
     }
 };
 
+struct MaterialRetentionToken {};
+
+class MaterialLease {
+public:
+    MaterialLease() = default;
+    explicit operator bool() const noexcept { return static_cast<bool>(handle_) && static_cast<bool>(token_); }
+    MaterialHandle handle() const noexcept { return handle_; }
+private:
+    friend class MaterialCache;
+    MaterialLease(MaterialHandle handle, std::shared_ptr<const MaterialRetentionToken> token)
+        : handle_(handle), token_(std::move(token)) {}
+    MaterialHandle handle_{};
+    std::shared_ptr<const MaterialRetentionToken> token_;
+};
+
 struct MaterialInfo {
     MaterialHandle handle;
     MaterialKey key;
@@ -77,6 +93,7 @@ class MaterialCache {
         std::uint32_t generation = 1;
         std::uint32_t nextFree = MaterialHandle::Invalid;
         bool alive = false;
+        std::shared_ptr<MaterialRetentionToken> retention;
     };
 
 public:
@@ -102,6 +119,7 @@ public:
         }
         Slot& slot = slots_[index];
         slot.alive = true;
+        slot.retention = std::make_shared<MaterialRetentionToken>();
         slot.nextFree = MaterialHandle::Invalid;
         slot.info = {};
         slot.info.handle = {index, slot.generation};
@@ -110,6 +128,13 @@ public:
         slot.info.descriptorIndex = index;
         byKey_.emplace(slot.info.key, index);
         return slot.info.handle;
+    }
+
+    MaterialLease retain(MaterialHandle handle) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const Slot* slot = findLocked(handle);
+        if (!slot || !slot->retention) return {};
+        return MaterialLease(handle, slot->retention);
     }
 
     bool get(MaterialHandle handle, MaterialInfo& out) const {
@@ -131,9 +156,10 @@ public:
     bool erase(MaterialHandle handle) {
         std::lock_guard<std::mutex> lock(mutex_);
         Slot* slot = findLocked(handle);
-        if (!slot) return false;
+        if (!slot || (slot->retention && slot->retention.use_count() > 1)) return false;
         byKey_.erase(slot->info.key);
         slot->alive = false;
+        slot->retention.reset();
         slot->info = {};
         ++slot->generation;
         if (slot->generation == 0) ++slot->generation;
@@ -146,7 +172,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         std::vector<MaterialHandle> stale;
         for (const Slot& slot : slots_) {
-            if (slot.alive && currentFrame >= slot.info.lastUsedFrame &&
+            if (slot.alive && (!slot.retention || slot.retention.use_count() == 1) &&
+                currentFrame >= slot.info.lastUsedFrame &&
                 currentFrame - slot.info.lastUsedFrame > retainFrames)
                 stale.push_back(slot.info.handle);
         }
@@ -155,6 +182,7 @@ public:
             if (!slot) continue;
             byKey_.erase(slot->info.key);
             slot->alive = false;
+            slot->retention.reset();
             slot->info = {};
             ++slot->generation;
             if (slot->generation == 0) ++slot->generation;
