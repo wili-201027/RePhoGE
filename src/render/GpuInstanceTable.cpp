@@ -43,20 +43,21 @@ GpuInstanceTable::SyncStats GpuInstanceTable::syncFromSnapshot(
         record.surfaceEffects[3] =
             prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
 
-        const InstanceMatrix current = makeInstanceMatrix(record.transform);
-        const auto temporal = history.resolveMatrix(prop.stableId, current);
-        history.stageMatrix(prop.stableId, current);
-
-        // A matching Scene revision guarantees that transform, color and
-        // surface parameters are unchanged. Keep the existing 208-byte GPU
-        // record and avoid packing/memcmp on this stationary-object fast path.
+        // A matching Scene revision guarantees transform, color and surface
+        // parameters are unchanged. Reuse the committed transform and skip
+        // matrix construction, record packing and the 208-byte memcmp.
         if (prior != slots_.end() &&
             sourceInstanceRevisions_[prior->second] == prop.instanceRevision) {
-            seenEpochs_[prior->second] = syncEpoch_;
+            const std::uint32_t slot = prior->second;
+            seenEpochs_[slot] = syncEpoch_;
+            history.stageCommitted(prop.stableId);
             ++stats.unchanged;
             continue;
         }
 
+        const InstanceMatrix current = makeInstanceMatrix(record.transform);
+        const auto temporal = history.resolveMatrix(prop.stableId, current);
+        history.stageMatrix(prop.stableId, current);
         record.previous = temporal.previous;
         const UpsertResult result = upsert(record);
         if (result.firstInstance == InvalidSlot) continue;
