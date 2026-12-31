@@ -26,6 +26,7 @@ public:
         std::array<VkImageView, 2> taauHistoryViews = {};
         std::vector<VkImageView> depthViews;
         rpge::render::VulkanResourceCatalog* resourceCatalog = nullptr;
+        std::uint64_t retireAfterSerial = 0;
     };
 
     explicit VulkanPostFxExecutor(Config config);
@@ -50,7 +51,8 @@ public:
     VkDescriptorSet fxaaDescriptorSet(
         std::size_t imageIndex,
         std::size_t frameIndex,
-        std::size_t sourceIndex) const;
+        std::size_t sourceIndex,
+        std::uint64_t frameSerial = 0) const;
     std::size_t passCount() const;
     std::size_t logicalTargetCount() const;
     std::size_t physicalTargetCount() const;
