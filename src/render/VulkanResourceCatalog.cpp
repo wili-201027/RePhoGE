@@ -111,7 +111,9 @@ struct VulkanResourceCatalog::Impl {
         desc.kind = kind;
         desc.expectedBytes = bytes;
         desc.priority = 100;
-        desc.pinned = false;
+        // The CPU budget manager must never evict a Vulkan allocation behind
+        // the catalog's back. GPU objects leave residency only through retire().
+        desc.pinned = true;
         handle = resources.registerResource(desc);
         if (!handle) return false;
         const ResourceBudgetResult committed =
@@ -597,19 +599,15 @@ void VulkanResourceCatalog::shutdown() noexcept {
     if (!impl_) return;
     if (impl_->device != VK_NULL_HANDLE) {
         vkDeviceWaitIdle(impl_->device);
-        for (auto& pair : impl_->materialRecords) {
-            impl_->retireMaterialRecord(pair.second,
-                std::numeric_limits<std::uint64_t>::max());
+        // Device idle is the shutdown completion proof: invalidate and destroy
+        // descriptors first, then image views/images/buffers and allocations.
+        if (impl_->descriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(
+                impl_->device, impl_->descriptorPool, nullptr);
+            impl_->descriptorPool = VK_NULL_HANDLE;
         }
         for (auto& pair : impl_->resourceRecords) {
-            pair.second.retiring = true;
-            pair.second.retireAfterSerial =
-                std::numeric_limits<std::uint64_t>::max();
-        }
-        collect(std::numeric_limits<std::uint64_t>::max());
-        if (impl_->descriptorPool != VK_NULL_HANDLE) {
-            vkDestroyDescriptorPool(impl_->device, impl_->descriptorPool, nullptr);
-            impl_->descriptorPool = VK_NULL_HANDLE;
+            impl_->destroyResource(pair.second);
         }
     }
     impl_->resourceRecords.clear();
