@@ -37,7 +37,17 @@ int main(){
     assert(positions.size()==4&&indices.size()==selection.sourceIndices.size());
     source.position=Vec3(10,0,0);
     assert(cache.select(source,view,0,selection));
+    positions.clear();indices.clear();
     assert(cache.expandWorld(source,selection,positions,indices));
+    const Vec3 movedFirst=positions.front();
+    positions.clear();indices.clear();
+    assert(cache.expandWorld(source,selection,positions,indices));
+    assert(positions.front().x==movedFirst.x && positions.front().y==movedFirst.y &&
+           positions.front().z==movedFirst.z);
+    source.position=Vec3(11,0,0);
+    positions.clear();indices.clear();
+    assert(cache.expandWorld(source,selection,positions,indices));
+    assert(positions.front().x==movedFirst.x+1.0);
     auto revised=std::make_shared<rpge::render::RenderGeometrySnapshot>();
     revised->revision=2;
     revised->vertices={Vec3(-1,0,-1),Vec3(1,0,-1),Vec3(1,0,1),Vec3(-1,0,1),Vec3(0,1,0)};
