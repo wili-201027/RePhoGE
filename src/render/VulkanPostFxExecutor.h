@@ -41,6 +41,9 @@ public:
         VkQueryPool timestampPool,
         std::uint32_t timestampBase) const;
 
+    // Orders the final postColor read before the renderer's FXAA/presentation pass.
+    void recordFinalCompositeBarrier(VkCommandBuffer commandBuffer) const;
+
     VkDescriptorSet fxaaDescriptorSet(
         std::size_t imageIndex,
         std::size_t frameIndex,
