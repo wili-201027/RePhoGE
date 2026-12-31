@@ -4954,9 +4954,11 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    Buffer createDynamicVertexBuffer(std::size_t capacity) {
+    Buffer createDynamicVertexBuffer(
+        std::size_t capacity,
+        const std::string& catalogKey = {}) {
         std::vector<Vertex> initialData(capacity);
-        Buffer buffer = createVertexBuffer(initialData);
+        Buffer buffer = createVertexBuffer(initialData, catalogKey);
         buffer.vertexCount = 0;
         return buffer;
     }
@@ -5049,11 +5051,19 @@ struct VulkanRenderer::Impl {
                     room == TERRAIN_ROOM
                         ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3 +
                         PHYSICS_SHOWCASE_VERTEX_BUDGET
-                        : 4096);
+                        : 4096,
+                    "geometry/dynamic/room/" + std::to_string(room) +
+                        "/frame/" + std::to_string(i));
                 translucentBuffers[i][room] =
-                    createDynamicVertexBuffer(4096);
+                    createDynamicVertexBuffer(
+                        4096,
+                        "geometry/translucent/room/" +
+                            std::to_string(room) + "/frame/" +
+                            std::to_string(i));
             }
-            overlayBuffers[i] = createDynamicVertexBuffer(30000);
+            overlayBuffers[i] = createDynamicVertexBuffer(
+                30000,
+                "geometry/overlay/frame/" + std::to_string(i));
         }
     }
 
