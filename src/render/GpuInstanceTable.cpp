@@ -24,6 +24,28 @@ GpuInstanceTable::SyncStats GpuInstanceTable::syncFromSnapshot(
             continue;
         }
 
+        // Stationary-object fast path: preserve the packed current matrix and
+        // advance previousWorldFromLocal exactly once after a successful frame.
+        // This prevents stale motion vectors when an object stops moving.
+        if (prior != slots_.end() &&
+            sourceInstanceRevisions_[prior->second] == prop.instanceRevision) {
+            const std::uint32_t slot = prior->second;
+            auto& packed = gpu_[slot];
+            InstanceMatrix current{};
+            std::copy(std::begin(packed.worldFromLocal),
+                      std::end(packed.worldFromLocal), current.begin());
+            if (std::memcmp(packed.previousWorldFromLocal, current.data(),
+                            sizeof(packed.previousWorldFromLocal)) != 0) {
+                std::copy(current.begin(), current.end(),
+                          packed.previousWorldFromLocal);
+                markSlotChanged(slot);
+            }
+            seenEpochs_[slot] = syncEpoch_;
+            history.stageMatrix(prop.stableId, current);
+            ++stats.unchanged;
+            continue;
+        }
+
         Record record;
         record.stableId = prop.stableId;
         record.transform.position = prop.center;
@@ -42,18 +64,6 @@ GpuInstanceTable::SyncStats GpuInstanceTable::syncFromSnapshot(
         record.surfaceEffects[2] = prop.surfaceMaterial.transmission;
         record.surfaceEffects[3] =
             prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
-
-        // A matching Scene revision guarantees transform, color and surface
-        // parameters are unchanged. Reuse the committed transform and skip
-        // matrix construction, record packing and the 208-byte memcmp.
-        if (prior != slots_.end() &&
-            sourceInstanceRevisions_[prior->second] == prop.instanceRevision) {
-            const std::uint32_t slot = prior->second;
-            seenEpochs_[slot] = syncEpoch_;
-            history.stageCommitted(prop.stableId);
-            ++stats.unchanged;
-            continue;
-        }
 
         const InstanceMatrix current = makeInstanceMatrix(record.transform);
         const auto temporal = history.resolveMatrix(prop.stableId, current);
