@@ -2,7 +2,7 @@
 
 #include "render/VirtualGeometry.h"
 #include "math/Quat.h"
-#include "render/RenderSnapshot.h"
+#include "render/RenderGeometry.h"
 
 #include <algorithm>
 #include <cstdint>
