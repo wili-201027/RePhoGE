@@ -74,6 +74,7 @@ public:
             gpu_.emplace_back();
             dirty_.push_back(false);
             slotRevisions_.push_back(0);
+            sourceInstanceRevisions_.push_back(0);
             seenEpochs_.push_back(0);
             inserted = true;
         } else {
@@ -105,6 +106,15 @@ public:
         const RenderSnapshot& snapshot,
         InstanceTransformHistory& history);
 
+    // Revisions let the hot path skip packing and comparing the 208-byte GPU
+    // record for stationary objects. Temporal history is still staged.
+    bool markSnapshotPropUnchanged(
+        std::uint64_t stableId,
+        std::uint64_t sourceRevision,
+        std::uint64_t seenEpoch);
+    void setSnapshotPropRevision(std::uint64_t stableId,
+                                 std::uint64_t sourceRevision);
+
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
     }
@@ -119,6 +129,7 @@ public:
             gpu_[slot] = gpu_[last];
             stableIds_[slot] = stableIds_[last];
             slots_[stableIds_[slot]] = slot;
+            sourceInstanceRevisions_[slot] = sourceInstanceRevisions_[last];
             seenEpochs_[slot] = seenEpochs_[last];
             markSlotChanged(slot);
         }
@@ -126,6 +137,7 @@ public:
         stableIds_.pop_back();
         dirty_.pop_back();
         slotRevisions_.pop_back();
+        sourceInstanceRevisions_.pop_back();
         seenEpochs_.pop_back();
         advanceRevision();
         return true;
@@ -252,6 +264,7 @@ private:
     std::vector<std::uint64_t> stableIds_;
     std::vector<bool> dirty_;
     std::vector<std::uint64_t> slotRevisions_;
+    std::vector<std::uint64_t> sourceInstanceRevisions_;
     std::vector<std::uint64_t> seenEpochs_;
     std::unordered_map<std::uint64_t, std::uint32_t> slots_;
     std::uint64_t revision_ = 0;
