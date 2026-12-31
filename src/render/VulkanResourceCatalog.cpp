@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -16,6 +17,28 @@ void checkVk(VkResult result, const char* operation) {
             std::string(operation) + " failed with VkResult " +
             std::to_string(static_cast<int>(result)));
     }
+}
+
+template <typename VkHandle>
+std::uint64_t vkHandleIdentity(VkHandle handle) noexcept {
+    if constexpr (std::is_pointer<VkHandle>::value) {
+        return static_cast<std::uint64_t>(
+            reinterpret_cast<std::uintptr_t>(handle));
+    } else {
+        return static_cast<std::uint64_t>(handle);
+    }
+}
+
+std::uint64_t mixIdentity(
+    std::uint64_t base,
+    std::uint64_t identity) noexcept {
+    identity ^= identity >> 30;
+    identity *= 0xbf58476d1ce4e5b9ull;
+    identity ^= identity >> 27;
+    identity *= 0x94d049bb133111ebull;
+    identity ^= identity >> 31;
+    return base ^ (identity + 0x9e3779b97f4a7c15ull +
+        (base << 6) + (base >> 2));
 }
 
 std::uint64_t handleKey(ResourceHandle handle) noexcept {
@@ -437,6 +460,14 @@ bool VulkanResourceCatalog::acquireMaterial(
         if (!impl_->validImage(texture))
             return fail("Material references a stale, retiring or non-image resource");
     }
+
+    // Descriptor compatibility is part of material identity, not merely a
+    // post-cache validation. This permits independent layouts/samplers to
+    // coexist without aliasing a MaterialCache key.
+    key.layoutSignature = mixIdentity(
+        key.layoutSignature, vkHandleIdentity(layout));
+    key.pipelineState = mixIdentity(
+        key.pipelineState, vkHandleIdentity(sampler));
 
     const MaterialHandle handle = impl_->materials.intern(key, frameSerial);
     if (!handle) return fail("MaterialCache could not allocate a material handle");
