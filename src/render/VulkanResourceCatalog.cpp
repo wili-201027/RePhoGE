@@ -464,10 +464,8 @@ bool VulkanResourceCatalog::acquireMaterial(
     // Descriptor compatibility is part of material identity, not merely a
     // post-cache validation. This permits independent layouts/samplers to
     // coexist without aliasing a MaterialCache key.
-    key.layoutSignature = mixIdentity(
-        key.layoutSignature, vkHandleIdentity(layout));
-    key.pipelineState = mixIdentity(
-        key.pipelineState, vkHandleIdentity(sampler));
+    key.descriptorLayoutIdentity = vkHandleIdentity(layout);
+    key.samplerIdentity = vkHandleIdentity(sampler);
 
     const MaterialHandle handle = impl_->materials.intern(key, frameSerial);
     if (!handle) return fail("MaterialCache could not allocate a material handle");
