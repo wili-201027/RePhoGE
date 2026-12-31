@@ -7814,6 +7814,9 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
+        // This frame slot's fence was waited above, so its mapped storage is
+        // no longer read by the GPU and can be updated without a staging copy.
+        uploadRenderInstances(currentFrame, snapshot);
         recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
@@ -7839,6 +7842,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
+        rpge::render::GpuInstanceTable::commitSubmittedFrame(
+            gpuInstanceTransformHistory);
         commitGpuSubmissionSerial(frameSerial);
         frameSubmittedSerials[currentFrame] = frameSerial;
         if(captureRequested&&captureSupported){
