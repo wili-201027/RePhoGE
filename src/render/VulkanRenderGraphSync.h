@@ -126,14 +126,26 @@ inline bool buildVulkanGraphBarrierBatch(
             return false;
         }
 
-        output.sourceStages |= graphUsagePipelineStages(barrier.before);
-        output.destinationStages |= graphUsagePipelineStages(barrier.after);
-        output.memoryBarrier.srcAccessMask |=
-            graphUsageAccessMask(barrier.before);
-        output.memoryBarrier.dstAccessMask |=
-            graphUsageAccessMask(barrier.after);
+        if (barrier.aliasTransition) {
+            // Different VkImage objects in one transient alias slot share
+            // overlapping VkDeviceMemory. Order all prior memory writes before
+            // the first access to the next logical image, independent of the
+            // previous/next image's declared usage class.
+            output.sourceStages |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            output.destinationStages |= VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            output.memoryBarrier.srcAccessMask |= VK_ACCESS_MEMORY_WRITE_BIT;
+            output.memoryBarrier.dstAccessMask |=
+                VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+            ++output.aliasTransitionCount;
+        } else {
+            output.sourceStages |= graphUsagePipelineStages(barrier.before);
+            output.destinationStages |= graphUsagePipelineStages(barrier.after);
+            output.memoryBarrier.srcAccessMask |=
+                graphUsageAccessMask(barrier.before);
+            output.memoryBarrier.dstAccessMask |=
+                graphUsageAccessMask(barrier.after);
+        }
         ++output.barrierCount;
-        if (barrier.aliasTransition) ++output.aliasTransitionCount;
     }
 
     if (output.barrierCount == 0) return true;
