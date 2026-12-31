@@ -50,7 +50,7 @@ int main() {
     withInstance.instances[0].mesh = {};
     assert(!withInstance.valid());
 
-    // A waiting consumer wakes when a producer publishes a snapshot.
+    // Snapshot values own their arrays and vectors; copying never aliases Scene data.\n    RenderSnapshot source = *makeFrame(30);\n    source.cameraPosition = {1.0, 2.0, 3.0};\n    source.movingObjects.push_back({42, {4.0, 5.0, 6.0}});\n    RenderSnapshot copied = source;\n    source.cameraPosition[0] = 99.0;\n    source.movingObjects[0].position[0] = 99.0;\n    assert(copied.cameraPosition[0] == 1.0);\n    assert(copied.movingObjects[0].position[0] == 4.0);\n\n    // A waiting consumer wakes when a producer publishes a snapshot.
     RenderSnapshotQueue blockingQueue(2);
     std::atomic<std::uint64_t> consumed{0};
     std::thread consumer([&] {
