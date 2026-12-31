@@ -125,6 +125,23 @@ struct RenderSnapshot {
     std::vector<RenderInstanceSnapshot> instances;
     std::vector<RenderLightSnapshot> lights;
     std::vector<ResourceHandle> retainedResources;
+    std::vector<ResourceLease> resourceLeases;
+    std::vector<MaterialLease> materialLeases;
+
+    bool retainResource(const RenderResourceManager& manager, ResourceHandle handle) {
+        ResourceLease lease = manager.retain(handle);
+        if (!lease) return false;
+        retainedResources.push_back(handle);
+        resourceLeases.push_back(std::move(lease));
+        return true;
+    }
+
+    bool retainMaterial(const MaterialCache& cache, MaterialHandle handle) {
+        MaterialLease lease = cache.retain(handle);
+        if (!lease) return false;
+        materialLeases.push_back(std::move(lease));
+        return true;
+    }
     std::array<double, 3> cameraPosition{};
     std::array<double, 3> cameraForward{};
     std::array<double, 3> cameraRight{};
@@ -161,9 +178,12 @@ struct RenderSnapshot {
         for (const auto& instance : instances) {
             if (!instance.object || !instance.mesh) return false;
         }
-        for (const auto handle : retainedResources) {
-            if (!handle) return false;
+        if (resourceLeases.size() != retainedResources.size()) return false;
+        for (std::size_t i = 0; i < retainedResources.size(); ++i) {
+            if (!retainedResources[i] || !resourceLeases[i] ||
+                resourceLeases[i].handle() != retainedResources[i]) return false;
         }
+        for (const auto& lease : materialLeases) if (!lease) return false;
         return true;
     }
 };
