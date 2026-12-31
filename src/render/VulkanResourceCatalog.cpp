@@ -503,6 +503,20 @@ bool VulkanResourceCatalog::valid(ResourceHandle handle) const noexcept {
     return impl_ && impl_->validResource(handle);
 }
 
+bool VulkanResourceCatalog::markResourceUsed(
+    ResourceHandle resource,
+    std::uint64_t frameSerial) noexcept {
+    if (!impl_ || !resource) return false;
+    const auto found = impl_->resourceRecords.find(handleKey(resource));
+    if (found == impl_->resourceRecords.end() || found->second.retiring ||
+        !impl_->resources.valid(resource)) {
+        return false;
+    }
+    found->second.lastUsedSerial = std::max(
+        found->second.lastUsedSerial, frameSerial);
+    return impl_->resources.markUsed(resource, frameSerial);
+}
+
 bool VulkanResourceCatalog::acquireMaterial(
     MaterialKey key,
     VkDescriptorSetLayout layout,
