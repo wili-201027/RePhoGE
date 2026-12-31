@@ -61,6 +61,7 @@ public:
             if(index>=source.geometry->vertices.size())return false;
         Entry& entry=entries_[source.stableId];
         if(entry.valid&&entry.revision==source.geometryRevision&&
+           entry.geometry.get()==source.geometry.get()&&
            entry.options.clusterTriangles==options.clusterTriangles&&
            entry.options.groupSize==options.groupSize)return false;
         std::vector<vgeo::V3> converted;
