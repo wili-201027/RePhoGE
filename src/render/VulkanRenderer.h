@@ -21,7 +21,6 @@ public:
 
     void initialize(GLFWwindow* window, const Scene& scene);
     void draw(
-        Scene& scene,
         const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
         int framebufferHeight,
