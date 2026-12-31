@@ -17,6 +17,21 @@ struct Vertex {
     float positionDelta[3];
 };
 
+
+struct alignas(16) GpuRenderInstanceData {
+    float worldFromLocal[16];
+    float previousWorldFromLocal[16];
+    float colorAlpha[4];
+    float indirectRoom[4];
+    float pbrProperties[4];
+    float surfaceEffects[4];
+    float emissiveData[4];
+};
+static_assert(sizeof(GpuRenderInstanceData) == 208,
+              "Unexpected GPU render instance layout");
+static_assert(alignof(GpuRenderInstanceData) == 16,
+              "GPU render instance data must be 16-byte aligned");
+
 struct Mat4 {
     float values[16] = {};
 };
