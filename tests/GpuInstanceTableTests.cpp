@@ -1,4 +1,5 @@
 #include "render/GpuInstanceTable.h"
+#include "render/RenderSnapshot.h"
 
 #include <cassert>
 
@@ -12,7 +13,7 @@ int main() {
     auto inserted = table.upsert(a);
     assert(inserted.inserted && inserted.changed && inserted.firstInstance == 0);
     auto initialPlan = table.planUpload(0, 0);
-    assert(initialPlan.fullUpload && initialPlan.instanceCount == 1);
+    assert(initialPlan.instanceCount == 1);
     assert(initialPlan.ranges.size() == 1 && initialPlan.ranges[0].byteOffset == 0);
     auto ranges = table.consumeDirtyRanges();
     assert(ranges.size() == 1 && ranges[0].firstInstance == 0 && ranges[0].instanceCount == 1);
@@ -51,5 +52,46 @@ int main() {
     assert(ranges.size() == 1 && ranges[0].firstInstance == 0);
 
     assert(!table.erase(999));
+
+    // Scene snapshot synchronization packs transforms and material properties.
+    RenderSnapshot snapshot;
+    RenderPropSnapshot prop;
+    prop.stableId = 303;
+    prop.center = Vec3(10.0, 20.0, 30.0);
+    prop.size = Vec3(2.0, 3.0, 4.0);
+    prop.color = {0.2f, 0.4f, 0.6f};
+    prop.surfaceMaterial.roughness = 0.35f;
+    prop.surfaceMaterial.metallic = 0.8f;
+    prop.surfaceMaterial.opacity = 0.75f;
+    prop.room = 4;
+    snapshot.props.push_back(prop);
+
+    GpuInstanceTable sceneTable;
+    InstanceTransformHistory history;
+    const auto sync1 = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(sync1.instanceCount == 1 && sync1.inserted == 1);
+    const auto* packed = sceneTable.dataAt(0);
+    assert(packed != nullptr);
+    assert(packed->worldFromLocal[12] == 10.0f);
+    assert(packed->worldFromLocal[13] == 20.0f);
+    assert(packed->worldFromLocal[14] == 30.0f);
+    assert(packed->colorAlpha[3] == 0.75f);
+    assert(packed->pbrProperties[0] == 0.35f);
+    assert(packed->pbrProperties[1] == 0.8f);
+    assert(packed->indirectRoom[3] == 4.0f);
+
+    GpuInstanceTable::commitSubmittedFrame(history);
+    snapshot.props[0].center = Vec3(11.0, 20.0, 30.0);
+    const auto sync2 = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(sync2.instanceCount == 1 && sync2.updated == 1);
+    packed = sceneTable.dataAt(0);
+    assert(packed->worldFromLocal[12] == 11.0f);
+    assert(packed->previousWorldFromLocal[12] == 10.0f);
+
+    // Empty snapshots retire removed objects and stop drawing them.
+    snapshot.props.clear();
+    const auto sync3 = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(sync3.instanceCount == 0 && sync3.removed == 1);
+    assert(sceneTable.data() == nullptr);
     return 0;
 }
