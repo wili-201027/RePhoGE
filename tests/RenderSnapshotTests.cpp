@@ -78,6 +78,20 @@ int main() {
     assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
     assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
 
+    Scene geometryScene;
+    MovingTestProp geometryProp;
+    geometryProp.stableId = 9001;
+    geometryProp.primitive = DynamicPrimitive::Mesh;
+    geometryProp.meshVertices = {Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0)};
+    geometryProp.meshIndices = {0,1,2};
+    geometryProp.geometryRevision = 1;
+    geometryScene.spawnMovingProp(std::move(geometryProp));
+    const auto firstGeometryFrame = geometryScene.buildRenderSnapshot(100);
+    const auto secondGeometryFrame = geometryScene.buildRenderSnapshot(101);
+    assert(firstGeometryFrame.props.size() == 1);
+    assert(firstGeometryFrame.props[0].geometry);
+    assert(firstGeometryFrame.props[0].geometry == secondGeometryFrame.props[0].geometry);
+    assert(firstGeometryFrame.props[0].geometry->revision == 1);
     // Snapshot copies share leases, so a resource cannot be evicted until
     // the final in-flight snapshot copy has been released.
     RenderResourceManager snapshotResources(64, 0);
