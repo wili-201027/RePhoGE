@@ -12,6 +12,7 @@
 #include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
 #include "render/RenderExecutionPolicy.h"
+#include "render/AdaptiveRenderQuality.h"
 #include "core/WorkerPool.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
@@ -2131,6 +2132,7 @@ struct VulkanRenderer::Impl {
     VkExtent2D renderExtent = {};
     VkExtent2D taauExtent = {};
     std::size_t internalRenderScaleIndex = 1;
+    rpge::render::AdaptiveRenderQualityController adaptiveRenderQuality;
     bool resolutionKeyWasDown = false;
     bool taauDebugKeyWasDown = false;
     bool fxaaToggleKeyWasDown = false;
@@ -2282,6 +2284,7 @@ struct VulkanRenderer::Impl {
     double iblGpuMilliseconds = 0.0;
     double taauGpuMilliseconds = 0.0;
     double postGpuMilliseconds = 0.0;
+    double frameGpuMilliseconds = 0.0;
     double lastPerformanceReport = 0.0;
     double lastLightingUpdate = 0.0;
     std::uint32_t activeDebugMode = 0;
@@ -2943,11 +2946,11 @@ struct VulkanRenderer::Impl {
             queryIndex);
     }
 
-    void collectGpuTimings(std::size_t frameIndex) {
+    bool collectGpuTimings(std::size_t frameIndex) {
         const VkQueryPool queryPool = timestampQueryPools[frameIndex];
         if (queryPool == VK_NULL_HANDLE ||
             !timestampQueriesSubmitted[frameIndex]) {
-            return;
+            return false;
         }
 
         std::vector<std::uint64_t> timestamps(gpuTimestampCount);
@@ -2976,6 +2979,7 @@ struct VulkanRenderer::Impl {
         sceneGpuMilliseconds = toMilliseconds(timestamps[1], timestamps[2]);
         taauGpuMilliseconds = toMilliseconds(timestamps[2], timestamps[3]);
         postGpuMilliseconds = toMilliseconds(timestamps[3], timestamps[4]);
+        frameGpuMilliseconds = toMilliseconds(timestamps[0], timestamps[4]);
         for (std::size_t i = 0; i < postFxGpuMilliseconds.size(); ++i) {
             const std::uint32_t firstQuery =
                 GPU_TIMESTAMP_BASE_COUNT + static_cast<std::uint32_t>(i * 2);
@@ -2983,6 +2987,7 @@ struct VulkanRenderer::Impl {
                 toMilliseconds(timestamps[firstQuery], timestamps[firstQuery + 1]);
         }
         timestampQueriesSubmitted[frameIndex] = false;
+        return std::isfinite(frameGpuMilliseconds) && frameGpuMilliseconds > 0.0;
     }
 
     void reportPerformance() {
@@ -7401,7 +7406,19 @@ struct VulkanRenderer::Impl {
             vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
             "vkWaitForFences");
         releaseDeferredStaging(currentFrame);
-        collectGpuTimings(currentFrame);
+        if (collectGpuTimings(currentFrame)) {
+            const auto quality = adaptiveRenderQuality.observe(frameGpuMilliseconds);
+            const std::size_t nextScaleIndex = std::min<std::size_t>(
+                quality.level, INTERNAL_RENDER_SCALES.size() - 1);
+            if (quality.changed && nextScaleIndex != internalRenderScaleIndex) {
+                internalRenderScaleIndex = nextScaleIndex;
+                // The old temporal history has a different render extent.
+                // Never reproject it across a resolution change.
+                taauHistoryValid = false;
+                recreateSwapchain();
+                return;
+            }
+        }
 
         std::uint32_t imageIndex = 0;
         const VkResult acquire = vkAcquireNextImageKHR(

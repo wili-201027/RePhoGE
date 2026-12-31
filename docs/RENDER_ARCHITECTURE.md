@@ -90,3 +90,22 @@ dropping resource lifetimes.
 Only after that contract exists should command recording be moved to a
 dedicated render thread. A separate submission thread is unnecessary unless
 profiling shows that queue submission itself is the bottleneck.
+
+## Adaptive internal resolution
+
+The Vulkan renderer collects timestamp queries per frame slot and only reads
+them after the corresponding frame fence has signaled. The interval from the
+first to the final frame timestamp is used as the GPU frame-time sample; CPU
+frame time and FPS are not substituted for unavailable GPU samples.
+
+AdaptiveRenderQualityController applies an exponential moving average,
+separate sustained-over-budget and sustained-headroom thresholds, and a
+cooldown after each quality change. Its discrete levels map to the renderer's
+50%, 75%, and 100% internal render scales. Missing, zero, or non-finite timing
+samples do not affect the controller. A scale change occurs on the renderer
+owner thread, recreates size-dependent swapchain resources, and invalidates
+the TAAU history so samples from different render extents are never mixed.
+
+This first controller is intentionally limited to internal resolution. It
+does not yet use memory-pressure telemetry, dynamic geometry budgets, or
+per-pass quality policies.
