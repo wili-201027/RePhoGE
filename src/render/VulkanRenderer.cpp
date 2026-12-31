@@ -2027,6 +2027,7 @@ struct VulkanRenderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
         std::uint32_t vertexCount = 0;
+        rpge::render::ResourceHandle catalogResource;
     };
 
     struct alignas(16) GpuCullSection {
@@ -4339,7 +4340,9 @@ struct VulkanRenderer::Impl {
         texture.uploadPending = false;
     }
 
-    Buffer createVertexBuffer(const std::vector<Vertex>& vertices) {
+    Buffer createVertexBuffer(
+        const std::vector<Vertex>& vertices,
+        const std::string& catalogKey = {}) {
         // Empty editor worlds intentionally have no portal/mirror/glass mesh.
         // Represent absent optional geometry with an empty Buffer; draw sites
         // must check vertexCount before binding it.
@@ -4375,6 +4378,13 @@ struct VulkanRenderer::Impl {
             "vkMapMemory(vertex buffer)");
         std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
         vkUnmapMemory(device, buffer.memory);
+        if (!catalogKey.empty()) {
+            buffer.catalogResource = resourceCatalog.adoptBuffer(
+                catalogKey,
+                buffer.handle,
+                buffer.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
         return buffer;
     }
 
@@ -5014,9 +5024,12 @@ struct VulkanRenderer::Impl {
             : buildWorldSceneMesh(
                 portalLayout, scene.portalWorld(), scene.lightingWorld());
         initializeSurfaceLighting(sceneMesh, portalLayout, surfaceLighting);
-        portalBuffer = createVertexBuffer(sceneMesh.portals);
-        mirrorBuffer = createVertexBuffer(sceneMesh.mirrors);
-        glassBuffer = createVertexBuffer(sceneMesh.glass);
+        portalBuffer = createVertexBuffer(
+            sceneMesh.portals, "geometry/static/portals");
+        mirrorBuffer = createVertexBuffer(
+            sceneMesh.mirrors, "geometry/static/mirrors");
+        glassBuffer = createVertexBuffer(
+            sceneMesh.glass, "geometry/static/glass");
         for (std::size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 const std::size_t count =
@@ -5028,7 +5041,9 @@ struct VulkanRenderer::Impl {
                     roomBuffers[i][room] = createVertexBuffer(
                         std::vector<Vertex>(
                             begin,
-                            begin + static_cast<std::ptrdiff_t>(count)));
+                            begin + static_cast<std::ptrdiff_t>(count)),
+                        "geometry/static/room/" + std::to_string(room) +
+                            "/frame/" + std::to_string(i));
                 }
                 dynamicBuffers[i][room] = createDynamicVertexBuffer(
                     room == TERRAIN_ROOM
@@ -5615,6 +5630,19 @@ struct VulkanRenderer::Impl {
     }
 
     void destroyBuffer(Buffer& buffer) {
+        if (buffer.catalogResource) {
+            // The renderer waits for device idle before final resource teardown.
+            // Retire through the catalog so accounting and generation checks
+            // remain consistent; catalog shutdown owns the actual destruction.
+            resourceCatalog.retireResource(
+                buffer.catalogResource, completedGpuSerial);
+            buffer.catalogResource = {};
+            buffer.handle = VK_NULL_HANDLE;
+            buffer.memory = VK_NULL_HANDLE;
+            buffer.size = 0;
+            buffer.vertexCount = 0;
+            return;
+        }
         if (buffer.handle != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, buffer.handle, nullptr);
             buffer.handle = VK_NULL_HANDLE;
@@ -5623,6 +5651,8 @@ struct VulkanRenderer::Impl {
             vkFreeMemory(device, buffer.memory, nullptr);
             buffer.memory = VK_NULL_HANDLE;
         }
+        buffer.size = 0;
+        buffer.vertexCount = 0;
     }
 
     VkSurfaceFormatKHR chooseSurfaceFormat(
