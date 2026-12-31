@@ -18,7 +18,7 @@ namespace rpge::render {
 // retire()/collect() make the GPU completion serial the lifetime boundary.
 class VulkanResourceCatalog {
 public:
-    VulkanResourceCatalog() = default;
+    VulkanResourceCatalog();
     ~VulkanResourceCatalog();
 
     VulkanResourceCatalog(const VulkanResourceCatalog&) = delete;
