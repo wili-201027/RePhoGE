@@ -81,7 +81,15 @@ int main() {
     assert(packed->indirectRoom[3] == 4.0f);
 
     GpuInstanceTable::commitSubmittedFrame(history);
+
+    // Stationary props with unchanged Scene revisions skip the 208-byte pack.
+    const auto syncStable = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(syncStable.instanceCount == 1 && syncStable.unchanged == 1);
+    assert(sceneTable.consumeDirtyRanges().empty());
+    GpuInstanceTable::commitSubmittedFrame(history);
+
     snapshot.props[0].center = Vec3(11.0, 20.0, 30.0);
+    ++snapshot.props[0].instanceRevision;
     const auto sync2 = sceneTable.syncFromSnapshot(snapshot, history);
     assert(sync2.instanceCount == 1 && sync2.updated == 1);
     packed = sceneTable.dataAt(0);
