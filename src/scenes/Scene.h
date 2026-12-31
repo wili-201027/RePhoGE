@@ -105,7 +105,6 @@ public:
                 prop.geometrySnapshot.reset();
             }
             ++prop.instanceRevision;
-            }
         }
         return movingProps_;
     }
