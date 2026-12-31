@@ -60,6 +60,20 @@ int main() {
     assert(copied.cameraPosition[0] == 1.0);
     assert(copied.movingObjects[0].position[0] == 4.0);
 
+    RenderSnapshot dynamicSource = *makeFrame(31);
+    RenderPropSnapshot prop;
+    prop.stableId = 123;
+    prop.meshVertices.push_back(Vec3(1.0, 2.0, 3.0));
+    prop.meshIndices = {0, 0, 0};
+    prop.center = Vec3(4.0, 5.0, 6.0);
+    prop.material = "Materials/Test.rephoge.mat";
+    dynamicSource.props.push_back(prop);
+    RenderSnapshot dynamicCopy = dynamicSource;
+    dynamicSource.props[0].meshVertices[0].x = -100.0;
+    dynamicSource.props[0].material = "mutated";
+    assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
+    assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
+
     // A waiting consumer wakes when a producer publishes a snapshot.
     RenderSnapshotQueue blockingQueue(2);
     std::atomic<std::uint64_t> consumed{0};
