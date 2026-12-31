@@ -2023,6 +2023,7 @@ struct VulkanRenderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
         std::uint32_t vertexCount = 0;
+        void* mapped = nullptr;
         rpge::render::ResourceHandle catalogResource;
     };
 
@@ -2158,6 +2159,12 @@ struct VulkanRenderer::Impl {
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
     std::array<Buffer, MAX_FRAMES_IN_FLIGHT> renderInstanceBuffers = {};
     std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
+    std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedRevision = {};
+    std::array<std::size_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedCount = {};
+    rpge::render::GpuInstanceTable gpuInstanceTable;
+    rpge::render::InstanceTransformHistory gpuInstanceTransformHistory;
+    rpge::render::GpuInstanceTable::SyncStats gpuInstanceSyncStats{};
+    std::uint64_t gpuInstanceUploadBytes = 0;
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
@@ -4417,6 +4424,9 @@ struct VulkanRenderer::Impl {
                     "vkAllocateMemory(render instances)");
             checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
                     "vkBindBufferMemory(render instances)");
+            checkVk(vkMapMemory(device, buffer.memory, 0, buffer.size, 0,
+                                &buffer.mapped),
+                    "vkMapMemory(render instances)");
         } catch (...) {
             if (buffer.memory != VK_NULL_HANDLE)
                 vkFreeMemory(device, buffer.memory, nullptr);
@@ -4425,6 +4435,56 @@ struct VulkanRenderer::Impl {
             throw;
         }
         return buffer;
+    }
+
+    void uploadRenderInstances(std::size_t frameIndex,
+                               const rpge::render::RenderSnapshot& snapshot) {
+        if (frameIndex >= renderInstanceBuffers.size())
+            throw std::out_of_range("Invalid render instance frame slot");
+
+        gpuInstanceSyncStats = gpuInstanceTable.syncFromSnapshot(
+            snapshot, gpuInstanceTransformHistory);
+        const std::size_t required = gpuInstanceTable.size();
+        if (required > renderInstanceCapacity[frameIndex]) {
+            std::uint32_t capacity = std::max<std::uint32_t>(
+                256u, renderInstanceCapacity[frameIndex]);
+            while (capacity < required) {
+                if (capacity > std::numeric_limits<std::uint32_t>::max() / 2u) {
+                    capacity = static_cast<std::uint32_t>(required);
+                    break;
+                }
+                capacity *= 2u;
+            }
+            Buffer replacement = createRenderInstanceStorageBuffer(
+                static_cast<VkDeviceSize>(capacity) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+            Buffer old = renderInstanceBuffers[frameIndex];
+            renderInstanceBuffers[frameIndex] = replacement;
+            renderInstanceCapacity[frameIndex] = capacity;
+            writeRenderInstanceDescriptor(frameIndex);
+            destroyBuffer(old);
+            renderInstanceUploadedCount[frameIndex] = 0;
+            renderInstanceUploadedRevision[frameIndex] = 0;
+        }
+
+        const auto plan = gpuInstanceTable.planUpload(
+            renderInstanceUploadedRevision[frameIndex],
+            renderInstanceUploadedCount[frameIndex]);
+        Buffer& buffer = renderInstanceBuffers[frameIndex];
+        if (!buffer.mapped && !plan.ranges.empty())
+            throw std::runtime_error("Render instance buffer is not persistently mapped");
+        for (const auto& range : plan.ranges) {
+            if (range.byteOffset > buffer.size ||
+                range.byteSize > buffer.size - range.byteOffset)
+                throw std::runtime_error("Render instance upload exceeds buffer capacity");
+            const auto* source = reinterpret_cast<const std::uint8_t*>(
+                gpuInstanceTable.data()) + range.byteOffset;
+            std::memcpy(static_cast<std::uint8_t*>(buffer.mapped) + range.byteOffset,
+                        source, range.byteSize);
+            gpuInstanceUploadBytes += range.byteSize;
+        }
+        renderInstanceUploadedRevision[frameIndex] = plan.revision;
+        renderInstanceUploadedCount[frameIndex] = plan.instanceCount;
     }
 
     void writeRenderInstanceDescriptor(std::size_t frameIndex) {
@@ -5753,6 +5813,10 @@ struct VulkanRenderer::Impl {
             buffer.size = 0;
             buffer.vertexCount = 0;
             return;
+        }
+        if (buffer.mapped != nullptr && buffer.memory != VK_NULL_HANDLE) {
+            vkUnmapMemory(device, buffer.memory);
+            buffer.mapped = nullptr;
         }
         if (buffer.handle != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, buffer.handle, nullptr);
