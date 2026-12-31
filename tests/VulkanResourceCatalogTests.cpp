@@ -40,6 +40,16 @@ int main() {
     assert(!catalog.adoptImage(
         "invalid/null-image", VK_NULL_HANDLE, VK_NULL_HANDLE,
         VK_NULL_HANDLE, 256));
+    const auto unavailableAliases = catalog.createAliasedImages(
+        "test/no-device",
+        {
+            {"test/alias-a", {64, 64}, VK_FORMAT_R8G8B8A8_UNORM,
+             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT},
+            {"test/alias-b", {64, 64}, VK_FORMAT_R8G8B8A8_UNORM,
+             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT}
+        },
+        1);
+    assert(unavailableAliases.empty());
     assert(catalog.residentBytes() == 0);
     assert(catalog.resourceCount() == 0);
     assert(catalog.materialCount() == 0);
