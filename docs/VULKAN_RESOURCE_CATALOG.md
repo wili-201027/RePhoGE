@@ -41,15 +41,18 @@ responsible for destroying them.
 
 This is an incremental integration, not yet a full Vulkan asset system:
 
-- The renderer's post-process targets use the catalog. Scene color, velocity,
-  depth, TAAU history creation, static material textures, lighting resources,
+- The renderer's post-process targets and three static material textures
+  (`wallNormalMap`, `wallAoMap`, and `cubeAlphaMask`) use the catalog.
+  Scene color, velocity, depth, TAAU history creation, lighting resources,
   geometry buffers and renderer pipelines still have their existing owners.
 - The catalog currently uses one ordinary combined-image-sampler descriptor
   pool. Bindless indexing and descriptor-buffer support are not enabled.
 - Catalog images and buffers currently receive individual Vulkan memory
   allocations. Render-graph alias slots are not yet Vulkan memory aliases.
-- External image byte estimates are accounting metadata, not queried Vulkan
-  allocation sizes. The catalog does not own those external allocations.
+- Adopted static textures account the actual `VkMemoryRequirements::size`
+  allocation and transfer ownership of image, view and memory to the catalog.
+  External image byte estimates remain accounting metadata; external images
+  are non-owning.
 - The default resident budget is 512 MiB. Applications with unusually large
   post-process graphs should configure the catalog budget from their device
   memory policy before enabling more catalog-owned resources.
@@ -58,7 +61,7 @@ This is an incremental integration, not yet a full Vulkan asset system:
   descriptor-layout and sampler identities. GPU-backed descriptor allocation,
   descriptor reuse, and deferred-retirement still require device validation.
 
-The next increment should move static textures and scene targets into the
+The next increment should move scene targets and lighting resources into the
 catalog, replace estimated external-resource byte counts with queried
-allocation metadata, and add descriptor-indexing only when device features
-and limits justify it.
+allocation metadata where the owning subsystem exposes it, and add
+descriptor-indexing only when device features and limits justify it.
