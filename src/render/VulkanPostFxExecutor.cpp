@@ -102,6 +102,15 @@ struct VulkanPostFxExecutor::Impl {
     std::array<rpge::render::ResourceHandle, 2> taauResourceHandles{};
     std::vector<rpge::render::ResourceHandle> depthResourceHandles;
     std::vector<rpge::render::MaterialHandle> ownedMaterials;
+    std::vector<rpge::render::ResourceHandle> ownedResources;
+
+    void rememberResource(rpge::render::ResourceHandle handle) {
+        if (!handle) return;
+        if (std::find(ownedResources.begin(), ownedResources.end(), handle) ==
+            ownedResources.end()) {
+            ownedResources.push_back(handle);
+        }
+    }
 
     static std::uint64_t hashString(const std::string& value) noexcept {
         std::uint64_t hash = 1469598103934665603ull;
@@ -159,6 +168,7 @@ struct VulkanPostFxExecutor::Impl {
                 throw std::runtime_error(
                     "Failed to register external TAAU history image");
             }
+            rememberResource(taauResourceHandles[i]);
         }
         depthResourceHandles.resize(config.depthViews.size());
         for (std::size_t i = 0; i < config.depthViews.size(); ++i) {
@@ -171,6 +181,7 @@ struct VulkanPostFxExecutor::Impl {
                 throw std::runtime_error(
                     "Failed to register external depth image");
             }
+            rememberResource(depthResourceHandles[i]);
         }
     }
 
@@ -245,6 +256,7 @@ struct VulkanPostFxExecutor::Impl {
             }
             target.image = config.resourceCatalog->image(target.resource);
             target.view = config.resourceCatalog->imageView(target.resource);
+            rememberResource(target.resource);
             if (target.image == VK_NULL_HANDLE ||
                 target.view == VK_NULL_HANDLE) {
                 config.resourceCatalog->retireResource(
@@ -709,18 +721,20 @@ struct VulkanPostFxExecutor::Impl {
             descriptorSetTotal += imageFrameCount * variants;
         }
 
-        VkDescriptorPoolSize poolSize = {};
-        poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        poolSize.descriptorCount = descriptorTotal;
-        VkDescriptorPoolCreateInfo poolInfo = {};
-        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = descriptorSetTotal;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        checkVk(
-            vkCreateDescriptorPool(
-                config.device, &poolInfo, nullptr, &descriptorPool),
-            "vkCreateDescriptorPool(postprocess)");
+        if (!config.resourceCatalog) {
+            VkDescriptorPoolSize poolSize = {};
+            poolSize.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            poolSize.descriptorCount = descriptorTotal;
+            VkDescriptorPoolCreateInfo poolInfo = {};
+            poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+            poolInfo.maxSets = descriptorSetTotal;
+            poolInfo.poolSizeCount = 1;
+            poolInfo.pPoolSizes = &poolSize;
+            checkVk(
+                vkCreateDescriptorPool(
+                    config.device, &poolInfo, nullptr, &descriptorPool),
+                "vkCreateDescriptorPool(postprocess)");
+        }
 
         const std::string shaderDir =
             std::string(TFFSEL_SHADER_DIR) + "/postprocess";
@@ -761,19 +775,22 @@ struct VulkanPostFxExecutor::Impl {
                 std::vector<VkDescriptorSetLayout> layouts(
                     config.swapchainImageCount * config.frameCount * variants,
                     pass.descriptorSetLayout);
-                pass.descriptorSets.resize(layouts.size());
-                VkDescriptorSetAllocateInfo allocation = {};
-                allocation.sType =
-                    VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-                allocation.descriptorPool = descriptorPool;
-                allocation.descriptorSetCount =
-                    static_cast<std::uint32_t>(layouts.size());
-                allocation.pSetLayouts = layouts.data();
-                checkVk(
-                    vkAllocateDescriptorSets(
-                        config.device, &allocation,
-                        pass.descriptorSets.data()),
-                    "vkAllocateDescriptorSets(postprocess)");
+                pass.descriptorSets.resize(layouts.size(), VK_NULL_HANDLE);
+                pass.descriptorMaterials.resize(layouts.size());
+                if (!config.resourceCatalog) {
+                    VkDescriptorSetAllocateInfo allocation{};
+                    allocation.sType =
+                        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+                    allocation.descriptorPool = descriptorPool;
+                    allocation.descriptorSetCount =
+                        static_cast<std::uint32_t>(layouts.size());
+                    allocation.pSetLayouts = layouts.data();
+                    checkVk(
+                        vkAllocateDescriptorSets(
+                            config.device, &allocation,
+                            pass.descriptorSets.data()),
+                        "vkAllocateDescriptorSets(postprocess)");
+                }
 
                 for (std::size_t imageIndex = 0;
                      imageIndex < config.swapchainImageCount;
@@ -788,34 +805,76 @@ struct VulkanPostFxExecutor::Impl {
                                 (imageIndex * config.frameCount + frameIndex) *
                                     variants +
                                 historyVariant;
-                            std::array<VkDescriptorImageInfo, 3> imageInfos = {};
-                            std::array<VkWriteDescriptorSet, 3> writes = {};
+                            std::array<VkDescriptorImageInfo, 3> imageInfos{};
+                            std::array<VkWriteDescriptorSet, 3> writes{};
+                            rpge::render::MaterialKey materialKey;
+                            materialKey.shaderVariant =
+                                hashString(pass.desc.name) ^
+                                (hashString(pass.desc.shader) << 1);
+                            materialKey.pipelineState =
+                                static_cast<std::uint64_t>(config.colorFormat);
+                            materialKey.layoutSignature =
+                                pass.descriptorBindingCount;
+                            materialKey.featureFlags = historyVariant;
+
                             for (std::uint32_t binding = 0;
                                  binding < pass.descriptorBindingCount;
                                  ++binding) {
                                 const std::size_t inputIndex =
                                     std::min<std::size_t>(
                                         binding, pass.desc.inputs.size() - 1);
-                                imageInfos[binding].sampler = config.sampler;
-                                imageInfos[binding].imageView = inputView(
-                                    pass.desc.inputs[inputIndex], imageIndex,
-                                    frameIndex,
+                                const std::string& input =
+                                    pass.desc.inputs[inputIndex];
+                                const auto view = inputView(
+                                    input, imageIndex, frameIndex,
                                     static_cast<std::uint32_t>(historyVariant));
-                                imageInfos[binding].imageLayout =
-                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                                writes[binding].sType =
-                                    VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                                writes[binding].dstSet =
-                                    pass.descriptorSets[setIndex];
-                                writes[binding].dstBinding = binding;
-                                writes[binding].descriptorCount = 1;
-                                writes[binding].descriptorType =
-                                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                                writes[binding].pImageInfo = &imageInfos[binding];
+                                if (config.resourceCatalog) {
+                                    const auto resource = inputResource(
+                                        input, imageIndex, frameIndex,
+                                        static_cast<std::uint32_t>(historyVariant));
+                                    if (!resource) {
+                                        throw std::runtime_error(
+                                            "Postprocess material has an unregistered input: " +
+                                            pass.desc.name + " / " + input);
+                                    }
+                                    materialKey.textures.push_back(resource);
+                                } else {
+                                    imageInfos[binding].sampler = config.sampler;
+                                    imageInfos[binding].imageView = view;
+                                    imageInfos[binding].imageLayout =
+                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                                    writes[binding].sType =
+                                        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                                    writes[binding].dstSet =
+                                        pass.descriptorSets[setIndex];
+                                    writes[binding].dstBinding = binding;
+                                    writes[binding].descriptorCount = 1;
+                                    writes[binding].descriptorType =
+                                        VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                                    writes[binding].pImageInfo = &imageInfos[binding];
+                                }
                             }
-                            vkUpdateDescriptorSets(
-                                config.device, pass.descriptorBindingCount,
-                                writes.data(), 0, nullptr);
+
+                            if (config.resourceCatalog) {
+                                std::string materialError;
+                                if (!config.resourceCatalog->acquireMaterial(
+                                        std::move(materialKey),
+                                        pass.descriptorSetLayout,
+                                        config.sampler,
+                                        config.retireAfterSerial,
+                                        pass.descriptorMaterials[setIndex],
+                                        pass.descriptorSets[setIndex],
+                                        &materialError)) {
+                                    throw std::runtime_error(
+                                        "Postprocess material creation failed for " +
+                                        pass.desc.name + ": " + materialError);
+                                }
+                                rememberMaterial(pass.descriptorMaterials[setIndex]);
+                            } else {
+                                vkUpdateDescriptorSets(
+                                    config.device, pass.descriptorBindingCount,
+                                    writes.data(), 0, nullptr);
+                            }
                         }
                     }
                 }
