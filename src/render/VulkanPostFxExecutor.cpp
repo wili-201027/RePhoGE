@@ -153,8 +153,12 @@ struct VulkanPostFxExecutor::Impl {
             frameIndex >= config.frameCount) {
             return {};
         }
+        if (config.resourceCatalog) {
+            if (frameIndex >= target->second.frames.size()) return {};
+            return target->second.frames[frameIndex].resource;
+        }
         return physicalTargets[target->second.physicalIndex]
-            .frames[frameIndex].resource;
+            .frames.at(frameIndex).resource;
     }
 
     void registerExternalImages() {
