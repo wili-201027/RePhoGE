@@ -5881,8 +5881,18 @@ struct VulkanRenderer::Impl {
             config.depthViews.push_back(target.sampledView);
         }
         config.retireAfterSerial = completedGpuSerial;
-        postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
-            std::move(config));
+        try {
+            // Prefer catalog-owned targets/material descriptors. Keep the
+            // pre-catalog path as a real fallback for tight VRAM budgets.
+            postFxExecutor = std::make_unique<VulkanPostFxExecutor>(config);
+        } catch (const std::exception& error) {
+            std::cerr << "[Vulkan resources] PostFX catalog allocation failed: "
+                      << error.what()
+                      << ". Retrying with renderer-local allocations.\n";
+            config.resourceCatalog = nullptr;
+            postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
+                std::move(config));
+        }
     }
 
     void createTaauPass() {
