@@ -1,5 +1,6 @@
 #pragma once
 
+#include "render/RenderGeometry.h"
 #include "render/RenderResourceManager.h"
 #include "render/MaterialCache.h"
 #include "modules/particles/ParticleGpuLayout.h"
@@ -39,12 +40,6 @@ struct RenderInstanceSnapshot {
     MaterialHandle material;
     std::array<float, 16> worldFromLocal{};
     std::uint32_t flags = 0;
-};
-
-struct RenderGeometrySnapshot {
-    std::uint64_t revision = 0;
-    std::vector<Vec3> vertices;
-    std::vector<std::uint32_t> indices;
 };
 
 struct RenderPropSnapshot {
