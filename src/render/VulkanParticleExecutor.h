@@ -44,7 +44,7 @@ public:
         VkCommandBuffer commandBuffer,
         const particles::GpuEmitParams& emit,
         const particles::GpuUpdateParams& update,
-        std::uint64_t frameSerial) const;
+        std::uint64_t frameSerial);
     void recordDraw(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
