@@ -97,6 +97,13 @@ public:
         staged_[stableId] = matrix;
     }
 
+    bool stageCommitted(std::uint64_t stableId) {
+        const auto it = committed_.find(stableId);
+        if (stableId == 0 || it == committed_.end()) return false;
+        staged_[stableId] = it->second;
+        return true;
+    }
+
     void commitFrame() {
         committed_.swap(staged_);
         staged_.clear();
