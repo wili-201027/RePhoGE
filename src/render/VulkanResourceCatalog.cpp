@@ -447,23 +447,11 @@ std::vector<ResourceHandle> VulkanResourceCatalog::createAliasedImages(
                 impl_->device, &imageInfo, nullptr, &pending[i].image),
                 "vkCreateImage(aliased catalog)");
 
-            VkImageMemoryRequirementsInfo2 requirementsInfo{};
-            requirementsInfo.sType =
-                VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2;
-            requirementsInfo.image = pending[i].image;
-            VkMemoryDedicatedRequirements dedicatedRequirements{};
-            dedicatedRequirements.sType =
-                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS;
-            VkMemoryRequirements2 requirements2{};
-            requirements2.sType = VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2;
-            requirements2.pNext = &dedicatedRequirements;
-            vkGetImageMemoryRequirements2(
-                impl_->device, &requirementsInfo, &requirements2);
-            pending[i].requirements = requirements2.memoryRequirements;
-            if (dedicatedRequirements.requiresDedicatedAllocation == VK_TRUE) {
-                rollback();
-                return {};
-            }
+            // RePhoGE currently requests Vulkan 1.0 at instance creation.
+            // Use the Vulkan 1.0 requirements query; offset zero satisfies the
+            // returned alignment for every alias image in this shared block.
+            vkGetImageMemoryRequirements(
+                impl_->device, pending[i].image, &pending[i].requirements);
 
             allocationBytes = std::max<std::uint64_t>(
                 allocationBytes, pending[i].requirements.size);
