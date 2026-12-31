@@ -2,11 +2,13 @@
 
 #include "render/VirtualGeometry.h"
 #include "math/Quat.h"
+#include "render/RenderGeometry.h"
 
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -19,13 +21,13 @@ struct DynamicMeshSource {
     Vec3 position;
     Vec3 scale{1.0,1.0,1.0};
     Quat orientation;
-    std::vector<vgeo::V3> vertices;
-    std::vector<std::uint32_t> indices;
+    std::shared_ptr<const RenderGeometrySnapshot> geometry;
 };
 
 struct DynamicMeshSelection {
     std::uint64_t stableId=0;
     std::uint64_t geometryRevision=0;
+    std::uint64_t selectionRevision=0;
     std::vector<std::uint32_t> sourceIndices;
     vgeo::SelectionStats stats;
     bool valid=false;
@@ -41,49 +43,75 @@ struct DynamicGeometryStats {
 class DynamicVirtualGeometry {
     struct Entry {
         std::uint64_t revision=0;
+        std::shared_ptr<const RenderGeometrySnapshot> geometry;
         vgeo::VirtualMesh mesh;
         vgeo::BuildOptions options;
         bool valid=false;
         std::uint64_t lastSelectionKey=0;
         std::vector<std::uint32_t> selectedClusters;
         vgeo::SelectionStats selectionStats;
+        std::uint64_t selectionRevision=0;
+        mutable std::uint64_t expandedKey=0;
+        mutable bool expandedValid=false;
+        mutable std::vector<Vec3> expandedPositions;
+        mutable std::vector<std::uint32_t> expandedIndices;
     };
 public:
     bool buildOrUpdate(const DynamicMeshSource& source,
                        const vgeo::BuildOptions& options={}) {
-        if(source.stableId==0||source.vertices.size()<3||
-           source.indices.size()<3||source.indices.size()%3!=0)return false;
-        for(std::uint32_t index:source.indices)if(index>=source.vertices.size())return false;
+        if(source.stableId==0 || !source.geometry ||
+           source.geometry->vertices.size()<3 ||
+           source.geometry->indices.size()<3 ||
+           source.geometry->indices.size()%3!=0 ||
+           source.geometry->revision!=source.geometryRevision)return false;
+        for(std::uint32_t index:source.geometry->indices)
+            if(index>=source.geometry->vertices.size())return false;
         Entry& entry=entries_[source.stableId];
         if(entry.valid&&entry.revision==source.geometryRevision&&
+           entry.geometry.get()==source.geometry.get()&&
            entry.options.clusterTriangles==options.clusterTriangles&&
            entry.options.groupSize==options.groupSize)return false;
+        std::vector<vgeo::V3> converted;
+        converted.reserve(source.geometry->vertices.size());
+        for(const Vec3& vertex : source.geometry->vertices)
+            converted.push_back({static_cast<float>(vertex.x),
+                                 static_cast<float>(vertex.y),
+                                 static_cast<float>(vertex.z)});
         vgeo::VirtualMesh mesh;
-        mesh.build(source.vertices,source.indices,options);
+        mesh.build(converted,source.geometry->indices,options);
         if(mesh.clusters().empty())return false;
         entry.mesh=std::move(mesh);
+        entry.geometry=source.geometry;
         entry.revision=source.geometryRevision;
+        ++rebuiltMeshes_;
         entry.options=options;
         entry.valid=true;
         entry.lastSelectionKey=0;
         entry.selectedClusters.clear();
+        entry.expandedValid=false;
+        entry.expandedPositions.clear();
+        entry.expandedIndices.clear();
         return true;
     }
 
     bool select(const DynamicMeshSource& source,const vgeo::View& view,
                 std::uint32_t triangleBudget,DynamicMeshSelection& out) {
         auto found=entries_.find(source.stableId);
-        if(found==entries_.end()||!found->second.valid||
-           found->second.revision!=source.geometryRevision)return false;
+        if(!source.geometry || found==entries_.end()||!found->second.valid||
+           found->second.revision!=source.geometryRevision ||
+           found->second.geometry.get()!=source.geometry.get() ||
+           source.geometry->revision!=source.geometryRevision)return false;
         Entry& entry=found->second;
         const std::uint64_t key=selectionKey(view,triangleBudget);
         if(entry.lastSelectionKey!=key){
             entry.mesh.select(view,triangleBudget,entry.selectedClusters,
                               entry.selectionStats);
             entry.lastSelectionKey=key;
+            ++entry.selectionRevision;
         }
         out.stableId=source.stableId;
         out.geometryRevision=source.geometryRevision;
+        out.selectionRevision=entry.selectionRevision;
         out.sourceIndices.clear();
         entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
         out.stats=entry.selectionStats;
@@ -95,29 +123,57 @@ public:
                      const DynamicMeshSelection& selection,
                      std::vector<Vec3>& positions,
                      std::vector<std::uint32_t>& indices) const {
-        if(!selection.valid||selection.stableId!=source.stableId||
+        auto found=entries_.find(source.stableId);
+        if(!selection.valid||!source.geometry||found==entries_.end()||
+           !found->second.valid||found->second.revision!=source.geometryRevision||
+           found->second.geometry.get()!=source.geometry.get()||
+           selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
+           selection.selectionRevision!=found->second.selectionRevision||
            selection.sourceIndices.size()%3!=0)return false;
-        const std::size_t base=positions.size();
-        if(base>std::numeric_limits<std::uint32_t>::max()-
-                   selection.sourceIndices.size())return false;
+        const Entry& entry=found->second;
+        std::uint64_t key=0x455850414E444544ull;
+        const auto addDouble=[&](double value) {
+            std::uint64_t bits=0;
+            static_assert(sizeof(bits)==sizeof(value));
+            std::memcpy(&bits,&value,sizeof(bits));
+            key=mix(key,bits);
+        };
+        addDouble(source.position.x);addDouble(source.position.y);addDouble(source.position.z);
+        addDouble(source.scale.x);addDouble(source.scale.y);addDouble(source.scale.z);
         const Quat rotation=source.orientation.normalized();
-        std::vector<std::uint32_t> remap(source.vertices.size(),
-            std::numeric_limits<std::uint32_t>::max());
-        for(std::uint32_t original:selection.sourceIndices){
-            if(original>=source.vertices.size())return false;
-            if(remap[original]==std::numeric_limits<std::uint32_t>::max()){
-                const auto& p=source.vertices[original];
-                const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
-                const Vec3 rotated=rotation.rotate(local);
-                remap[original]=static_cast<std::uint32_t>(positions.size());
-                positions.emplace_back(source.position.x+rotated.x,
-                                        source.position.y+rotated.y,
-                                        source.position.z+rotated.z);
+        addDouble(rotation.w);addDouble(rotation.x);addDouble(rotation.y);addDouble(rotation.z);
+        key=mix(key,selection.selectionRevision);
+        if(!entry.expandedValid || entry.expandedKey!=key) {
+            const auto& baseVertices=entry.mesh.positions();
+            std::vector<std::uint32_t> remap(baseVertices.size(),
+                std::numeric_limits<std::uint32_t>::max());
+            std::vector<Vec3> expandedPositions;
+            std::vector<std::uint32_t> expandedIndices;
+            expandedIndices.reserve(selection.sourceIndices.size());
+            for(std::uint32_t original:selection.sourceIndices) {
+                if(original>=baseVertices.size()) return false;
+                if(remap[original]==std::numeric_limits<std::uint32_t>::max()) {
+                    const auto& p=baseVertices[original];
+                    const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
+                    const Vec3 rotated=rotation.rotate(local);
+                    remap[original]=static_cast<std::uint32_t>(expandedPositions.size());
+                    expandedPositions.emplace_back(source.position.x+rotated.x,
+                        source.position.y+rotated.y,source.position.z+rotated.z);
+                }
+                expandedIndices.push_back(remap[original]);
             }
-            indices.push_back(remap[original]);
+            entry.expandedPositions=std::move(expandedPositions);
+            entry.expandedIndices=std::move(expandedIndices);
+            entry.expandedKey=key;
+            entry.expandedValid=true;
         }
-        (void)base;
+        if(positions.size()>std::numeric_limits<std::uint32_t>::max()-
+            entry.expandedPositions.size()) return false;
+        const std::uint32_t base=static_cast<std::uint32_t>(positions.size());
+        positions.insert(positions.end(),entry.expandedPositions.begin(),entry.expandedPositions.end());
+        indices.reserve(indices.size()+entry.expandedIndices.size());
+        for(std::uint32_t index:entry.expandedIndices) indices.push_back(base+index);
         return true;
     }
 
@@ -126,8 +182,11 @@ public:
     std::size_t size()const noexcept{return entries_.size();}
     DynamicGeometryStats stats()const noexcept{
         DynamicGeometryStats result;result.cachedMeshes=entries_.size();
-        for(const auto& item:entries_)if(item.second.valid)
+        result.rebuiltMeshes=rebuiltMeshes_;
+        for(const auto& item:entries_)if(item.second.valid) {
             result.sourceTriangles+=item.second.mesh.sourceTriangleCount();
+            result.selectedTriangles+=item.second.selectionStats.triangles;
+        }
         return result;
     }
 
@@ -151,6 +210,7 @@ private:
         h=mix(h,view.useFrustum?1:0);h=mix(h,budget);return h;
     }
     std::unordered_map<std::uint64_t,Entry> entries_;
+    std::size_t rebuiltMeshes_=0;
 };
 
 } // namespace rpge::render

@@ -17,6 +17,7 @@
 #include "core/WorkerPool.h"
 #include "scenes/Scene.h"
 #include "render/ShadowVisibility.h"
+#include "render/RenderSnapshot.h"
 #include "render/VirtualGeometry.h"
 #include "render/DynamicVirtualGeometry.h"
 #include "lighting/Environment.h"
@@ -40,6 +41,7 @@
 #include <tuple>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1630,7 +1632,7 @@ TFFSELDirectLight toDirectLight(const lighting::LightRenderData& source) {
 double environmentMediumTransmittance(
     const Vec3& surface, const TFFSELDirectLight& light, void* context) {
     const auto* environment =
-        static_cast<const lighting::Environment*>(context);
+        static_cast<const rpge::render::RenderEnvironmentSnapshot*>(context);
     lighting::LightRenderData data;
     data.type = static_cast<lighting::LightType>(light.type);
     data.position = light.position;
@@ -1641,7 +1643,7 @@ double environmentMediumTransmittance(
 
 std::vector<TFFSELDirectLight> buildLightingSources(
     const SurfaceLightingState& lighting,
-    const Scene& scene) {
+    const rpge::render::RenderSnapshot& snapshot) {
     std::vector<TFFSELDirectLight> lights = lighting.staticLights;
     lights.insert(
         lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
@@ -1656,10 +1658,10 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lightB.color, 2.4, 0, 0
     });
     for (const lighting::LightRenderData& source :
-         scene.environment(TestMap::OpenLighting).gatherLights()) {
+         snapshot.environmentLights) {
         lights.push_back(toDirectLight(source));
     }
-    for (const MovingTestLight& source : scene.movingLights()) {
+    for (const rpge::render::RenderMovingLightSnapshot& source : snapshot.movingLightData) {
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
         });
@@ -1678,14 +1680,14 @@ std::vector<TFFSELDirectLight> buildLightingSources(
 
 void updateLightingContext(
     SurfaceLightingState& lighting,
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     bool rebuildDynamicTriangles) {
     lighting.context.occluders = lighting.staticOccluders;
     std::vector<LightingTriangle> dynamicTriangles;
     if (rebuildDynamicTriangles) {
-        dynamicTriangles.reserve(scene.movingProps().size() * 12);
+        dynamicTriangles.reserve(snapshot.props.size() * 12);
     }
-    for (const MovingTestProp& prop : scene.movingProps()) {
+    for (const rpge::render::RenderPropSnapshot& prop : snapshot.props) {
         addBoxOccluder(
             lighting.context.occluders,
             prop.center,
@@ -1786,7 +1788,7 @@ void setPositionDelta(
 }
 
 std::vector<Vertex> buildDynamicSceneMesh(
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     const SurfaceLightingState& lighting,
     int room,
     bool translucent,
@@ -1798,7 +1800,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
     MeshBuilder builder;
     if (!translucent) {
         for (const lighting::LightRenderData& light :
-             scene.environment(TestMap::OpenLighting).gatherLights()) {
+             snapshot.environmentLights) {
             if (light.type == lighting::LightType::Sun) continue;
             if (roomForPosition(light.position) != room) continue;
             const std::array<float, 3> color = {
@@ -1821,10 +1823,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
     }
-    const std::vector<MovingTestProp>& movingProps = scene.movingProps();
+    const std::vector<rpge::render::RenderPropSnapshot>& movingProps = snapshot.props;
     for (std::size_t propIndex = 0; propIndex < movingProps.size();
          ++propIndex) {
-        const MovingTestProp& prop = movingProps[propIndex];
+        const rpge::render::RenderPropSnapshot& prop = movingProps[propIndex];
         if (prop.room != room) continue;
         const bool propIsTranslucent =
             prop.surfaceMaterial.opacity < 0.999f ||
@@ -1839,7 +1841,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         prop.center.y + rotated.y,
                         prop.center.z + rotated.z);
         };
-        switch (prop.primitive) {
+        switch (static_cast<DynamicPrimitive>(prop.primitive)) {
         case DynamicPrimitive::Box:
             builder.orientedBox(vertices, prop.center, prop.size,
                                 prop.orientation, prop.color);
@@ -1861,10 +1863,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 std::abs(prop.size.y), prop.color, 20);
             break;
         case DynamicPrimitive::Triangle: {
-            if (prop.meshVertices.size() >= 3) {
-                builder.triangle(vertices, transformLocal(prop.meshVertices[0]),
-                    transformLocal(prop.meshVertices[1]),
-                    transformLocal(prop.meshVertices[2]), prop.color);
+            if (prop.meshVertices().size() >= 3) {
+                builder.triangle(vertices, transformLocal(prop.meshVertices()[0]),
+                    transformLocal(prop.meshVertices()[1]),
+                    transformLocal(prop.meshVertices()[2]), prop.color);
             } else {
                 const Vec3 a = transformLocal(Vec3(-0.5, -0.5, 0.0));
                 const Vec3 b = transformLocal(Vec3( 0.5, -0.5, 0.0));
@@ -1875,30 +1877,23 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
         case DynamicPrimitive::Polygon: {
             std::vector<Vec3> points;
-            points.reserve(prop.meshVertices.size());
-            for (const Vec3& vertex : prop.meshVertices)
+            points.reserve(prop.meshVertices().size());
+            for (const Vec3& vertex : prop.meshVertices())
                 points.push_back(transformLocal(vertex));
             builder.polygon(vertices, points, prop.color);
             break;
         }
         case DynamicPrimitive::Mesh: {
             bool usedVirtualGeometry = false;
-            if (prop.stableId != 0 && prop.meshVertices.size() >= 3 &&
-                prop.meshIndices.size() >= 3 && prop.meshIndices.size() % 3 == 0) {
+            if (prop.stableId != 0 && prop.meshVertices().size() >= 3 &&
+                prop.meshIndices().size() >= 3 && prop.meshIndices().size() % 3 == 0) {
                 DynamicMeshSource source;
                 source.stableId = prop.stableId;
                 source.geometryRevision = prop.geometryRevision;
                 source.position = prop.center;
                 source.scale = prop.size;
                 source.orientation = prop.orientation;
-                source.indices = prop.meshIndices;
-                source.vertices.reserve(prop.meshVertices.size());
-                for (const Vec3& vertex : prop.meshVertices) {
-                    source.vertices.push_back({
-                        static_cast<float>(vertex.x),
-                        static_cast<float>(vertex.y),
-                        static_cast<float>(vertex.z)});
-                }
+                source.geometry = prop.geometry;
                 dynamicGeometry.buildOrUpdate(source);
                 DynamicMeshSelection selection;
                 std::vector<Vec3> worldPositions;
@@ -1920,10 +1915,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
             }
             if (!usedVirtualGeometry) {
                 std::vector<Vec3> points;
-                points.reserve(prop.meshVertices.size());
-                for (const Vec3& vertex : prop.meshVertices)
+                points.reserve(prop.meshVertices().size());
+                for (const Vec3& vertex : prop.meshVertices())
                     points.push_back(transformLocal(vertex));
-                builder.indexedMesh(vertices, points, prop.meshIndices, prop.color);
+                builder.indexedMesh(vertices, points, prop.meshIndices(), prop.color);
             }
             break;
         }
@@ -1956,11 +1951,11 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
     }
     if (!translucent) {
-        const std::vector<MovingTestLight>& movingLights =
-            scene.movingLights();
+        const std::vector<rpge::render::RenderMovingLightSnapshot>& movingLights =
+            snapshot.movingLightData;
         for (std::size_t lightIndex = 0; lightIndex < movingLights.size();
              ++lightIndex) {
-            const MovingTestLight& light = movingLights[lightIndex];
+            const rpge::render::RenderMovingLightSnapshot& light = movingLights[lightIndex];
             if (light.room != room) continue;
             const std::array<float, 3> color = {
                 static_cast<float>(light.color.x),
@@ -2160,6 +2155,8 @@ struct VulkanRenderer::Impl {
     VkDescriptorSetLayout lightingDescriptorSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool lightingDescriptorPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
+    std::array<Buffer, MAX_FRAMES_IN_FLIGHT> renderInstanceBuffers = {};
+    std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
@@ -2214,6 +2211,8 @@ struct VulkanRenderer::Impl {
     std::uint64_t pendingWidgetRevision=0;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline roomPipeline = VK_NULL_HANDLE;
+    VkPipeline instancedPipeline = VK_NULL_HANDLE;
+    VkPipeline instancedPortalPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPipeline = VK_NULL_HANDLE;
     VkPipeline translucentPortalPipeline = VK_NULL_HANDLE;
     VkPipeline portalMaskPipeline = VK_NULL_HANDLE;
@@ -2503,6 +2502,7 @@ struct VulkanRenderer::Impl {
                 brdfLutSampler = VK_NULL_HANDLE;
             }
             for (Buffer& buffer : lightingBuffers) destroyBuffer(buffer);
+            for (Buffer& buffer : renderInstanceBuffers) destroyBuffer(buffer);
             if (pipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
                 pipelineLayout = VK_NULL_HANDLE;
@@ -3255,19 +3255,23 @@ struct VulkanRenderer::Impl {
     }
 
     void createLightingDescriptorSetLayout() {
-        std::array<VkDescriptorSetLayoutBinding, 7> bindings = {};
+        std::array<VkDescriptorSetLayoutBinding, 8> bindings = {};
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         bindings[0].descriptorCount = 1;
         bindings[0].stageFlags =
             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-        for (std::uint32_t i = 1; i < bindings.size(); ++i) {
+        for (std::uint32_t i = 1; i <= 6; ++i) {
             bindings[i].binding = i;
             bindings[i].descriptorType =
                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             bindings[i].descriptorCount = 1;
             bindings[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         }
+        bindings[7].binding = 7;
+        bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[7].descriptorCount = 1;
+        bindings[7].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
 
         VkDescriptorSetLayoutCreateInfo createInfo = {};
         createInfo.sType =
@@ -4389,6 +4393,54 @@ struct VulkanRenderer::Impl {
         return buffer;
     }
 
+    Buffer createRenderInstanceStorageBuffer(VkDeviceSize size) {
+        Buffer buffer;
+        buffer.size = std::max<VkDeviceSize>(size, sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = buffer.size;
+        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
+                "vkCreateBuffer(render instances)");
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(render instances)");
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(render instances)");
+        } catch (...) {
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
+        }
+        return buffer;
+    }
+
+    void writeRenderInstanceDescriptor(std::size_t frameIndex) {
+        VkDescriptorBufferInfo info{};
+        info.buffer = renderInstanceBuffers[frameIndex].handle;
+        info.offset = 0;
+        info.range = renderInstanceBuffers[frameIndex].size;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = lightingDescriptorSets[frameIndex];
+        write.dstBinding = 7;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
     void createLightingResources() {
         for (Buffer& buffer : lightingBuffers) {
             buffer.size = sizeof(GpuLightingData);
@@ -4418,13 +4470,23 @@ struct VulkanRenderer::Impl {
                 "vkBindBufferMemory(lighting)");
         }
 
-        std::array<VkDescriptorPoolSize, 2> poolSizes = {};
+        for (std::size_t i = 0; i < renderInstanceBuffers.size(); ++i) {
+            renderInstanceCapacity[i] = 256;
+            renderInstanceBuffers[i] = createRenderInstanceStorageBuffer(
+                static_cast<VkDeviceSize>(renderInstanceCapacity[i]) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        }
+
+        std::array<VkDescriptorPoolSize, 3> poolSizes = {};
         poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         poolSizes[0].descriptorCount =
             static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
         poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         poolSizes[1].descriptorCount =
             static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT * 6);
+        poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        poolSizes[2].descriptorCount =
+            static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
         VkDescriptorPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.maxSets =
@@ -4469,14 +4531,18 @@ struct VulkanRenderer::Impl {
                 {surfaceMapSampler, cubeAlphaMask.view,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}
             };
-            std::array<VkWriteDescriptorSet, 7> writes = {};
+            VkDescriptorBufferInfo instanceBufferInfo{};
+            instanceBufferInfo.buffer = renderInstanceBuffers[i].handle;
+            instanceBufferInfo.offset = 0;
+            instanceBufferInfo.range = renderInstanceBuffers[i].size;
+            std::array<VkWriteDescriptorSet, 8> writes = {};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = lightingDescriptorSets[i];
             writes[0].dstBinding = 0;
             writes[0].descriptorCount = 1;
             writes[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
             writes[0].pBufferInfo = &bufferInfo;
-            for (std::size_t binding = 1; binding < writes.size(); ++binding) {
+            for (std::size_t binding = 1; binding <= 6; ++binding) {
                 VkWriteDescriptorSet& write = writes[binding];
                 write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
                 write.dstSet = lightingDescriptorSets[i];
@@ -4486,6 +4552,12 @@ struct VulkanRenderer::Impl {
                     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 write.pImageInfo = &imageInfos[binding - 1];
             }
+            writes[7].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[7].dstSet = lightingDescriptorSets[i];
+            writes[7].dstBinding = 7;
+            writes[7].descriptorCount = 1;
+            writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[7].pBufferInfo = &instanceBufferInfo;
             vkUpdateDescriptorSets(
                 device, static_cast<std::uint32_t>(writes.size()),
                 writes.data(), 0, nullptr);
@@ -4493,7 +4565,8 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    void updateLightingBuffer(const Scene& scene, std::size_t frameIndex) {
+    void updateLightingBuffer(
+        const rpge::render::RenderSnapshot& snapshot, std::size_t frameIndex) {
         const std::vector<TFFSELDirectLight>& lights =
             surfaceLighting.currentLights;
         const std::vector<LightingOccluder>& occluders =
@@ -4531,8 +4604,9 @@ struct VulkanRenderer::Impl {
             target.direction[1] = static_cast<float>(source.direction.y);
             target.direction[2] = static_cast<float>(source.direction.z);
         }
-        const lighting::Environment& environment = scene.environment();
-        data.counts[2] = static_cast<std::int32_t>(environment.skyRoomMask());
+        const rpge::render::RenderEnvironmentSnapshot& environment =
+            snapshot.activeEnvironment;
+        data.counts[2] = static_cast<std::int32_t>(environment.skyRoomMask);
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             const lighting::FogVolume* fog =
                 environment.fogForRoom(static_cast<int>(room));
@@ -4621,14 +4695,12 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    void refreshEnvironment(const Scene& scene) {
-        const lighting::Environment& environment =
-            scene.environment(TestMap::OpenLighting);
-        const std::uint64_t revision = environment.skyRevision();
+    void refreshEnvironment(const rpge::render::RenderSnapshot& snapshot) {
+        const rpge::render::RenderEnvironmentSnapshot& environment =
+            snapshot.openLightingEnvironment;
+        const std::uint64_t revision = environment.skyRevision;
         if (!environmentBaked || environmentSkyRevision != revision) {
-            const lighting::SkyLight* sky = environment.hasSky()
-                ? environment.skyLight()
-                : nullptr;
+            const lighting::SkyLight* sky = environment.sky.get();
             std::unique_ptr<IblGeneration> generation =
                 createIblGeneration(sky, revision);
             if (activeIbl) {
@@ -4910,15 +4982,16 @@ struct VulkanRenderer::Impl {
 
     // Selects the clusters whose projected error fits the pixel threshold and
     // expands them into the room-8 dynamic vertex stream.
-    void updateVirtualTerrain(const Scene& scene) {
-        if (scene.map() != TestMap::OpenLighting ||
+    void updateVirtualTerrain(const rpge::render::RenderSnapshot& snapshot) {
+        if (static_cast<TestMap>(snapshot.mapId) != TestMap::OpenLighting ||
             terrainMesh.clusters().empty()) {
             terrainVertices.clear();
             terrainCameraPosition = Vec3(1e9, 0.0, 0.0);
             return;
         }
-        const Vec3& position = scene.cameraPosition();
-        const Quat& rotation = scene.cameraRotation();
+        const Vec3 position(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const Quat& rotation = snapshot.cameraRotation;
         const VkExtent2D projection = cameraProjectionExtent();
         const double moved = qmath::length(
             qmath::sub(position, terrainCameraPosition));
@@ -4938,7 +5011,7 @@ struct VulkanRenderer::Impl {
                                static_cast<float>(position.y),
                                static_cast<float>(position.z)};
         const Mat4 viewProjection = makeViewProjection(
-            position, scene.cameraFrame(), projection.width, projection.height);
+            position, cameraFrameFromRotation(rotation), projection.width, projection.height);
         view.frustum = vgeo::extractFrustumPlanes(viewProjection.values);
         view.focalPixels = 0.5f * static_cast<float>(projection.height) /
             std::tan(PI / 6.0f);
@@ -5356,13 +5429,17 @@ struct VulkanRenderer::Impl {
         gpuCullEnabled = false;
     }
 
-    void recordGpuCull(VkCommandBuffer commandBuffer, const Scene& scene) {
+    void recordGpuCull(
+        VkCommandBuffer commandBuffer,
+        const rpge::render::RenderSnapshot& snapshot) {
         if (!gpuCullEnabled || gpuCullPipeline == VK_NULL_HANDLE ||
             currentFrame >= gpuCullFrames.size()) return;
+        const Vec3 position(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame frame = cameraFrameFromRotation(snapshot.cameraRotation);
         const VkExtent2D projection = cameraProjectionExtent();
         const Mat4 viewProjection = makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
-            projection.width, projection.height);
+            position, frame, projection.width, projection.height);
         GpuCullPushConstants constants{};
         std::memcpy(constants.viewProjection, viewProjection.values,
                     sizeof(constants.viewProjection));
@@ -5423,9 +5500,14 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    std::vector<int> visibleLightingRooms(const Scene& scene) const {
-        if (scene.map() == TestMap::OpenLighting) return {8, 9};
-        if (scene.map() == TestMap::EditorWorld) {
+    std::vector<int> visibleLightingRooms(
+        const rpge::render::RenderSnapshot& snapshot) const {
+        const TestMap map = static_cast<TestMap>(snapshot.mapId);
+        const Vec3 cameraPosition(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
+        if (map == TestMap::OpenLighting) return {8, 9};
+        if (map == TestMap::EditorWorld) {
             std::vector<int> allRooms;
             allRooms.reserve(MAX_RENDER_ROOMS);
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room)
@@ -5433,10 +5515,9 @@ struct VulkanRenderer::Impl {
             return allRooms;
         }
         std::array<bool, MAX_RENDER_ROOMS> visible = {};
-        const CameraFrame camera = scene.cameraFrame();
         const VkExtent2D projection = cameraProjectionExtent();
         const Mat4 mainViewProjection =
-            makeViewProjection(scene.cameraPosition(), camera,
+            makeViewProjection(cameraPosition, camera,
                                projection.width, projection.height);
         const auto markFrustumRooms = [&](const Mat4& viewProjection) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
@@ -5448,12 +5529,12 @@ struct VulkanRenderer::Impl {
         };
         markFrustumRooms(mainViewProjection);
 
-        const Portal mirror = scene.mirrorSurface();
+        const Portal mirror = snapshot.mirrorSurface;
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
         if (portalDepthRect(mirror, mainViewProjection)) {
             const Vec3 reflectedPosition =
-                reflectPoint(scene.cameraPosition(), mirror.center, mirrorNormal);
+                reflectPoint(cameraPosition, mirror.center, mirrorNormal);
             const CameraFrame reflectedCamera = {
                 reflectVector(camera.forward, mirrorNormal),
                 reflectVector(camera.right, mirrorNormal),
@@ -5465,21 +5546,21 @@ struct VulkanRenderer::Impl {
         }
 
         for (std::size_t i = 0; i < 2; ++i) {
-            const Portal& entry = scene.portals.portal(i);
+            const Portal& entry = snapshot.portalSystem.portal(i);
             if (!portalDepthRect(entry, mainViewProjection)) continue;
             const Vec3 remotePosition =
-                scene.portals.mapPosition(scene.cameraPosition(), i);
+                snapshot.portalSystem.mapPosition(cameraPosition, i);
             const CameraFrame remoteCamera = {
-                scene.portals.mapDirection(camera.forward, i),
-                scene.portals.mapDirection(camera.right, i),
-                scene.portals.mapDirection(camera.up, i)
+                snapshot.portalSystem.mapDirection(camera.forward, i),
+                snapshot.portalSystem.mapDirection(camera.right, i),
+                snapshot.portalSystem.mapDirection(camera.up, i)
             };
             markFrustumRooms(makeViewProjection(
                 remotePosition, remoteCamera,
                 projection.width, projection.height));
         }
 
-        const int currentRoom = roomForPosition(scene.cameraPosition());
+        const int currentRoom = roomForPosition(cameraPosition);
         if (currentRoom >= 0 &&
             currentRoom < static_cast<int>(MAX_RENDER_ROOMS)) {
             visible[currentRoom] = true;
@@ -5493,26 +5574,26 @@ struct VulkanRenderer::Impl {
     }
 
     void updateSceneLighting(
-        const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         std::size_t frameIndex) {
         const double now = glfwGetTime();
         constexpr double updateInterval = 0.10;
         const bool updateTransport = !lightingInitialized ||
             now - lastLightingUpdate >= updateInterval;
-        updateLightingContext(surfaceLighting, scene, updateTransport);
+        updateLightingContext(surfaceLighting, snapshot, updateTransport);
         surfaceLighting.currentLights = buildLightingSources(
-            surfaceLighting, scene);
+            surfaceLighting, snapshot);
         surfaceLighting.system.mediumTransmittance =
             environmentMediumTransmittance;
         surfaceLighting.system.mediumContext =
-            const_cast<lighting::Environment*>(&scene.environment());
-        updateVirtualTerrain(scene);
+            const_cast<rpge::render::RenderEnvironmentSnapshot*>(&snapshot.activeEnvironment);
+        updateVirtualTerrain(snapshot);
         if (updateTransport) {
             const double deltaTime = lightingInitialized
                 ? std::min(now - lastLightingUpdate, 0.5)
                 : 0.15;
             const std::vector<int> activeRooms =
-                visibleLightingRooms(scene);
+                visibleLightingRooms(snapshot);
             const Clock::time_point tffselStart = Clock::now();
             surfaceLighting.system.updateSurfaceLighting(
                 surfaceLighting.currentLights,
@@ -5536,13 +5617,16 @@ struct VulkanRenderer::Impl {
 
         vgeo::View dynamicView;
         const VkExtent2D dynamicProjection = cameraProjectionExtent();
+        const Vec3 snapshotCameraPosition(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame snapshotCamera = cameraFrameFromRotation(snapshot.cameraRotation);
         const Mat4 dynamicViewProjection = makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
+            snapshotCameraPosition, snapshotCamera,
             dynamicProjection.width, dynamicProjection.height);
         dynamicView.cameraPosition = {
-            static_cast<float>(scene.cameraPosition().x),
-            static_cast<float>(scene.cameraPosition().y),
-            static_cast<float>(scene.cameraPosition().z)};
+            static_cast<float>(snapshotCameraPosition.x),
+            static_cast<float>(snapshotCameraPosition.y),
+            static_cast<float>(snapshotCameraPosition.z)};
         dynamicView.frustum = vgeo::extractFrustumPlanes(dynamicViewProjection.values);
         dynamicView.useFrustum = true;
         dynamicView.focalPixels = 0.5f * static_cast<float>(dynamicProjection.height) /
@@ -5568,7 +5652,7 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), false,
+                    snapshot, surfaceLighting, static_cast<int>(room), false,
                     objectMotion, dynamicGeometry, dynamicView,
                     DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
@@ -5588,13 +5672,13 @@ struct VulkanRenderer::Impl {
                         static_cast<float>(bounce.z);
                 }
             }
-            if (scene.map() == TestMap::OpenLighting &&
-                static_cast<int>(room) == scene.physicsShowcase().room()) {
+            if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting &&
+                static_cast<int>(room) == snapshot.physicsShowcaseRoom) {
                 static_assert(
                     sizeof(physicsx::RenderVertex) == sizeof(Vertex),
                     "physicsx::RenderVertex must match the renderer Vertex");
                 const std::vector<physicsx::RenderVertex>& physicsMesh =
-                    scene.physicsShowcase().mesh();
+                    snapshot.physicsShowcaseMesh;
                 const std::size_t count = std::min(
                     physicsMesh.size() - physicsMesh.size() % 3,
                     PHYSICS_SHOWCASE_VERTEX_BUDGET);
@@ -5618,7 +5702,7 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), true,
+                    snapshot, surfaceLighting, static_cast<int>(room), true,
                     objectMotion, dynamicGeometry, dynamicView,
                     DynamicTriangleBudget);
             updateVertexBuffer(
@@ -5627,7 +5711,7 @@ struct VulkanRenderer::Impl {
     }
 
     void updateOverlay(
-        const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         int fps,
         std::size_t frameIndex) {
         std::string extra = " | RES " +
@@ -5640,8 +5724,9 @@ struct VulkanRenderer::Impl {
         }
         extra += " F7 | FXAA ";
         extra += fxaaEnabled ? "ON F8" : "OFF F8";
-        if (scene.map() == TestMap::OpenLighting) {
-            std::string fog = lighting::fogTypeName(scene.chamberFogType());
+        if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
+            std::string fog = lighting::fogTypeName(
+                static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
             for (char& c : fog) {
                 c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             }
@@ -5650,7 +5735,7 @@ struct VulkanRenderer::Impl {
                 std::to_string(terrainStats.totalTriangles) + " TRIS";
         }
         const std::vector<Vertex> overlay = VulkanRendererInternal::buildOverlayMesh(
-            scene, fps, extent.width, extent.height, extra, nullptr);
+            snapshot, fps, extent.width, extent.height, extra, nullptr);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -6475,12 +6560,20 @@ struct VulkanRenderer::Impl {
         const VkShaderModule vertex =
             createShaderModule(shaderDir + "/render.vert.spv");
         VkShaderModule fragment = VK_NULL_HANDLE;
+        VkShaderModule instancedVertex = VK_NULL_HANDLE;
         VkShaderModule overlayFragment = VK_NULL_HANDLE;
         try {
+            instancedVertex = createShaderModule(shaderDir + "/render_instanced.vert.spv");
             fragment = createShaderModule(shaderDir + "/render.frag.spv");
             overlayFragment = createShaderModule(shaderDir + "/render_single.frag.spv");
             roomPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+            instancedPipeline = createGraphicsPipeline(
+                instancedVertex, fragment, false, false, true, true,
+                true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
+            instancedPortalPipeline = createGraphicsPipeline(
+                instancedVertex, fragment, true, false, true, true,
                 true, false, VK_NULL_HANDLE, 0, true, VK_NULL_HANDLE, true);
             translucentPipeline = createGraphicsPipeline(
                 vertex, fragment, false, false, false, true,
@@ -6507,6 +6600,9 @@ struct VulkanRenderer::Impl {
             if (overlayFragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, overlayFragment, nullptr);
             }
+            if (instancedVertex != VK_NULL_HANDLE) {
+                vkDestroyShaderModule(device, instancedVertex, nullptr);
+            }
             if (fragment != VK_NULL_HANDLE) {
                 vkDestroyShaderModule(device, fragment, nullptr);
             }
@@ -6514,6 +6610,7 @@ struct VulkanRenderer::Impl {
             throw;
         }
         vkDestroyShaderModule(device, overlayFragment, nullptr);
+        vkDestroyShaderModule(device, instancedVertex, nullptr);
         vkDestroyShaderModule(device, fragment, nullptr);
         vkDestroyShaderModule(device, vertex, nullptr);
 
@@ -6614,6 +6711,14 @@ struct VulkanRenderer::Impl {
             }
         }
         fxaaFramebuffers.clear();
+        if (instancedPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, instancedPipeline, nullptr);
+            instancedPipeline = VK_NULL_HANDLE;
+        }
+        if (instancedPortalPipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, instancedPortalPipeline, nullptr);
+            instancedPortalPipeline = VK_NULL_HANDLE;
+        }
         if (roomPipeline != VK_NULL_HANDLE) {
             vkDestroyPipeline(device, roomPipeline, nullptr);
             roomPipeline = VK_NULL_HANDLE;
@@ -6895,8 +7000,11 @@ struct VulkanRenderer::Impl {
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
-        const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         std::uint64_t frameSerial) {
+        const Vec3 cameraPosition(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
         const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx = static_cast<std::uint32_t>(
             taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
@@ -6915,21 +7023,19 @@ struct VulkanRenderer::Impl {
             ? halton(previousJitterIndex, 3) - 0.5f
             : jitterY;
         const Vec3 temporalPreviousPosition = hasPreviousCamera
-            ? previousCameraPosition
-            : scene.cameraPosition();
+            ? previousCameraPosition : cameraPosition;
         const CameraFrame temporalPreviousCamera = hasPreviousCamera
-            ? previousCameraFrame
-            : scene.cameraFrame();
+            ? previousCameraFrame : camera;
         const std::array<float, 2> currentCameraCompensation =
             taauHistoryValid && hasPreviousCamera
             ? cameraMotionCompensation(
-                scene.cameraPosition(), scene.cameraFrame(),
+                cameraPosition, camera,
                 temporalPreviousPosition, temporalPreviousCamera,
                 renderExtent, projection)
             : std::array<float, 2>{0.0f, 0.0f};
         pendingCameraCompensationX = currentCameraCompensation[0];
         pendingCameraCompensationY = currentCameraCompensation[1];
-        activeDebugMode = static_cast<std::uint32_t>(scene.debugView());
+        activeDebugMode = snapshot.debugViewId;
         VkCommandBufferBeginInfo beginInfo = {};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         checkVk(vkBeginCommandBuffer(commandBuffer, &beginInfo), "vkBeginCommandBuffer");
@@ -6941,7 +7047,7 @@ struct VulkanRenderer::Impl {
             writeTimestamp(commandBuffer, currentFrame, 0);
         }
         recordPendingIblWork(commandBuffer);
-        recordGpuCull(commandBuffer, scene);
+        recordGpuCull(commandBuffer, snapshot);
         particles::GpuEmitParams particleEmit = pendingParticleEmit;
         particles::GpuUpdateParams particleUpdate = pendingParticleUpdate;
         if (!hasPendingParticleInput) {
@@ -6953,8 +7059,8 @@ struct VulkanRenderer::Impl {
             commandBuffer, particleEmit, particleUpdate, frameSerial);
         skinningExecutor.recordCompute(
             commandBuffer, currentFrame,
-            scene.skinningVertices(), scene.skinningPalette(),
-            scene.previousSkinningPalette(), frameSerial);
+            snapshot.skinningVertices, snapshot.skinningPalette,
+            snapshot.previousSkinningPalette, frameSerial);
         if (queryPool != VK_NULL_HANDLE) {
             writeTimestamp(commandBuffer, currentFrame, 1);
         }
@@ -6999,7 +7105,7 @@ struct VulkanRenderer::Impl {
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
         const Mat4 mainViewProjection = applyJitter(makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
+            cameraPosition, camera,
             projection.width, projection.height),
             jitterX, jitterY, renderExtent,
             currentCameraCompensation[0], currentCameraCompensation[1]);
@@ -7011,7 +7117,7 @@ struct VulkanRenderer::Impl {
         std::array<Mat4, MAX_PREV_MVP_PASSES> framePrevMvps = {};
         framePrevMvps[0] = previousMainViewProjection;
         const Buffer& overlayBuffer = overlayBuffers[currentFrame];
-        const Portal mirror = scene.mirrorSurface();
+        const Portal mirror = snapshot.mirrorSurface;
         const auto drawVisibleRoomSections = [&](const Mat4& viewProjection) {
             const std::size_t sectionCount =
                 surfaceLighting.renderSections.size();
@@ -7087,7 +7193,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, roomPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition(), 0u);
+            cameraPosition, 0u);
         if (gpuCullEnabled) {
             drawGpuCulledRoomSections(commandBuffer, currentFrame);
             drawVisibleDynamicSections(mainViewProjection);
@@ -7102,7 +7208,7 @@ struct VulkanRenderer::Impl {
             translucentPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition(), 0u);
+            cameraPosition, 0u);
         drawVisibleTranslucentSections(mainViewProjection);
 
         if (glassBuffer.vertexCount > 0) {
@@ -7111,13 +7217,12 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, glassBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
         }
 
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
-        const CameraFrame camera = scene.cameraFrame();
         const std::optional<VkRect2D> mirrorRect =
             portalDepthRect(mirror, mainViewProjection);
         if (mirrorBuffer.vertexCount > 0 && mirrorRect) {
@@ -7130,12 +7235,12 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, mirrorBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(commandBuffer, mirrorBuffer.vertexCount, 1, 0, 0);
             clearPortalDepth(commandBuffer, mirror, mainViewProjection);
 
             const Vec3 reflectedPosition =
-                reflectPoint(scene.cameraPosition(), mirror.center, mirrorNormal);
+                reflectPoint(cameraPosition, mirror.center, mirrorNormal);
             const CameraFrame reflectedCamera = {
                 reflectVector(camera.forward, mirrorNormal),
                 reflectVector(camera.right, mirrorNormal),
@@ -7207,8 +7312,8 @@ struct VulkanRenderer::Impl {
         }
 
         for (std::size_t i = 0; i < 2; ++i) {
-            const Portal& entry = scene.portals.portal(i);
-            const Portal& exit = scene.portals.portal(i ^ 1u);
+            const Portal& entry = snapshot.portalSystem.portal(i);
+            const Portal& exit = snapshot.portalSystem.portal(i ^ 1u);
             const std::optional<VkRect2D> portalRect =
                 portalDepthRect(entry, mainViewProjection);
             // Each portal owns six vertices in the optional static portal mesh.
@@ -7222,18 +7327,18 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, portalBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(
                 commandBuffer, 6, 1,
                 static_cast<std::uint32_t>(i * 6), 0);
             clearPortalDepth(commandBuffer, entry, mainViewProjection);
 
             const Vec3 remotePosition =
-                scene.portals.mapPosition(scene.cameraPosition(), i);
+                snapshot.portalSystem.mapPosition(cameraPosition, i);
             const CameraFrame remoteCamera = {
-                scene.portals.mapDirection(camera.forward, i),
-                scene.portals.mapDirection(camera.right, i),
-                scene.portals.mapDirection(camera.up, i)
+                snapshot.portalSystem.mapDirection(camera.forward, i),
+                snapshot.portalSystem.mapDirection(camera.right, i),
+                snapshot.portalSystem.mapDirection(camera.up, i)
             };
             const Mat4 remoteViewProjection = applyJitter(makeViewProjection(
                 remotePosition, remoteCamera,
@@ -7244,7 +7349,7 @@ struct VulkanRenderer::Impl {
             // ANTERIOR de los portales (si se han movido, la velocidad
             // aparente de lo visto a través de ellos sigue siendo correcta).
             const PortalSystem& previousPortalPose =
-                hasPreviousPortals ? previousPortals : scene.portals;
+                hasPreviousPortals ? previousPortals : snapshot.portalSystem;
             const Vec3 previousRemotePosition =
                 previousPortalPose.mapPosition(temporalPreviousPosition, i);
             const CameraFrame previousRemoteCamera = {
@@ -7326,7 +7431,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, currentFrame, renderExtent,
             mainViewProjection.values, framePrevMvps[0].values);
         vkCmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
-        const CameraFrame particleCamera = scene.cameraFrame();
+        const CameraFrame particleCamera = camera;
         const float particleRight[3] = {
             static_cast<float>(particleCamera.right.x),
             static_cast<float>(particleCamera.right.y),
@@ -7358,7 +7463,7 @@ struct VulkanRenderer::Impl {
                 commandBuffer, imageIndex,
                 static_cast<std::uint32_t>(currentFrame), writeIdx,
                 static_cast<std::uint32_t>(taaFrameCounter),
-                static_cast<float>(scene.exposure()),
+                static_cast<float>(snapshot.exposure),
                 timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT,
                 frameSerial);
         } else {
@@ -7409,7 +7514,7 @@ struct VulkanRenderer::Impl {
             0,
             nullptr);
         const PostProcessPushConstants postProcessConstants = {
-            static_cast<float>(scene.exposure()),
+            static_cast<float>(snapshot.exposure),
             taauDebugMode,
             fxaaEnabled ? 1u : 0u,
             usePostFx ? 2u : 0u,
@@ -7545,7 +7650,7 @@ struct VulkanRenderer::Impl {
     }
 
     void draw(
-        Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
         int framebufferHeight,
         int fps) {
@@ -7633,18 +7738,18 @@ struct VulkanRenderer::Impl {
             "vkResetCommandBuffer");
         uploadCpuMilliseconds = 0.0;
         const Clock::time_point preparationStart = Clock::now();
-        updateSceneLighting(scene, currentFrame);
-        refreshEnvironment(scene);
-        updateLightingBuffer(scene, currentFrame);
-        updateOverlay(scene, fps, currentFrame);
-        if (!hasPendingParticleInput) {
-            scene.consumeGpuParticleFrameInput(
-                pendingParticleEmit, pendingParticleUpdate);
+        updateSceneLighting(snapshot, currentFrame);
+        refreshEnvironment(snapshot);
+        updateLightingBuffer(snapshot, currentFrame);
+        updateOverlay(snapshot, fps, currentFrame);
+        if (snapshot.hasParticleInput) {
+            pendingParticleEmit = snapshot.particleEmit;
+            pendingParticleUpdate = snapshot.particleUpdate;
             hasPendingParticleInput = true;
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        recordCommands(frame.commandBuffer, imageIndex, scene, frameSerial);
+        recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
@@ -7683,25 +7788,31 @@ struct VulkanRenderer::Impl {
         ++taaFrameCounter;
         taauPass.markHistoryInitialized();
         taauHistoryValid = taauDebugMode == 0u;
-        previousCameraPosition = scene.cameraPosition();
-        previousCameraFrame = scene.cameraFrame();
+        previousCameraPosition = Vec3(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1],
+            snapshot.cameraPosition[2]);
+        previousCameraFrame = CameraFrame{
+            Vec3(snapshot.cameraForward[0], snapshot.cameraForward[1], snapshot.cameraForward[2]),
+            Vec3(snapshot.cameraRight[0], snapshot.cameraRight[1], snapshot.cameraRight[2]),
+            Vec3(snapshot.cameraUp[0], snapshot.cameraUp[1], snapshot.cameraUp[2])};
         previousCameraCompensationX = pendingCameraCompensationX;
         previousCameraCompensationY = pendingCameraCompensationY;
         hasPreviousCamera = true;
         // Historial de objetos dinámicos y portales para los motion vectors.
         objectMotion.propCenters.clear();
-        objectMotion.propCenters.reserve(scene.movingProps().size());
-        for (const MovingTestProp& prop : scene.movingProps()) {
-            if (prop.stableId != 0)
-                objectMotion.propCenters.emplace(prop.stableId, prop.center);
+        objectMotion.propCenters.reserve(snapshot.movingObjects.size());
+        for (const auto& object : snapshot.movingObjects) {
+            objectMotion.propCenters.emplace(object.stableId, Vec3(
+                object.position[0], object.position[1], object.position[2]));
         }
         objectMotion.lightPositions.clear();
-        objectMotion.lightPositions.reserve(scene.movingLights().size());
-        for (const MovingTestLight& light : scene.movingLights()) {
-            if (light.stableId != 0) objectMotion.lightPositions.emplace(light.stableId, light.position);
+        objectMotion.lightPositions.reserve(snapshot.movingLights.size());
+        for (const auto& light : snapshot.movingLights) {
+            objectMotion.lightPositions.emplace(light.stableId, Vec3(
+                light.position[0], light.position[1], light.position[2]));
         }
         objectMotion.valid = true;
-        previousPortals = scene.portals;
+        previousPortals = snapshot.portalSystem;
         hasPreviousPortals = true;
 
         VkPresentInfoKHR present = {};
@@ -7733,11 +7844,11 @@ void VulkanRenderer::initialize(GLFWwindow* window, const Scene& scene) {
 }
 
 void VulkanRenderer::draw(
-    Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     int framebufferWidth,
     int framebufferHeight,
     int fps) {
-    impl_->draw(scene, framebufferWidth, framebufferHeight, fps);
+    impl_->draw(snapshot, framebufferWidth, framebufferHeight, fps);
 }
 
 void VulkanRenderer::setWidgetFrame(const std::vector<std::uint8_t>& rgba8,

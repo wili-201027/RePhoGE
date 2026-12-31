@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <memory>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -31,6 +32,21 @@ struct ResourceHandle {
     friend bool operator!=(ResourceHandle a, ResourceHandle b) noexcept {
         return !(a == b);
     }
+};
+
+struct ResourceRetentionToken {};
+
+class ResourceLease {
+public:
+    ResourceLease() = default;
+    explicit operator bool() const noexcept { return static_cast<bool>(handle_) && static_cast<bool>(token_); }
+    ResourceHandle handle() const noexcept { return handle_; }
+private:
+    friend class RenderResourceManager;
+    ResourceLease(ResourceHandle handle, std::shared_ptr<const ResourceRetentionToken> token)
+        : handle_(handle), token_(std::move(token)) {}
+    ResourceHandle handle_{};
+    std::shared_ptr<const ResourceRetentionToken> token_;
 };
 
 struct ResourceDesc {
@@ -64,6 +80,7 @@ class RenderResourceManager {
         std::uint32_t generation = 1;
         std::uint32_t nextFree = ResourceHandle::Invalid;
         bool alive = false;
+        std::shared_ptr<ResourceRetentionToken> retention;
     };
 
 public:
@@ -98,6 +115,7 @@ public:
 
         Slot& slot = slots_[index];
         slot.alive = true;
+        slot.retention = std::make_shared<ResourceRetentionToken>();
         slot.nextFree = ResourceHandle::Invalid;
         slot.info = {};
         slot.info.handle = {index, slot.generation};
@@ -110,17 +128,25 @@ public:
     bool unregisterResource(ResourceHandle handle) {
         std::lock_guard<std::mutex> lock(mutex_);
         Slot* slot = findLocked(handle);
-        if (!slot) return false;
+        if (!slot || (slot->retention && slot->retention.use_count() > 1)) return false;
         if (slot->info.state == ResourceState::Resident)
             residentBytes_ -= slot->info.residentBytes;
         byKey_.erase(slot->info.desc.key);
         slot->alive = false;
+        slot->retention.reset();
         slot->info = {};
         ++slot->generation;
         if (slot->generation == 0) ++slot->generation;
         slot->nextFree = freeHead_;
         freeHead_ = handle.index;
         return true;
+    }
+
+    ResourceLease retain(ResourceHandle handle) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const Slot* slot = findLocked(handle);
+        if (!slot || !slot->retention) return {};
+        return ResourceLease(handle, slot->retention);
     }
 
     bool valid(ResourceHandle handle) const noexcept {
@@ -210,7 +236,8 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         Slot* slot = findLocked(handle);
         if (!slot || slot->info.state != ResourceState::Resident ||
-            slot->info.desc.pinned) return false;
+            slot->info.desc.pinned ||
+            (slot->retention && slot->retention.use_count() > 1)) return false;
         residentBytes_ -= slot->info.residentBytes;
         slot->info.residentBytes = 0;
         slot->info.state = ResourceState::Evicted;
@@ -279,7 +306,8 @@ private:
         for (std::uint32_t i = 0; i < slots_.size(); ++i) {
             const Slot& slot = slots_[i];
             if (!slot.alive || slot.info.state != ResourceState::Resident ||
-                slot.info.desc.pinned || slot.info.handle == protectedHandle)
+                slot.info.desc.pinned || slot.info.handle == protectedHandle ||
+                (slot.retention && slot.retention.use_count() > 1))
                 continue;
             const std::uint64_t visible = slot.info.lastVisibleFrame;
             if (slot.info.everVisible &&

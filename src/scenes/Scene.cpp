@@ -454,6 +454,11 @@ void Scene::rebuildEditorSceneView() {
             prop.primitive = DynamicPrimitive::Mesh;
             buildEditorShapeMesh(object.type, prop.meshVertices, prop.meshIndices);
             prop.geometryRevision = editorWorldRevision_ + 1;
+            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+            geometry->revision = prop.geometryRevision;
+            geometry->vertices = prop.meshVertices;
+            geometry->indices = prop.meshIndices;
+            prop.geometrySnapshot = std::move(geometry);
         }
         prop.orientation = Quat::fromAxisAngle(
             Vec3(0.0, 1.0, 0.0),
@@ -475,6 +480,28 @@ void Scene::rebuildEditorSceneView() {
         movingProps_.push_back(std::move(prop));
     }
     editorWorldRevision_ = revision;
+}
+
+bool Scene::setMovingPropGeometry(
+    std::uint64_t stableId,
+    std::vector<Vec3> vertices,
+    std::vector<std::uint32_t> indices) {
+    if (stableId == 0 || indices.size() % 3 != 0) return false;
+    for (std::uint32_t index : indices)
+        if (index >= vertices.size()) return false;
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        prop.meshVertices = std::move(vertices);
+        prop.meshIndices = std::move(indices);
+        ++prop.geometryRevision;
+        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+        geometry->revision = prop.geometryRevision;
+        geometry->vertices = prop.meshVertices;
+        geometry->indices = prop.meshIndices;
+        prop.geometrySnapshot = std::move(geometry);
+        return true;
+    }
+    return false;
 }
 
 void Scene::cycleChamberFog() {
@@ -501,6 +528,115 @@ void Scene::cycleChamberFog() {
     next.enabled = true;
     *fog = next;
     target->markDirty();
+}
+
+rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
+    rpge::render::RenderSnapshot snapshot;
+    snapshot.frameId = frameId;
+    snapshot.sceneRevision = editorWorldRevision_;
+    snapshot.cameraRevision = frameId;
+
+    const Vec3& position = cameraPosition_;
+    snapshot.cameraPosition = {position.x, position.y, position.z};
+    const CameraFrame frame = cameraFrame();
+    snapshot.cameraForward = {frame.forward.x, frame.forward.y, frame.forward.z};
+    snapshot.cameraRight = {frame.right.x, frame.right.y, frame.right.z};
+    snapshot.cameraUp = {frame.up.x, frame.up.y, frame.up.z};
+
+    snapshot.props.reserve(movingProps_.size());
+    snapshot.movingObjects.reserve(movingProps_.size());
+    for (MovingTestProp& prop : movingProps_) {
+        if (!prop.geometrySnapshot &&
+            (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
+            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+            geometry->revision = prop.geometryRevision;
+            geometry->vertices = prop.meshVertices;
+            geometry->indices = prop.meshIndices;
+            prop.geometrySnapshot = std::move(geometry);
+        }
+        rpge::render::RenderPropSnapshot copy;
+        copy.stableId = prop.stableId;
+        copy.primitive = static_cast<std::uint8_t>(prop.primitive);
+        copy.orientation = prop.orientation;
+        copy.geometryRevision = prop.geometryRevision;
+        copy.geometry = prop.geometrySnapshot;
+        if (!copy.geometry) copy.geometry = prop.geometrySnapshot;
+        copy.center = prop.center;
+        copy.size = prop.size;
+        copy.color = prop.color;
+        copy.room = prop.room;
+        copy.surfaceMaterial = prop.surfaceMaterial;
+        copy.motionAxis = prop.motionAxis;
+        copy.motionAmplitude = prop.motionAmplitude;
+        copy.motionFrequency = prop.motionFrequency;
+        copy.motionPhase = prop.motionPhase;
+        copy.material = prop.material;
+        snapshot.props.push_back(std::move(copy));
+        if (prop.stableId != 0) {
+            snapshot.movingObjects.push_back({
+                prop.stableId, {prop.center.x, prop.center.y, prop.center.z}});
+        }
+    }
+
+    snapshot.movingLightData.reserve(movingLights_.size());
+    snapshot.movingLights.reserve(movingLights_.size());
+    for (const MovingTestLight& light : movingLights_) {
+        rpge::render::RenderMovingLightSnapshot copy;
+        copy.stableId = light.stableId;
+        copy.position = light.position;
+        copy.basePosition = light.basePosition;
+        copy.color = light.color;
+        copy.energy = light.energy;
+        copy.room = light.room;
+        copy.motionAxis = light.motionAxis;
+        copy.motionAmplitude = light.motionAmplitude;
+        copy.motionFrequency = light.motionFrequency;
+        copy.motionPhase = light.motionPhase;
+        snapshot.movingLightData.push_back(std::move(copy));
+        if (light.stableId != 0) {
+            snapshot.movingLights.push_back({
+                light.stableId, {light.position.x, light.position.y, light.position.z}});
+        }
+    }
+
+    const auto copyEnvironment = [](const lighting::Environment& source) {
+        rpge::render::RenderEnvironmentSnapshot result;
+        result.lights = source.gatherLights();
+        result.skyRoomMask = source.skyRoomMask();
+        result.revision = source.revision();
+        result.skyRevision = source.skyRevision();
+        if (source.skyLight()) {
+            auto clone = source.skyLight()->clone();
+            result.sky = std::shared_ptr<const lighting::SkyLight>(clone.release());
+        }
+        for (const auto& fog : source.fogVolumes()) {
+            if (fog) result.fogVolumes.push_back(*fog);
+        }
+        return result;
+    };
+    snapshot.activeEnvironment = copyEnvironment(environment(map_));
+    snapshot.openLightingEnvironment = copyEnvironment(environment(TestMap::OpenLighting));
+    snapshot.environmentLights = snapshot.openLightingEnvironment.lights;
+    snapshot.portalSystem = portals;
+    snapshot.mirrorSurface = mirrorSurface();
+    snapshot.mapId = static_cast<std::uint32_t>(map_);
+    snapshot.debugViewId = static_cast<std::uint32_t>(debugView_);
+    snapshot.cameraRotation = cameraRotation_;
+    snapshot.exposure = exposure_;
+    snapshot.chamberFogType = static_cast<int>(chamberFogType());
+    snapshot.hudLines = gameHud_;
+    snapshot.zoneName = zoneName();
+    snapshot.debugViewName = debugViewName();
+    snapshot.helpVisible = helpVisible_;
+    snapshot.skinningVertices = skinningVertices();
+    snapshot.skinningPalette = skinningPalette_;
+    snapshot.previousSkinningPalette = previousSkinningPalette_;
+    snapshot.physicsShowcaseMesh = physicsShowcase_.mesh();
+    snapshot.physicsShowcaseRoom = physicsShowcase_.room();
+
+    consumeGpuParticleFrameInput(snapshot.particleEmit, snapshot.particleUpdate);
+    snapshot.hasParticleInput = true;
+    return snapshot;
 }
 
 void Scene::update(double dt) {

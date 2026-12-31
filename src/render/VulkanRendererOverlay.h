@@ -1,18 +1,18 @@
 #pragma once
 
 #include "render/VulkanRendererTypes.h"
+#include "render/RenderSnapshot.h"
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
-class Scene;
 struct EditorOverlayModel;
 
 namespace VulkanRendererInternal {
 
 std::vector<Vertex> buildOverlayMesh(
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     int fps,
     std::uint32_t width,
     std::uint32_t height,

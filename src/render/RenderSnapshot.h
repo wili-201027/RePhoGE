@@ -1,6 +1,17 @@
 #pragma once
 
+#include "render/RenderGeometry.h"
 #include "render/RenderResourceManager.h"
+#include "render/MaterialCache.h"
+#include "modules/particles/ParticleGpuLayout.h"
+#include "math/Quat.h"
+#include "physics/Material.h"
+#include "lighting/Light.h"
+#include "lighting/Fog.h"
+#include "lighting/SkyLight.h"
+#include "Systems/PortalSystem.h"
+#include "modules/animation/Skinning.h"
+#include "modules/physicsx/RenderBridge.h"
 
 #include <array>
 #include <condition_variable>
@@ -9,6 +20,7 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <string>
 #include <vector>
 
 namespace rpge::render {
@@ -30,6 +42,79 @@ struct RenderInstanceSnapshot {
     std::uint32_t flags = 0;
 };
 
+struct RenderPropSnapshot {
+    std::uint64_t stableId = 0;
+    std::uint8_t primitive = 0;
+    Quat orientation;
+    std::shared_ptr<const RenderGeometrySnapshot> geometry;
+    std::uint64_t geometryRevision = 0;
+    const std::vector<Vec3>& meshVertices() const noexcept {
+        static const std::vector<Vec3> empty;
+        return geometry ? geometry->vertices : empty;
+    }
+    const std::vector<std::uint32_t>& meshIndices() const noexcept {
+        static const std::vector<std::uint32_t> empty;
+        return geometry ? geometry->indices : empty;
+    }
+    Vec3 center;
+    Vec3 size;
+    std::array<float, 3> color{};
+    int room = 0;
+    SurfaceMaterial surfaceMaterial;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
+    std::string material;
+};
+
+struct RenderMovingLightSnapshot {
+    std::uint64_t stableId = 0;
+    Vec3 position;
+    Vec3 basePosition;
+    Vec3 color;
+    double energy = 1.0;
+    int room = 0;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
+};
+
+struct RenderEnvironmentSnapshot {
+    std::vector<lighting::LightRenderData> lights;
+    std::vector<lighting::FogVolume> fogVolumes;
+    std::shared_ptr<const lighting::SkyLight> sky;
+    std::uint32_t skyRoomMask = 0;
+    std::uint64_t revision = 0;
+    std::uint64_t skyRevision = 0;
+
+    const lighting::FogVolume* fogForRoom(int room) const noexcept {
+        for (const auto& fog : fogVolumes) {
+            if (fog.room == room && fog.enabled &&
+                fog.type != lighting::FogDensityType::None) return &fog;
+        }
+        return nullptr;
+    }
+
+    double fogLightTransmittance(
+        const lighting::LightRenderData& light, const Vec3& surface) const {
+        const lighting::FogVolume* fog = fogForRoom(light.room);
+        if (!fog) return 1.0;
+        if (light.type == lighting::LightType::Sun) {
+            const Vec3 toSun = qmath::scale(light.direction, -1.0);
+            const Vec3 far = qmath::add(surface, qmath::scale(toSun, 40.0));
+            return fog->lightTransmittance(surface, far);
+        }
+        return fog->lightTransmittance(light.position, surface);
+    }
+};
+
+struct RenderMotionPointSnapshot {
+    std::uint64_t stableId = 0;
+    std::array<double, 3> position{};
+};
+
 struct RenderLightSnapshot {
     std::array<float, 4> positionAndRadius{};
     std::array<float, 4> colorAndIntensity{};
@@ -48,15 +133,70 @@ struct RenderSnapshot {
     std::vector<RenderInstanceSnapshot> instances;
     std::vector<RenderLightSnapshot> lights;
     std::vector<ResourceHandle> retainedResources;
+    std::vector<ResourceLease> resourceLeases;
+    std::vector<MaterialLease> materialLeases;
+
+    void reserveRetainedResources(std::size_t count) {
+        retainedResources.reserve(count);
+        resourceLeases.reserve(count);
+    }
+
+    bool retainResource(const RenderResourceManager& manager, ResourceHandle handle) {
+        ResourceLease lease = manager.retain(handle);
+        if (!lease) return false;
+        retainedResources.push_back(handle);
+        resourceLeases.push_back(std::move(lease));
+        return true;
+    }
+
+    bool retainMaterial(const MaterialCache& cache, MaterialHandle handle) {
+        MaterialLease lease = cache.retain(handle);
+        if (!lease) return false;
+        materialLeases.push_back(std::move(lease));
+        return true;
+    }
+    std::array<double, 3> cameraPosition{};
+    std::array<double, 3> cameraForward{};
+    std::array<double, 3> cameraRight{};
+    std::array<double, 3> cameraUp{};
+    std::vector<RenderPropSnapshot> props;
+    std::vector<RenderMovingLightSnapshot> movingLightData;
+    std::vector<lighting::LightRenderData> environmentLights;
+    RenderEnvironmentSnapshot activeEnvironment;
+    RenderEnvironmentSnapshot openLightingEnvironment;
+    PortalSystem portalSystem;
+    Portal mirrorSurface;
+    std::uint32_t mapId = 0;
+    std::uint32_t debugViewId = 0;
+    double exposure = 1.0;
+    int chamberFogType = 0;
+    Quat cameraRotation;
+    std::vector<std::string> hudLines;
+    std::string zoneName;
+    std::string debugViewName;
+    bool helpVisible = false;
+    std::vector<anim::SkinVertex> skinningVertices;
+    std::vector<anim::SkinMatrix> skinningPalette;
+    std::vector<anim::SkinMatrix> previousSkinningPalette;
+    std::vector<physicsx::RenderVertex> physicsShowcaseMesh;
+    int physicsShowcaseRoom = -1;
+    std::vector<RenderMotionPointSnapshot> movingObjects;
+    std::vector<RenderMotionPointSnapshot> movingLights;
+    particles::GpuEmitParams particleEmit{};
+    particles::GpuUpdateParams particleUpdate{};
+    bool hasParticleInput = false;
 
     bool valid() const noexcept {
         if (frameId == 0) return false;
         for (const auto& instance : instances) {
             if (!instance.object || !instance.mesh) return false;
         }
-        for (const auto handle : retainedResources) {
-            if (!handle) return false;
+        if (resourceLeases.size() != retainedResources.size()) return false;
+        for (std::size_t i = 0; i < retainedResources.size(); ++i) {
+            if (!retainedResources[i] || !resourceLeases[i] ||
+                resourceLeases[i].handle() != retainedResources[i]) return false;
         }
+        for (const auto& lease : materialLeases) if (!lease) return false;
         return true;
     }
 };

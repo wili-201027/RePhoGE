@@ -50,6 +50,86 @@ int main() {
     withInstance.instances[0].mesh = {};
     assert(!withInstance.valid());
 
+    // Snapshot values own their arrays and vectors; copying never aliases Scene data.
+    RenderSnapshot source = *makeFrame(30);
+    source.cameraPosition = {1.0, 2.0, 3.0};
+    source.movingObjects.push_back({42, {4.0, 5.0, 6.0}});
+    RenderSnapshot copied = source;
+    source.cameraPosition[0] = 99.0;
+    source.movingObjects[0].position[0] = 99.0;
+    assert(copied.cameraPosition[0] == 1.0);
+    assert(copied.movingObjects[0].position[0] == 4.0);
+
+    RenderSnapshot dynamicSource = *makeFrame(31);
+    RenderPropSnapshot prop;
+    prop.stableId = 123;
+    auto geometry = std::make_shared<RenderGeometrySnapshot>();
+    geometry->vertices.push_back(Vec3(1.0, 2.0, 3.0));
+    geometry->indices = {0, 0, 0};
+    geometry->revision = 7;
+    prop.geometry = geometry;
+    prop.geometryRevision = 7;
+    prop.center = Vec3(4.0, 5.0, 6.0);
+    prop.material = "Materials/Test.rephoge.mat";
+    dynamicSource.props.push_back(prop);
+    RenderSnapshot dynamicCopy = dynamicSource;
+    dynamicSource.props[0].meshVertices[0].x = -100.0;
+    dynamicSource.props[0].material = "mutated";
+    assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
+    assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
+
+    Scene geometryScene;
+    MovingTestProp geometryProp;
+    geometryProp.stableId = 9001;
+    geometryProp.primitive = DynamicPrimitive::Mesh;
+    geometryProp.meshVertices = {Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0)};
+    geometryProp.meshIndices = {0,1,2};
+    geometryProp.geometryRevision = 1;
+    geometryScene.spawnMovingProp(std::move(geometryProp));
+    const auto firstGeometryFrame = geometryScene.buildRenderSnapshot(100);
+    const auto secondGeometryFrame = geometryScene.buildRenderSnapshot(101);
+    assert(firstGeometryFrame.props.size() == 1);
+    assert(firstGeometryFrame.props[0].geometry);
+    assert(firstGeometryFrame.props[0].geometry == secondGeometryFrame.props[0].geometry);
+    assert(firstGeometryFrame.props[0].geometry->revision == 1);
+    // Snapshot copies share leases, so a resource cannot be evicted until
+    // the final in-flight snapshot copy has been released.
+    RenderResourceManager snapshotResources(64, 0);
+    ResourceHandle snapshotMesh = snapshotResources.registerResource(
+        {"snapshot/mesh", ResourceKind::Mesh, 64, 1, false});
+    assert(snapshotMesh);
+    assert(snapshotResources.commitResident(snapshotMesh, 64, 1).accepted);
+    RenderSnapshot leasedFrame;
+    leasedFrame.frameId = 32;
+    assert(leasedFrame.retainResource(snapshotResources, snapshotMesh));
+    assert(leasedFrame.valid());
+    {
+        RenderSnapshot queuedCopy = leasedFrame;
+        assert(queuedCopy.valid());
+        assert(!snapshotResources.markEvicted(snapshotMesh));
+        assert(!snapshotResources.unregisterResource(snapshotMesh));
+    }
+    assert(!snapshotResources.markEvicted(snapshotMesh));
+    leasedFrame.resourceLeases.clear();
+    leasedFrame.retainedResources.clear();
+    assert(snapshotResources.markEvicted(snapshotMesh));
+
+    MaterialCache snapshotMaterials;
+    MaterialKey snapshotKey;
+    snapshotKey.shaderVariant = 1234;
+    MaterialHandle snapshotMaterial = snapshotMaterials.intern(snapshotKey, 1);
+    RenderSnapshot materialFrame;
+    materialFrame.frameId = 33;
+    assert(materialFrame.retainMaterial(snapshotMaterials, snapshotMaterial));
+    {
+        RenderSnapshot materialCopy = materialFrame;
+        assert(materialCopy.valid());
+        assert(!snapshotMaterials.erase(snapshotMaterial));
+        assert(snapshotMaterials.evictUnused(100, 1) == 0);
+    }
+    materialFrame.materialLeases.clear();
+    assert(snapshotMaterials.erase(snapshotMaterial));
+
     // A waiting consumer wakes when a producer publishes a snapshot.
     RenderSnapshotQueue blockingQueue(2);
     std::atomic<std::uint64_t> consumed{0};

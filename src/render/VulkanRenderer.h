@@ -9,6 +9,7 @@
 
 struct GLFWwindow;
 class Scene;
+namespace rpge::render { struct RenderSnapshot; }
 
 class VulkanRenderer {
 public:
@@ -20,7 +21,7 @@ public:
 
     void initialize(GLFWwindow* window, const Scene& scene);
     void draw(
-        Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
         int framebufferHeight,
         int fps);
