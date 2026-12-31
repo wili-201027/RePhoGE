@@ -27,6 +27,7 @@ struct DynamicMeshSource {
 struct DynamicMeshSelection {
     std::uint64_t stableId=0;
     std::uint64_t geometryRevision=0;
+    std::uint64_t selectionRevision=0;
     std::vector<std::uint32_t> sourceIndices;
     vgeo::SelectionStats stats;
     bool valid=false;
@@ -49,6 +50,7 @@ class DynamicVirtualGeometry {
         std::uint64_t lastSelectionKey=0;
         std::vector<std::uint32_t> selectedClusters;
         vgeo::SelectionStats selectionStats;
+        std::uint64_t selectionRevision=0;
         mutable std::uint64_t expandedKey=0;
         mutable bool expandedValid=false;
         mutable std::vector<Vec3> expandedPositions;
@@ -105,9 +107,11 @@ public:
             entry.mesh.select(view,triangleBudget,entry.selectedClusters,
                               entry.selectionStats);
             entry.lastSelectionKey=key;
+            ++entry.selectionRevision;
         }
         out.stableId=source.stableId;
         out.geometryRevision=source.geometryRevision;
+        out.selectionRevision=entry.selectionRevision;
         out.sourceIndices.clear();
         entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
         out.stats=entry.selectionStats;
@@ -125,6 +129,7 @@ public:
            found->second.geometry.get()!=source.geometry.get()||
            selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
+           selection.selectionRevision!=found->second.selectionRevision||
            selection.sourceIndices.size()%3!=0)return false;
         const Entry& entry=found->second;
         std::uint64_t key=0x455850414E444544ull;
@@ -138,8 +143,7 @@ public:
         addDouble(source.scale.x);addDouble(source.scale.y);addDouble(source.scale.z);
         const Quat rotation=source.orientation.normalized();
         addDouble(rotation.w);addDouble(rotation.x);addDouble(rotation.y);addDouble(rotation.z);
-        key=mix(key,selection.sourceIndices.size());
-        for(std::uint32_t index:selection.sourceIndices) key=mix(key,index);
+        key=mix(key,selection.selectionRevision);
         if(!entry.expandedValid || entry.expandedKey!=key) {
             const auto& baseVertices=entry.mesh.positions();
             std::vector<std::uint32_t> remap(baseVertices.size(),
@@ -179,8 +183,10 @@ public:
     DynamicGeometryStats stats()const noexcept{
         DynamicGeometryStats result;result.cachedMeshes=entries_.size();
         result.rebuiltMeshes=rebuiltMeshes_;
-        for(const auto& item:entries_)if(item.second.valid)
+        for(const auto& item:entries_)if(item.second.valid) {
             result.sourceTriangles+=item.second.mesh.sourceTriangleCount();
+            result.selectedTriangles+=item.second.selectionStats.triangles;
+        }
         return result;
     }
 
