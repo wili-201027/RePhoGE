@@ -128,6 +128,11 @@ struct RenderSnapshot {
     std::vector<ResourceLease> resourceLeases;
     std::vector<MaterialLease> materialLeases;
 
+    void reserveRetainedResources(std::size_t count) {
+        retainedResources.reserve(count);
+        resourceLeases.reserve(count);
+    }
+
     bool retainResource(const RenderResourceManager& manager, ResourceHandle handle) {
         ResourceLease lease = manager.retain(handle);
         if (!lease) return false;
