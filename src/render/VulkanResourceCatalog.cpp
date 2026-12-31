@@ -175,6 +175,8 @@ struct VulkanResourceCatalog::Impl {
     }
 };
 
+VulkanResourceCatalog::VulkanResourceCatalog() = default;
+
 VulkanResourceCatalog::~VulkanResourceCatalog() {
     shutdown();
 }
