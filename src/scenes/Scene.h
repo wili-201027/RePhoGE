@@ -49,6 +49,7 @@ struct MovingTestProp {
     std::vector<Vec3> meshVertices;
     std::vector<std::uint32_t> meshIndices;
     std::uint64_t geometryRevision = 0;
+    std::shared_ptr<const rpge::render::RenderGeometrySnapshot> geometrySnapshot;
     Vec3 center;
     Vec3 baseCenter;
     Vec3 size;
@@ -93,7 +94,10 @@ public:
     void setInputHook(InputHook hook) { inputHook_ = std::move(hook); }
     // Mutable access to the prop/light lists the renderer already consumes.
     // Do not change the vector size after the first rendered frame (TAAU history is index-keyed).
+    // Mutate mesh payloads through setMovingPropGeometry so snapshots can share immutable data.
     std::vector<MovingTestProp>& mutableMovingProps() { return movingProps_; }
+    bool setMovingPropGeometry(std::uint64_t stableId,
+        std::vector<Vec3> vertices, std::vector<std::uint32_t> indices);
     MovingTestProp& spawnMovingProp(MovingTestProp prop) { if (prop.stableId == 0) prop.stableId = nextStablePropId_++; movingProps_.push_back(std::move(prop)); return movingProps_.back(); }
     MovingTestLight& spawnMovingLight(MovingTestLight light) { if (light.stableId == 0) light.stableId = nextStableLightId_++; movingLights_.push_back(std::move(light)); return movingLights_.back(); }
     std::vector<MovingTestLight>& mutableMovingLights() { return movingLights_; }
