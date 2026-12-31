@@ -5363,7 +5363,7 @@ struct VulkanRenderer::Impl {
             currentFrame >= gpuCullFrames.size()) return;
         const VkExtent2D projection = cameraProjectionExtent();
         const Mat4 viewProjection = makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
+            cameraPosition, camera,
             projection.width, projection.height);
         GpuCullPushConstants constants{};
         std::memcpy(constants.viewProjection, viewProjection.values,
@@ -5594,13 +5594,13 @@ struct VulkanRenderer::Impl {
                         static_cast<float>(bounce.z);
                 }
             }
-            if (scene.map() == TestMap::OpenLighting &&
-                static_cast<int>(room) == scene.physicsShowcase().room()) {
+            if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting &&
+                static_cast<int>(room) == snapshot.physicsShowcaseRoom) {
                 static_assert(
                     sizeof(physicsx::RenderVertex) == sizeof(Vertex),
                     "physicsx::RenderVertex must match the renderer Vertex");
                 const std::vector<physicsx::RenderVertex>& physicsMesh =
-                    scene.physicsShowcase().mesh();
+                    snapshot.physicsShowcaseMesh;
                 const std::size_t count = std::min(
                     physicsMesh.size() - physicsMesh.size() % 3,
                     PHYSICS_SHOWCASE_VERTEX_BUDGET);
@@ -5634,6 +5634,7 @@ struct VulkanRenderer::Impl {
 
     void updateOverlay(
         const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         int fps,
         std::size_t frameIndex) {
         std::string extra = " | RES " +
@@ -5646,8 +5647,9 @@ struct VulkanRenderer::Impl {
         }
         extra += " F7 | FXAA ";
         extra += fxaaEnabled ? "ON F8" : "OFF F8";
-        if (scene.map() == TestMap::OpenLighting) {
-            std::string fog = lighting::fogTypeName(scene.chamberFogType());
+        if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
+            std::string fog = lighting::fogTypeName(
+                static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
             for (char& c : fog) {
                 c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
             }
@@ -6902,7 +6904,11 @@ struct VulkanRenderer::Impl {
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
         const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         std::uint64_t frameSerial) {
+        const Vec3 cameraPosition(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
+        const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
         const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx = static_cast<std::uint32_t>(
             taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
@@ -6921,21 +6927,19 @@ struct VulkanRenderer::Impl {
             ? halton(previousJitterIndex, 3) - 0.5f
             : jitterY;
         const Vec3 temporalPreviousPosition = hasPreviousCamera
-            ? previousCameraPosition
-            : scene.cameraPosition();
+            ? previousCameraPosition : cameraPosition;
         const CameraFrame temporalPreviousCamera = hasPreviousCamera
-            ? previousCameraFrame
-            : scene.cameraFrame();
+            ? previousCameraFrame : camera;
         const std::array<float, 2> currentCameraCompensation =
             taauHistoryValid && hasPreviousCamera
             ? cameraMotionCompensation(
-                scene.cameraPosition(), scene.cameraFrame(),
+                cameraPosition, camera,
                 temporalPreviousPosition, temporalPreviousCamera,
                 renderExtent, projection)
             : std::array<float, 2>{0.0f, 0.0f};
         pendingCameraCompensationX = currentCameraCompensation[0];
         pendingCameraCompensationY = currentCameraCompensation[1];
-        activeDebugMode = static_cast<std::uint32_t>(scene.debugView());
+        activeDebugMode = snapshot.debugViewId;
         VkCommandBufferBeginInfo beginInfo = {};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         checkVk(vkBeginCommandBuffer(commandBuffer, &beginInfo), "vkBeginCommandBuffer");
@@ -6959,8 +6963,8 @@ struct VulkanRenderer::Impl {
             commandBuffer, particleEmit, particleUpdate, frameSerial);
         skinningExecutor.recordCompute(
             commandBuffer, currentFrame,
-            scene.skinningVertices(), scene.skinningPalette(),
-            scene.previousSkinningPalette(), frameSerial);
+            snapshot.skinningVertices, snapshot.skinningPalette,
+            snapshot.previousSkinningPalette, frameSerial);
         if (queryPool != VK_NULL_HANDLE) {
             writeTimestamp(commandBuffer, currentFrame, 1);
         }
@@ -7005,7 +7009,7 @@ struct VulkanRenderer::Impl {
         vkCmdSetScissor(commandBuffer, 0, 1, &scissor);
 
         const Mat4 mainViewProjection = applyJitter(makeViewProjection(
-            scene.cameraPosition(), scene.cameraFrame(),
+            cameraPosition, camera,
             projection.width, projection.height),
             jitterX, jitterY, renderExtent,
             currentCameraCompensation[0], currentCameraCompensation[1]);
@@ -7093,7 +7097,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, roomPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition(), 0u);
+            cameraPosition, 0u);
         if (gpuCullEnabled) {
             drawGpuCulledRoomSections(commandBuffer, currentFrame);
             drawVisibleDynamicSections(mainViewProjection);
@@ -7108,7 +7112,7 @@ struct VulkanRenderer::Impl {
             translucentPipeline);
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-            scene.cameraPosition(), 0u);
+            cameraPosition, 0u);
         drawVisibleTranslucentSections(mainViewProjection);
 
         if (glassBuffer.vertexCount > 0) {
@@ -7117,13 +7121,13 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, glassBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(commandBuffer, glassBuffer.vertexCount, 1, 0, 0);
         }
 
         const Vec3 mirrorNormal(
             std::sin(mirror.yaw), 0.0, std::cos(mirror.yaw));
-        const CameraFrame camera = scene.cameraFrame();
+        const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
         const std::optional<VkRect2D> mirrorRect =
             portalDepthRect(mirror, mainViewProjection);
         if (mirrorBuffer.vertexCount > 0 && mirrorRect) {
@@ -7136,7 +7140,7 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, mirrorBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(commandBuffer, mirrorBuffer.vertexCount, 1, 0, 0);
             clearPortalDepth(commandBuffer, mirror, mainViewProjection);
 
@@ -7228,7 +7232,7 @@ struct VulkanRenderer::Impl {
             bindBuffer(commandBuffer, portalBuffer);
             pushConstants(
                 commandBuffer, mainViewProjection, Vec3(), 0.0, false,
-                scene.cameraPosition(), 0u);
+                cameraPosition, 0u);
             vkCmdDraw(
                 commandBuffer, 6, 1,
                 static_cast<std::uint32_t>(i * 6), 0);
@@ -7332,7 +7336,7 @@ struct VulkanRenderer::Impl {
             commandBuffer, currentFrame, renderExtent,
             mainViewProjection.values, framePrevMvps[0].values);
         vkCmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
-        const CameraFrame particleCamera = scene.cameraFrame();
+        const CameraFrame particleCamera = camera;
         const float particleRight[3] = {
             static_cast<float>(particleCamera.right.x),
             static_cast<float>(particleCamera.right.y),
@@ -7364,7 +7368,7 @@ struct VulkanRenderer::Impl {
                 commandBuffer, imageIndex,
                 static_cast<std::uint32_t>(currentFrame), writeIdx,
                 static_cast<std::uint32_t>(taaFrameCounter),
-                static_cast<float>(scene.exposure()),
+                static_cast<float>(snapshot.exposure),
                 timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT,
                 frameSerial);
         } else {
@@ -7415,7 +7419,7 @@ struct VulkanRenderer::Impl {
             0,
             nullptr);
         const PostProcessPushConstants postProcessConstants = {
-            static_cast<float>(scene.exposure()),
+            static_cast<float>(snapshot.exposure),
             taauDebugMode,
             fxaaEnabled ? 1u : 0u,
             usePostFx ? 2u : 0u,
@@ -7643,7 +7647,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(snapshot, currentFrame);
         refreshEnvironment(snapshot);
         updateLightingBuffer(snapshot, currentFrame);
-        updateOverlay(scene, fps, currentFrame);
+        updateOverlay(scene, snapshot, fps, currentFrame);
         if (snapshot.hasParticleInput) {
             pendingParticleEmit = snapshot.particleEmit;
             pendingParticleUpdate = snapshot.particleUpdate;
@@ -7651,7 +7655,7 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        recordCommands(frame.commandBuffer, imageIndex, scene, frameSerial);
+        recordCommands(frame.commandBuffer, imageIndex, scene, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
