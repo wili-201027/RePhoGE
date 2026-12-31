@@ -125,7 +125,7 @@ public:
            selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
            selection.sourceIndices.size()%3!=0)return false;
-        Entry& entry=found->second;
+        const Entry& entry=found->second;
         std::uint64_t key=0x455850414E444544ull;
         const auto addDouble=[&](double value) {
             std::uint64_t bits=0;
