@@ -237,6 +237,10 @@ if(BUILD_TESTING)
     target_include_directories(SpatialCollisionWorldTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME SpatialCollisionWorldTests COMMAND SpatialCollisionWorldTests)
 
+    add_executable(GpuInstanceTableTests tests/GpuInstanceTableTests.cpp)
+    target_include_directories(GpuInstanceTableTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME GpuInstanceTableTests COMMAND GpuInstanceTableTests)
+
     add_executable(GpuInstanceTransformsTests tests/GpuInstanceTransformsTests.cpp)
     target_include_directories(GpuInstanceTransformsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME GpuInstanceTransformsTests COMMAND GpuInstanceTransformsTests)
