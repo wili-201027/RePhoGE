@@ -503,6 +503,37 @@ void Scene::cycleChamberFog() {
     target->markDirty();
 }
 
+rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
+    rpge::render::RenderSnapshot snapshot;
+    snapshot.frameId = frameId;
+    snapshot.sceneRevision = editorWorldRevision_;
+    snapshot.cameraRevision = frameId;
+
+    const Vec3& position = cameraPosition_;
+    snapshot.cameraPosition = {position.x, position.y, position.z};
+    const CameraFrame frame = cameraFrame();
+    snapshot.cameraForward = {frame.forward.x, frame.forward.y, frame.forward.z};
+    snapshot.cameraRight = {frame.right.x, frame.right.y, frame.right.z};
+    snapshot.cameraUp = {frame.up.x, frame.up.y, frame.up.z};
+
+    snapshot.movingObjects.reserve(movingProps_.size());
+    for (const MovingTestProp& prop : movingProps_) {
+        if (prop.stableId == 0) continue;
+        snapshot.movingObjects.push_back({
+            prop.stableId, {prop.center.x, prop.center.y, prop.center.z}});
+    }
+    snapshot.movingLights.reserve(movingLights_.size());
+    for (const MovingTestLight& light : movingLights_) {
+        if (light.stableId == 0) continue;
+        snapshot.movingLights.push_back({
+            light.stableId, {light.position.x, light.position.y, light.position.z}});
+    }
+
+    consumeGpuParticleFrameInput(snapshot.particleEmit, snapshot.particleUpdate);
+    snapshot.hasParticleInput = true;
+    return snapshot;
+}
+
 void Scene::update(double dt) {
     rebuildEditorSceneView();
     if (previewOnly_) return;
