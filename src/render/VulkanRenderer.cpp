@@ -2336,7 +2336,8 @@ struct VulkanRenderer::Impl {
             physicalDevice, device, graphicsFamily,
             PARTICLE_SHADER_DIR, 4096, &resourceCatalog);
         skinningExecutor.initialize(
-            physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR);
+            physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR,
+            &resourceCatalog);
         createMaterialTextures();
         createLightingDescriptorSetLayout();
         createPipelineLayout();
@@ -6953,7 +6954,7 @@ struct VulkanRenderer::Impl {
         skinningExecutor.recordCompute(
             commandBuffer, currentFrame,
             scene.skinningVertices(), scene.skinningPalette(),
-            scene.previousSkinningPalette());
+            scene.previousSkinningPalette(), frameSerial);
         if (queryPool != VK_NULL_HANDLE) {
             writeTimestamp(commandBuffer, currentFrame, 1);
         }
