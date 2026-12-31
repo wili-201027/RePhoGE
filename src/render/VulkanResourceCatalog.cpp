@@ -518,15 +518,6 @@ std::vector<ResourceHandle> VulkanResourceCatalog::createAliasedImages(
             rollback();
             return {};
         }
-        for (std::size_t i = 0; i < images.size(); ++i) {
-            if (!impl_->addResident(
-                    images[i].key, ResourceKind::Texture, 1,
-                    frameSerial, pending[i].handle)) {
-                rollback();
-                return {};
-            }
-            registered.push_back(pending[i].handle);
-        }
 
         Impl::SharedImageAllocation shared;
         shared.memory = memory;
@@ -542,6 +533,14 @@ std::vector<ResourceHandle> VulkanResourceCatalog::createAliasedImages(
         memory = VK_NULL_HANDLE;
 
         for (std::size_t i = 0; i < images.size(); ++i) {
+            if (!impl_->addResident(
+                    images[i].key, ResourceKind::Texture, 1,
+                    frameSerial, pending[i].handle)) {
+                rollback();
+                return {};
+            }
+            registered.push_back(pending[i].handle);
+
             Impl::ResourceRecord record;
             record.handle = pending[i].handle;
             record.kind = ResourceKind::Texture;
