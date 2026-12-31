@@ -96,6 +96,19 @@ int main() {
     assert(packed->worldFromLocal[12] == 11.0f);
     assert(packed->previousWorldFromLocal[12] == 10.0f);
 
+    // Once motion stops, the next submitted frame settles previous=current.
+    GpuInstanceTable::commitSubmittedFrame(history);
+    const auto settle = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(settle.instanceCount == 1 && settle.unchanged == 1);
+    packed = sceneTable.dataAt(0);
+    assert(packed->previousWorldFromLocal[12] == 11.0f);
+    assert(packed->worldFromLocal[12] == 11.0f);
+    assert(!sceneTable.consumeDirtyRanges().empty());
+    GpuInstanceTable::commitSubmittedFrame(history);
+    const auto settled = sceneTable.syncFromSnapshot(snapshot, history);
+    assert(settled.unchanged == 1);
+    assert(sceneTable.consumeDirtyRanges().empty());
+
     // Empty snapshots retire removed objects and stop drawing them.
     snapshot.props.clear();
     const auto sync3 = sceneTable.syncFromSnapshot(snapshot, history);
