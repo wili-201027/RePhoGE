@@ -2182,6 +2182,7 @@ struct VulkanRenderer::Impl {
     bool brdfComputePending = false;
     bool environmentBaked = false;
     std::uint64_t environmentSkyRevision = 0;
+    std::uint64_t nextIblResourceGeneration = 1;
     // Virtual (cluster LOD) terrain of the open lab.
     vgeo::VirtualMesh terrainMesh;
     std::vector<Vertex> terrainSource;       // one entry per terrainMesh vertex
@@ -2430,12 +2431,8 @@ struct VulkanRenderer::Impl {
                 vkDestroyDescriptorPool(device, lightingDescriptorPool, nullptr);
                 lightingDescriptorPool = VK_NULL_HANDLE;
             }
-            // Material descriptor sets no longer reference these catalog-owned
-            // images. Device idle was established at cleanup entry.
-            resourceCatalog.shutdown();
-            destroySampledImage(wallNormalMap);
-            destroySampledImage(wallAoMap);
-            destroySampledImage(cubeAlphaMask);
+            // Destroy IBL storage views and their descriptor pools before the
+            // catalog releases parent images adopted by the IBL textures.
             for (auto& generation : retiredIbl) {
                 destroyIblGeneration(*generation);
             }
@@ -2445,6 +2442,12 @@ struct VulkanRenderer::Impl {
                 activeIbl.reset();
             }
             destroyIblTexture(brdfLookup);
+            // Lighting descriptor sets and all IBL storage views are gone.
+            // Device idle was established at cleanup entry.
+            resourceCatalog.shutdown();
+            destroySampledImage(wallNormalMap);
+            destroySampledImage(wallAoMap);
+            destroySampledImage(cubeAlphaMask);
             for (auto& frameResources : deferredStaging) {
                 for (const DeferredStaging& staging : frameResources) {
                     if (staging.buffer != VK_NULL_HANDLE) {
@@ -3730,13 +3733,17 @@ struct VulkanRenderer::Impl {
     std::unique_ptr<IblGeneration> createEmptyIblGeneration() {
         auto generation = std::make_unique<IblGeneration>();
         generation->gpuCompute = iblComputeSupported;
+        const std::string resourcePrefix =
+            "ibl/" + std::to_string(nextIblResourceGeneration++);
         generation->irradiance = createIblTextureImage(
             IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported,
+            resourcePrefix + "/irradiance");
         generation->prefiltered = createIblTextureImage(
             ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
             PREFILTER_MIP_LEVELS, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported,
+            resourcePrefix + "/prefiltered");
         return generation;
     }
 
@@ -3760,6 +3767,8 @@ struct VulkanRenderer::Impl {
         auto generation = std::make_unique<IblGeneration>();
         generation->revision = revision;
         generation->gpuCompute = iblComputeSupported && computeSkySupported;
+        const std::string resourcePrefix =
+            "ibl/" + std::to_string(nextIblResourceGeneration++);
         if (!generation->gpuCompute) {
             const lighting::SkyLight* previousBakeSky = gBakeSky;
             struct BakeSkyRestore {
@@ -3768,19 +3777,23 @@ struct VulkanRenderer::Impl {
             } restore{previousBakeSky};
             gBakeSky = sky;
             generation->irradiance = createIblTextureFromCpu(
-                makeIrradianceCube_CPUFallback());
+                makeIrradianceCube_CPUFallback(),
+                resourcePrefix + "/irradiance");
             generation->prefiltered = createIblTextureFromCpu(
-                makePrefilteredCube_CPUFallback());
+                makePrefilteredCube_CPUFallback(),
+                resourcePrefix + "/prefiltered");
             return generation;
         }
 
         generation->irradiance = createIblTextureImage(
             IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true,
+            resourcePrefix + "/irradiance");
         generation->prefiltered = createIblTextureImage(
             ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
             PREFILTER_MIP_LEVELS, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true,
+            resourcePrefix + "/prefiltered");
         generation->irradiance.computePending = true;
         generation->prefiltered.computePending = true;
         generation->constants.meta[1] = cube ? 2.0f : dome ? 1.0f : 0.0f;
@@ -3985,7 +3998,8 @@ struct VulkanRenderer::Impl {
         if (iblComputeSupported) {
             brdfLookup = createIblTextureImage(
                 BRDF_LUT_SIZE, BRDF_LUT_SIZE, 1, 1,
-                VK_FORMAT_R8G8_UNORM, false, true);
+                VK_FORMAT_R8G8_UNORM, false, true,
+                "ibl/brdf-lut");
             brdfComputePending = true;
             VkDescriptorPoolSize poolSizes[2] = {};
             poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -4076,7 +4090,8 @@ struct VulkanRenderer::Impl {
         std::uint32_t layers,
         VkFormat format,
         bool cube,
-        bool storage) {
+        bool storage,
+        const std::string& catalogKey = {}) {
         IblTexture result;
         VkImageCreateInfo imageInfo = {};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -4158,14 +4173,23 @@ struct VulkanRenderer::Impl {
                 result.storageViews.push_back(storageView);
             }
         }
+        if (!catalogKey.empty()) {
+            result.sampled.catalogResource = resourceCatalog.adoptImage(
+                catalogKey,
+                result.sampled.image,
+                result.sampled.view,
+                result.sampled.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
         return result;
     }
 
     IblTexture createIblTextureFromCpu(
-        const TextureUploadData& texture) {
+        const TextureUploadData& texture,
+        const std::string& catalogKey) {
         IblTexture result = createIblTextureImage(
             texture.width, texture.height, texture.mipLevels,
-            texture.layers, texture.format, texture.cube, false);
+            texture.layers, texture.format, texture.cube, false, catalogKey);
         VkBufferCreateInfo stagingInfo = {};
         stagingInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         stagingInfo.size = static_cast<VkDeviceSize>(texture.pixels.size());
@@ -4215,7 +4239,17 @@ struct VulkanRenderer::Impl {
             }
         }
         texture.storageViews.clear();
-        destroySampledImage(texture.sampled);
+        if (texture.sampled.catalogResource) {
+            // The caller only destroys a generation after all frame descriptor
+            // sets have been rebound and their fences completed. Storage views
+            // are gone before the catalog destroys their parent VkImage.
+            resourceCatalog.retireResource(
+                texture.sampled.catalogResource, completedGpuSerial);
+            resourceCatalog.collect(completedGpuSerial);
+            texture.sampled = {};
+        } else {
+            destroySampledImage(texture.sampled);
+        }
         if (texture.stagingBuffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, texture.stagingBuffer, nullptr);
             texture.stagingBuffer = VK_NULL_HANDLE;
