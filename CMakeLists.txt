@@ -83,6 +83,7 @@ add_executable(Game3DBase
     src/render/VulkanPostFxExecutor.h src/render/VulkanPostFxExecutor.cpp
     src/render/VulkanResourceCatalog.h src/render/VulkanResourceCatalog.cpp
     src/render/VulkanRendererTypes.h
+    src/render/GpuInstanceTable.h src/render/GpuInstanceTable.cpp
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
@@ -237,7 +238,10 @@ if(BUILD_TESTING)
     target_include_directories(SpatialCollisionWorldTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME SpatialCollisionWorldTests COMMAND SpatialCollisionWorldTests)
 
-    add_executable(GpuInstanceTableTests tests/GpuInstanceTableTests.cpp)
+    add_executable(GpuInstanceTableTests
+        tests/GpuInstanceTableTests.cpp
+        src/render/GpuInstanceTable.cpp
+    )
     target_include_directories(GpuInstanceTableTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME GpuInstanceTableTests COMMAND GpuInstanceTableTests)
 
