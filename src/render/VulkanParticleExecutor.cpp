@@ -456,7 +456,7 @@ void VulkanParticleExecutor::recordCompute(
     VkCommandBuffer commandBuffer,
     const particles::GpuEmitParams& emit,
     const particles::GpuUpdateParams& update,
-    std::uint64_t frameSerial) const {
+    std::uint64_t frameSerial) {
     if (resourceCatalog_) {
         resourceCatalog_->markResourceUsed(particles_.catalogResource, frameSerial);
         resourceCatalog_->markResourceUsed(freeList_.catalogResource, frameSerial);
