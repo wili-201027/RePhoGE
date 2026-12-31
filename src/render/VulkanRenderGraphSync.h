@@ -32,13 +32,11 @@ inline VkPipelineStageFlags graphUsagePipelineStages(GraphUsage usage) noexcept 
         return VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
     case GraphUsage::Sampled:
-        return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        // The current Vulkan postprocess executor samples only from fragment shaders.
+        return VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     case GraphUsage::Storage:
-        return VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        // Conservative stage selection also works on graphics queues without compute.
+        return VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
     case GraphUsage::TransferSource:
     case GraphUsage::TransferDestination:
         return VK_PIPELINE_STAGE_TRANSFER_BIT;
