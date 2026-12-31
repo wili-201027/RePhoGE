@@ -2,6 +2,7 @@
 
 #include "render/VirtualGeometry.h"
 #include "math/Quat.h"
+#include "render/RenderSnapshot.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -19,8 +20,7 @@ struct DynamicMeshSource {
     Vec3 position;
     Vec3 scale{1.0,1.0,1.0};
     Quat orientation;
-    std::vector<vgeo::V3> vertices;
-    std::vector<std::uint32_t> indices;
+    std::shared_ptr<const RenderGeometrySnapshot> geometry;
 };
 
 struct DynamicMeshSelection {
@@ -51,15 +51,25 @@ class DynamicVirtualGeometry {
 public:
     bool buildOrUpdate(const DynamicMeshSource& source,
                        const vgeo::BuildOptions& options={}) {
-        if(source.stableId==0||source.vertices.size()<3||
-           source.indices.size()<3||source.indices.size()%3!=0)return false;
-        for(std::uint32_t index:source.indices)if(index>=source.vertices.size())return false;
+        if(source.stableId==0 || !source.geometry ||
+           source.geometry->vertices.size()<3 ||
+           source.geometry->indices.size()<3 ||
+           source.geometry->indices.size()%3!=0 ||
+           source.geometry->revision!=source.geometryRevision)return false;
+        for(std::uint32_t index:source.geometry->indices)
+            if(index>=source.geometry->vertices.size())return false;
         Entry& entry=entries_[source.stableId];
         if(entry.valid&&entry.revision==source.geometryRevision&&
            entry.options.clusterTriangles==options.clusterTriangles&&
            entry.options.groupSize==options.groupSize)return false;
+        std::vector<vgeo::V3> converted;
+        converted.reserve(source.geometry->vertices.size());
+        for(const Vec3& vertex : source.geometry->vertices)
+            converted.push_back({static_cast<float>(vertex.x),
+                                 static_cast<float>(vertex.y),
+                                 static_cast<float>(vertex.z)});
         vgeo::VirtualMesh mesh;
-        mesh.build(source.vertices,source.indices,options);
+        mesh.build(converted,source.geometry->indices,options);
         if(mesh.clusters().empty())return false;
         entry.mesh=std::move(mesh);
         entry.revision=source.geometryRevision;
@@ -73,8 +83,9 @@ public:
     bool select(const DynamicMeshSource& source,const vgeo::View& view,
                 std::uint32_t triangleBudget,DynamicMeshSelection& out) {
         auto found=entries_.find(source.stableId);
-        if(found==entries_.end()||!found->second.valid||
-           found->second.revision!=source.geometryRevision)return false;
+        if(!source.geometry || found==entries_.end()||!found->second.valid||
+           found->second.revision!=source.geometryRevision ||
+           source.geometry->revision!=source.geometryRevision)return false;
         Entry& entry=found->second;
         const std::uint64_t key=selectionKey(view,triangleBudget);
         if(entry.lastSelectionKey!=key){
@@ -95,19 +106,23 @@ public:
                      const DynamicMeshSelection& selection,
                      std::vector<Vec3>& positions,
                      std::vector<std::uint32_t>& indices) const {
-        if(!selection.valid||selection.stableId!=source.stableId||
+        auto found=entries_.find(source.stableId);
+        if(!selection.valid||!source.geometry||found==entries_.end()||
+           !found->second.valid||found->second.revision!=source.geometryRevision||
+           selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
            selection.sourceIndices.size()%3!=0)return false;
+        const auto& baseVertices=found->second.mesh.positions();
         const std::size_t base=positions.size();
         if(base>std::numeric_limits<std::uint32_t>::max()-
                    selection.sourceIndices.size())return false;
         const Quat rotation=source.orientation.normalized();
-        std::vector<std::uint32_t> remap(source.vertices.size(),
+        std::vector<std::uint32_t> remap(baseVertices.size(),
             std::numeric_limits<std::uint32_t>::max());
         for(std::uint32_t original:selection.sourceIndices){
-            if(original>=source.vertices.size())return false;
+            if(original>=baseVertices.size())return false;
             if(remap[original]==std::numeric_limits<std::uint32_t>::max()){
-                const auto& p=source.vertices[original];
+                const auto& p=baseVertices[original];
                 const Vec3 local(p.x*source.scale.x,p.y*source.scale.y,p.z*source.scale.z);
                 const Vec3 rotated=rotation.rotate(local);
                 remap[original]=static_cast<std::uint32_t>(positions.size());
