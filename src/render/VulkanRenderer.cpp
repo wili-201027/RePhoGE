@@ -7546,6 +7546,7 @@ struct VulkanRenderer::Impl {
 
     void draw(
         Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
         int framebufferHeight,
         int fps) {
@@ -7637,9 +7638,9 @@ struct VulkanRenderer::Impl {
         refreshEnvironment(scene);
         updateLightingBuffer(scene, currentFrame);
         updateOverlay(scene, fps, currentFrame);
-        if (!hasPendingParticleInput) {
-            scene.consumeGpuParticleFrameInput(
-                pendingParticleEmit, pendingParticleUpdate);
+        if (snapshot.hasParticleInput) {
+            pendingParticleEmit = snapshot.particleEmit;
+            pendingParticleUpdate = snapshot.particleUpdate;
             hasPendingParticleInput = true;
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
@@ -7683,22 +7684,28 @@ struct VulkanRenderer::Impl {
         ++taaFrameCounter;
         taauPass.markHistoryInitialized();
         taauHistoryValid = taauDebugMode == 0u;
-        previousCameraPosition = scene.cameraPosition();
-        previousCameraFrame = scene.cameraFrame();
+        previousCameraPosition = Vec3(
+            snapshot.cameraPosition[0], snapshot.cameraPosition[1],
+            snapshot.cameraPosition[2]);
+        previousCameraFrame = CameraFrame{
+            Vec3(snapshot.cameraForward[0], snapshot.cameraForward[1], snapshot.cameraForward[2]),
+            Vec3(snapshot.cameraRight[0], snapshot.cameraRight[1], snapshot.cameraRight[2]),
+            Vec3(snapshot.cameraUp[0], snapshot.cameraUp[1], snapshot.cameraUp[2])};
         previousCameraCompensationX = pendingCameraCompensationX;
         previousCameraCompensationY = pendingCameraCompensationY;
         hasPreviousCamera = true;
         // Historial de objetos dinámicos y portales para los motion vectors.
         objectMotion.propCenters.clear();
-        objectMotion.propCenters.reserve(scene.movingProps().size());
-        for (const MovingTestProp& prop : scene.movingProps()) {
-            if (prop.stableId != 0)
-                objectMotion.propCenters.emplace(prop.stableId, prop.center);
+        objectMotion.propCenters.reserve(snapshot.movingObjects.size());
+        for (const auto& object : snapshot.movingObjects) {
+            objectMotion.propCenters.emplace(object.stableId, Vec3(
+                object.position[0], object.position[1], object.position[2]));
         }
         objectMotion.lightPositions.clear();
-        objectMotion.lightPositions.reserve(scene.movingLights().size());
-        for (const MovingTestLight& light : scene.movingLights()) {
-            if (light.stableId != 0) objectMotion.lightPositions.emplace(light.stableId, light.position);
+        objectMotion.lightPositions.reserve(snapshot.movingLights.size());
+        for (const auto& light : snapshot.movingLights) {
+            objectMotion.lightPositions.emplace(light.stableId, Vec3(
+                light.position[0], light.position[1], light.position[2]));
         }
         objectMotion.valid = true;
         previousPortals = scene.portals;
@@ -7734,10 +7741,11 @@ void VulkanRenderer::initialize(GLFWwindow* window, const Scene& scene) {
 
 void VulkanRenderer::draw(
     Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     int framebufferWidth,
     int framebufferHeight,
     int fps) {
-    impl_->draw(scene, framebufferWidth, framebufferHeight, fps);
+    impl_->draw(scene, snapshot, framebufferWidth, framebufferHeight, fps);
 }
 
 void VulkanRenderer::setWidgetFrame(const std::vector<std::uint8_t>& rgba8,
