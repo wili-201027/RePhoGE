@@ -591,6 +591,7 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.chamberFogType = static_cast<int>(chamberFogType());
     snapshot.hudLines = gameHud_;
     snapshot.zoneName = zoneName();
+    snapshot.debugViewName = debugViewName();
     snapshot.helpVisible = helpVisible_;
     snapshot.skinningVertices = skinningVertices();
     snapshot.skinningPalette = skinningPalette_;
