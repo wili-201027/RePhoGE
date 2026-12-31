@@ -43,11 +43,11 @@ This is an incremental integration, not yet a full Vulkan asset system:
 
 - The renderer's post-process targets and three static material textures
   (`wallNormalMap`, `wallAoMap`, and `cubeAlphaMask`) use the catalog.
-  Scene color, velocity, depth, TAAU history creation, dynamic per-frame
-  geometry buffers, GPU-culling buffers and renderer pipelines still have
-  their existing owners. IBL irradiance and prefiltered cubemaps, the BRDF
+  Scene color, velocity, depth, TAAU history creation, GPU-culling buffers and renderer pipelines
+  still have their existing owners. Per-frame dynamic and translucent room
+  buffers plus overlay buffers are now also adopted by the catalog. IBL irradiance and prefiltered cubemaps, the BRDF
   LUT, static portal/mirror/glass meshes and per-room static vertex buffers
-  are adopted by the catalog.
+  and per-frame dynamic room/overlay vertex buffers are adopted by the catalog.
 - The catalog currently uses one ordinary combined-image-sampler descriptor
   pool. Bindless indexing and descriptor-buffer support are not enabled.
 - Catalog images and buffers currently receive individual Vulkan memory
@@ -66,7 +66,8 @@ This is an incremental integration, not yet a full Vulkan asset system:
   descriptor reuse, and deferred-retirement still require device validation.
 
 The next increment should move scene targets and remaining lighting resources
-into the catalog, then migrate dynamic geometry with per-frame fence-aware
-retirement. Replace estimated external-resource byte counts with queried
-allocation metadata where the owning subsystem exposes it, and add
-descriptor-indexing only when device features and limits justify it.
+into the catalog, add explicit last-use serial tracking to non-descriptor
+buffers, and migrate GPU-culling, particle and skinning allocations. Replace
+estimated external-resource byte counts with queried allocation metadata
+where the owning subsystem exposes it, and add descriptor-indexing only when
+device features and limits justify it.
