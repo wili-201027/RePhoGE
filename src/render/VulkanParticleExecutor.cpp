@@ -32,8 +32,10 @@ void VulkanParticleExecutor::initialize(
     VkDevice device,
     std::uint32_t graphicsQueueFamily,
     const std::string& shaderDirectory,
-    std::uint32_t maxParticles) {
+    std::uint32_t maxParticles,
+    rpge::render::VulkanResourceCatalog* resourceCatalog) {
     destroy();
+    resourceCatalog_ = resourceCatalog;
     physicalDevice_ = physicalDevice;
     device_ = device;
     maxParticles_ = maxParticles;
@@ -104,14 +106,14 @@ void VulkanParticleExecutor::createComputeResources(
     particles_ = createHostBuffer(
         static_cast<VkDeviceSize>(maxParticles_) *
             sizeof(particles::GpuParticle),
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "particles/storage");
     freeList_ = createHostBuffer(
         sizeof(particles::GpuFreeListHeader) +
             static_cast<VkDeviceSize>(maxParticles_) * sizeof(std::uint32_t),
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "particles/free-list");
     indirect_ = createHostBuffer(
         sizeof(VkDrawIndirectCommand),
-        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT);
+        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, "particles/indirect-command");
 
     void* mapped = nullptr;
     checkVk(
@@ -453,7 +455,14 @@ void VulkanParticleExecutor::createDrawPipeline(
 void VulkanParticleExecutor::recordCompute(
     VkCommandBuffer commandBuffer,
     const particles::GpuEmitParams& emit,
-    const particles::GpuUpdateParams& update) const {
+    const particles::GpuUpdateParams& update,
+    std::uint64_t frameSerial) const {
+    if (resourceCatalog_) {
+        resourceCatalog_->markResourceUsed(particles_.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(freeList_.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(indirect_.catalogResource, frameSerial);
+    }
+    lastUseSerial_ = std::max(lastUseSerial_, frameSerial);
     if (!computeSupported_ || commandBuffer == VK_NULL_HANDLE) return;
 
     VkMemoryBarrier reuseBarrier = {};
@@ -619,6 +628,8 @@ void VulkanParticleExecutor::destroy() {
     physicalDevice_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
     maxParticles_ = 0;
+    resourceCatalog_ = nullptr;
+    lastUseSerial_ = 0;
     computeSupported_ = false;
     renderSupported_ = false;
 }
@@ -640,7 +651,8 @@ std::uint32_t VulkanParticleExecutor::findMemoryType(
 
 VulkanParticleExecutor::Buffer VulkanParticleExecutor::createHostBuffer(
     VkDeviceSize size,
-    VkBufferUsageFlags usage) {
+    VkBufferUsageFlags usage,
+    const char* catalogKey) {
     Buffer buffer;
     buffer.size = size;
     VkBufferCreateInfo bufferInfo = {};
@@ -669,6 +681,11 @@ VulkanParticleExecutor::Buffer VulkanParticleExecutor::createHostBuffer(
             vkBindBufferMemory(
                 device_, buffer.handle, buffer.memory, 0),
             "vkBindBufferMemory(particles)");
+        if (resourceCatalog_ && catalogKey && *catalogKey) {
+            buffer.catalogResource = resourceCatalog_->adoptBuffer(
+                catalogKey, buffer.handle, buffer.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
     } catch (...) {
         destroyBuffer(buffer);
         throw;
@@ -725,6 +742,15 @@ VkPipeline VulkanParticleExecutor::createComputePipeline(
 
 void VulkanParticleExecutor::destroyBuffer(Buffer& buffer) {
     if (device_ == VK_NULL_HANDLE) return;
+    if (buffer.catalogResource && resourceCatalog_) {
+        resourceCatalog_->retireResource(
+            buffer.catalogResource, lastUseSerial_);
+        buffer.catalogResource = {};
+        buffer.handle = VK_NULL_HANDLE;
+        buffer.memory = VK_NULL_HANDLE;
+        buffer.size = 0;
+        return;
+    }
     if (buffer.handle != VK_NULL_HANDLE) {
         vkDestroyBuffer(device_, buffer.handle, nullptr);
         buffer.handle = VK_NULL_HANDLE;
