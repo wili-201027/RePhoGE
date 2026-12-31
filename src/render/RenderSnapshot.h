@@ -2,6 +2,9 @@
 
 #include "render/RenderResourceManager.h"
 #include "modules/particles/ParticleGpuLayout.h"
+#include "math/Quat.h"
+#include "physics/Material.h"
+#include "lighting/Light.h"
 
 #include <array>
 #include <condition_variable>
@@ -31,6 +34,38 @@ struct RenderInstanceSnapshot {
     std::uint32_t flags = 0;
 };
 
+struct RenderPropSnapshot {
+    std::uint64_t stableId = 0;
+    std::uint8_t primitive = 0;
+    Quat orientation;
+    std::vector<Vec3> meshVertices;
+    std::vector<std::uint32_t> meshIndices;
+    std::uint64_t geometryRevision = 0;
+    Vec3 center;
+    Vec3 size;
+    std::array<float, 3> color{};
+    int room = 0;
+    SurfaceMaterial surfaceMaterial;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
+    std::string material;
+};
+
+struct RenderMovingLightSnapshot {
+    std::uint64_t stableId = 0;
+    Vec3 position;
+    Vec3 basePosition;
+    Vec3 color;
+    double energy = 1.0;
+    int room = 0;
+    Vec3 motionAxis;
+    double motionAmplitude = 0.0;
+    double motionFrequency = 0.0;
+    double motionPhase = 0.0;
+};
+
 struct RenderMotionPointSnapshot {
     std::uint64_t stableId = 0;
     std::array<double, 3> position{};
@@ -58,6 +93,9 @@ struct RenderSnapshot {
     std::array<double, 3> cameraForward{};
     std::array<double, 3> cameraRight{};
     std::array<double, 3> cameraUp{};
+    std::vector<RenderPropSnapshot> props;
+    std::vector<RenderMovingLightSnapshot> movingLightData;
+    std::vector<lighting::LightRenderData> environmentLights;
     std::vector<RenderMotionPointSnapshot> movingObjects;
     std::vector<RenderMotionPointSnapshot> movingLights;
     particles::GpuEmitParams particleEmit{};
