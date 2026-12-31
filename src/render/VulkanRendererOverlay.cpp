@@ -329,14 +329,14 @@ std::vector<Vertex> buildOverlayMesh(
             14, 12, 1.5, width, height, textColor);
     }
     if (!(editorOverlay && editorOverlay->visible)) {
-        double hudY = scene.helpVisible() ? 120.0 : 40.0;
+        double hudY = snapshot.helpVisible ? 120.0 : 40.0;
         for (const std::string& line : snapshot.hudLines) {
             appendScreenText(
                 vertices, line, 14, hudY, 2.5, width, height, textColor);
             hudY += 26.0;
         }
     }
-    if (!(editorOverlay && editorOverlay->visible) && scene.helpVisible()) {
+    if (!(editorOverlay && editorOverlay->visible) && snapshot.helpVisible) {
         appendScreenText(
             vertices, "F1 HIDE | WASD MOVE | MOUSE LOOK",
             14, 34, 1.5, width, height, textColor);
