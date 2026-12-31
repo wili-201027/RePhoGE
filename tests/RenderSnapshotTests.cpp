@@ -1,5 +1,6 @@
 #include "render/RenderSnapshot.h"
 
+#include <atomic>
 #include <cassert>
 #include <memory>
 #include <thread>
@@ -25,7 +26,7 @@ int main() {
     auto third = makeFrame(3);
     assert(queue.publish(first));
     assert(queue.publish(second));
-    assert(!queue.publish(third)); // full: explicit back-pressure
+    assert(!queue.publish(third));
     assert(queue.size() == 2);
 
     auto acquired = queue.acquire();
@@ -33,13 +34,10 @@ int main() {
     assert(queue.publish(third));
     assert(queue.size() == 2);
 
-    // Monotonic frame IDs prevent a delayed producer from publishing stale work.
     assert(!queue.publish(makeFrame(2)));
     assert(queue.acquire()->frameId == 2);
     assert(queue.acquire()->frameId == 3);
     assert(!queue.acquire());
-
-    // Snapshot ownership survives queue removal and is immutable to consumers.
     assert(first->frameId == 1);
 
     RenderSnapshot withInstance;
@@ -52,11 +50,35 @@ int main() {
     withInstance.instances[0].mesh = {};
     assert(!withInstance.valid());
 
-    RenderSnapshotQueue concurrentQueue(2);
-    std::thread producer([&] {
-        assert(concurrentQueue.publish(makeFrame(10)));
+    // A waiting consumer wakes when a producer publishes a snapshot.
+    RenderSnapshotQueue blockingQueue(2);
+    std::atomic<std::uint64_t> consumed{0};
+    std::thread consumer([&] {
+        auto frame = blockingQueue.waitAcquire();
+        if (frame) consumed.store(frame->frameId, std::memory_order_release);
     });
-    producer.join();
-    assert(concurrentQueue.acquire()->frameId == 10);
+    assert(blockingQueue.publish(makeFrame(10)));
+    consumer.join();
+    assert(consumed.load(std::memory_order_acquire) == 10);
+
+    // close() wakes idle consumers and prevents new publication.
+    RenderSnapshotQueue shutdownQueue(1);
+    std::atomic<bool> woke{false};
+    std::thread idleConsumer([&] {
+        woke.store(!shutdownQueue.waitAcquire(), std::memory_order_release);
+    });
+    shutdownQueue.close();
+    idleConsumer.join();
+    assert(woke.load(std::memory_order_acquire));
+    assert(shutdownQueue.closed());
+    assert(!shutdownQueue.publish(makeFrame(11)));
+    assert(!shutdownQueue.waitAcquire());
+
+    // Closing drains already-published work before the consumer exits.
+    RenderSnapshotQueue drainQueue(1);
+    assert(drainQueue.publish(makeFrame(20)));
+    drainQueue.close();
+    assert(drainQueue.waitAcquire()->frameId == 20);
+    assert(!drainQueue.waitAcquire());
     return 0;
 }
