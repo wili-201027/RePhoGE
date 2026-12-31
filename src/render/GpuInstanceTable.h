@@ -141,6 +141,34 @@ public:
         return ranges;
     }
 
+    struct UploadPlan {
+        std::vector<DirtyRange> ranges;
+        std::uint32_t instanceCount = 0;
+        std::uint64_t revision = 0;
+        bool fullUpload = false;
+    };
+
+    // The caller stores revision and count independently for each in-flight
+    // frame slot, and commits them only after the mapped/staging upload succeeds.
+    UploadPlan planUpload(std::uint64_t uploadedRevision,
+                          std::size_t uploadedCount) const {
+        UploadPlan plan;
+        plan.instanceCount = static_cast<std::uint32_t>(gpu_.size());
+        plan.revision = revision_;
+        if (uploadedCount != gpu_.size()) {
+            plan.fullUpload = !gpu_.empty();
+            if (!gpu_.empty()) {
+                plan.ranges.push_back({
+                    0u, static_cast<std::uint32_t>(gpu_.size()), 0u,
+                    gpu_.size() * sizeof(VulkanRendererInternal::GpuRenderInstanceData)
+                });
+            }
+            return plan;
+        }
+        plan.ranges = dirtyRangesSince(uploadedRevision);
+        return plan;
+    }
+
     // Each frame slot has its own GPU buffer. Querying changes against that
     // slot's uploaded revision avoids losing updates when the other slot renders.
     std::vector<DirtyRange> dirtyRangesSince(std::uint64_t uploadedRevision) const {
