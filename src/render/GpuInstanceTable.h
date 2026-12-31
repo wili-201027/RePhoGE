@@ -1,7 +1,6 @@
 #pragma once
 
 #include "render/GpuInstanceTransforms.h"
-#include "render/RenderSnapshot.h"
 #include "render/VulkanRendererTypes.h"
 
 #include <algorithm>
@@ -14,6 +13,8 @@
 #include <vector>
 
 namespace rpge::render {
+
+struct RenderSnapshot;
 
 // CPU-side dense instance table. Slot indices are the firstInstance values
 // consumed by the instanced shader. It deliberately does not own Vulkan objects.
@@ -97,76 +98,12 @@ public:
         std::size_t unchanged = 0;
     };
 
-    // Convert renderable Scene props to the packed GPU table. The transform
-    // history is staged here but must be committed only after frame submission
-    // succeeds, so dropped snapshots never advance motion-vector history.
+    // Converts immutable Scene props to packed instance data. Implemented in
+    // GpuInstanceTable.cpp to keep RenderSnapshot's heavyweight includes out
+    // of this frequently used table header.
     SyncStats syncFromSnapshot(
         const RenderSnapshot& snapshot,
-        InstanceTransformHistory& history) {
-        history.beginFrame();
-        if (++syncEpoch_ == 0) {
-            std::fill(seenEpochs_.begin(), seenEpochs_.end(), 0);
-            syncEpoch_ = 1;
-        }
-
-        SyncStats stats;
-        for (const RenderPropSnapshot& prop : snapshot.props) {
-            if (prop.stableId == 0) continue;
-            const auto prior = slots_.find(prop.stableId);
-            if (prior != slots_.end() &&
-                seenEpochs_[prior->second] == syncEpoch_) {
-                ++stats.duplicates;
-                continue;
-            }
-
-            Record record;
-            record.stableId = prop.stableId;
-            record.transform.position = prop.center;
-            record.transform.orientation = prop.orientation;
-            record.transform.scale = prop.size;
-            record.colorAlpha[0] = prop.color[0];
-            record.colorAlpha[1] = prop.color[1];
-            record.colorAlpha[2] = prop.color[2];
-            record.colorAlpha[3] = prop.surfaceMaterial.opacity;
-            record.indirectRoom[3] = static_cast<float>(prop.room);
-            record.pbrProperties[0] = prop.surfaceMaterial.roughness;
-            record.pbrProperties[1] = prop.surfaceMaterial.metallic;
-            record.pbrProperties[2] = prop.surfaceMaterial.ambientOcclusion;
-            record.surfaceEffects[0] = prop.surfaceMaterial.heightScale;
-            record.surfaceEffects[1] = prop.surfaceMaterial.opacity;
-            record.surfaceEffects[2] = prop.surfaceMaterial.transmission;
-            record.surfaceEffects[3] = prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
-
-            const InstanceMatrix current = makeInstanceMatrix(record.transform);
-            const auto temporal = history.resolveMatrix(prop.stableId, current);
-            record.previous = temporal.previous;
-            history.stageMatrix(prop.stableId, current);
-
-            const UpsertResult result = upsert(record);
-            if (result.firstInstance == InvalidSlot) continue;
-            if (result.firstInstance >= seenEpochs_.size())
-                seenEpochs_.resize(seenEpochs_.size() + 1, 0);
-            seenEpochs_[result.firstInstance] = syncEpoch_;
-            if (result.inserted) ++stats.inserted;
-            else if (result.changed) ++stats.updated;
-            else ++stats.unchanged;
-        }
-
-        // Swap-remove unseen entries without allocating a temporary set/vector.
-        // Do not advance i after erasure: the former tail now occupies this slot.
-        std::size_t i = 0;
-        while (i < gpu_.size()) {
-            if (i < seenEpochs_.size() && seenEpochs_[i] == syncEpoch_) {
-                ++i;
-                continue;
-            }
-            const std::uint64_t staleId = stableIds_[i];
-            erase(staleId);
-            ++stats.removed;
-        }
-        stats.instanceCount = gpu_.size();
-        return stats;
-    }
+        InstanceTransformHistory& history);
 
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
