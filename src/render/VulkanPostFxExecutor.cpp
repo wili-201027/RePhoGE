@@ -99,9 +99,6 @@ struct VulkanPostFxExecutor::Impl {
     VkDescriptorPool fxaaDescriptorPool = VK_NULL_HANDLE;
     std::vector<VkDescriptorSet> fxaaDescriptorSets;
 
-    ~Impl() {
-        destroy();
-    }
     std::vector<rpge::render::MaterialHandle> fxaaDescriptorMaterials;
     std::array<rpge::render::ResourceHandle, 2> taauResourceHandles{};
     std::vector<rpge::render::ResourceHandle> depthResourceHandles;
