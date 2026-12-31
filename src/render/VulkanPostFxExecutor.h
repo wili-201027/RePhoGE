@@ -19,6 +19,8 @@ public:
         VkRenderPass renderPass = VK_NULL_HANDLE;
         VkFormat colorFormat = VK_FORMAT_UNDEFINED;
         VkExtent2D extent = {};
+        VkExtent2D taauHistoryExtent = {};
+        VkExtent2D depthExtent = {};
         VkSampler sampler = VK_NULL_HANDLE;
         VkDescriptorSetLayout fxaaDescriptorSetLayout = VK_NULL_HANDLE;
         std::size_t swapchainImageCount = 0;
