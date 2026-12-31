@@ -51,6 +51,15 @@ public:
         VkImageView view,
         std::uint64_t estimatedBytes = 1);
 
+    // Takes ownership of an already-created image, view and allocation.
+    // On failure ownership remains with the caller.
+    ResourceHandle adoptImage(
+        const std::string& key,
+        VkImage image,
+        VkImageView view,
+        VkDeviceMemory memory,
+        std::uint64_t allocationBytes);
+
     VkImage image(ResourceHandle handle) const noexcept;
     VkImageView imageView(ResourceHandle handle) const noexcept;
     VkBuffer buffer(ResourceHandle handle) const noexcept;
