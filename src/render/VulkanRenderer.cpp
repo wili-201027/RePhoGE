@@ -7377,12 +7377,20 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    std::uint64_t beginGpuSubmissionSerial() {
+    std::uint64_t pendingGpuSubmissionSerial() const {
         if (nextGpuSubmissionSerial == 0 ||
             nextGpuSubmissionSerial == std::numeric_limits<std::uint64_t>::max()) {
             throw std::overflow_error("Vulkan GPU submission serial exhausted");
         }
-        return nextGpuSubmissionSerial++;
+        return nextGpuSubmissionSerial;
+    }
+
+    void commitGpuSubmissionSerial(std::uint64_t serial) {
+        if (serial != nextGpuSubmissionSerial) {
+            throw std::logic_error("Vulkan GPU submission serial was committed out of order");
+        }
+        lastSubmittedGpuSerial = serial;
+        ++nextGpuSubmissionSerial;
     }
 
     void recreateSwapchain() {
@@ -7512,7 +7520,7 @@ struct VulkanRenderer::Impl {
             hasPendingParticleInput = true;
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
-        const std::uint64_t frameSerial = beginGpuSubmissionSerial();
+        const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
         recordCommands(frame.commandBuffer, imageIndex, scene, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
@@ -7538,8 +7546,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
+        commitGpuSubmissionSerial(frameSerial);
         frameSubmittedSerials[currentFrame] = frameSerial;
-        lastSubmittedGpuSerial = frameSerial;
         if(captureRequested&&captureSupported){
             checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),
                     "vkWaitForFences(frame capture)");
