@@ -494,6 +494,7 @@ bool Scene::setMovingPropGeometry(
         prop.meshVertices = std::move(vertices);
         prop.meshIndices = std::move(indices);
         ++prop.geometryRevision;
+        ++prop.instanceRevision;
         auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
         geometry->revision = prop.geometryRevision;
         geometry->vertices = prop.meshVertices;
@@ -556,6 +557,7 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
         }
         rpge::render::RenderPropSnapshot copy;
         copy.stableId = prop.stableId;
+        copy.instanceRevision = prop.instanceRevision;
         copy.primitive = static_cast<std::uint8_t>(prop.primitive);
         copy.orientation = prop.orientation;
         copy.geometryRevision = prop.geometryRevision;
@@ -678,10 +680,16 @@ void Scene::update(double dt) {
         const double offset = std::sin(
             simulationTime_ * prop.motionFrequency + prop.motionPhase) *
             prop.motionAmplitude;
-        prop.center = Vec3(
+        const Vec3 nextCenter(
             prop.baseCenter.x + prop.motionAxis.x * offset,
             prop.baseCenter.y + prop.motionAxis.y * offset,
             prop.baseCenter.z + prop.motionAxis.z * offset);
+        if (nextCenter.x != prop.center.x ||
+            nextCenter.y != prop.center.y ||
+            nextCenter.z != prop.center.z) {
+            prop.center = nextCenter;
+            ++prop.instanceRevision;
+        }
     }
     for (MovingTestLight& light : movingLights_) {
         if (light.stableId == 0) light.stableId = nextStableLightId_++;
