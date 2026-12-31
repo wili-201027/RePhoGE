@@ -60,6 +60,14 @@ public:
         VkDeviceMemory memory,
         std::uint64_t allocationBytes);
 
+    // Takes ownership of an already-created buffer and allocation.
+    // On failure ownership remains with the caller.
+    ResourceHandle adoptBuffer(
+        const std::string& key,
+        VkBuffer buffer,
+        VkDeviceMemory memory,
+        std::uint64_t allocationBytes);
+
     VkImage image(ResourceHandle handle) const noexcept;
     VkImageView imageView(ResourceHandle handle) const noexcept;
     VkBuffer buffer(ResourceHandle handle) const noexcept;
