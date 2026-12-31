@@ -13,7 +13,7 @@ int main() {
     auto inserted = table.upsert(a);
     assert(inserted.inserted && inserted.changed && inserted.firstInstance == 0);
     auto initialPlan = table.planUpload(0, 0);
-    assert(initialPlan.instanceCount == 1);
+    assert(initialPlan.fullUpload && initialPlan.instanceCount == 1);
     assert(initialPlan.ranges.size() == 1 && initialPlan.ranges[0].byteOffset == 0);
     auto ranges = table.consumeDirtyRanges();
     assert(ranges.size() == 1 && ranges[0].firstInstance == 0 && ranges[0].instanceCount == 1);
