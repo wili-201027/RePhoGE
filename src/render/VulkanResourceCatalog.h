@@ -72,6 +72,9 @@ public:
     VkImageView imageView(ResourceHandle handle) const noexcept;
     VkBuffer buffer(ResourceHandle handle) const noexcept;
     bool valid(ResourceHandle handle) const noexcept;
+    bool markResourceUsed(
+        ResourceHandle resource,
+        std::uint64_t frameSerial) noexcept;
 
     bool acquireMaterial(
         MaterialKey key,
