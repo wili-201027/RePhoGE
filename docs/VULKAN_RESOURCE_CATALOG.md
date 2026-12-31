@@ -52,8 +52,12 @@ operations. The catalog is not a concurrent resource-loading service.
   Vulkan objects and memory to the catalog.
 - External image byte estimates are accounting metadata only; external images
   are non-owning.
-- Catalog images and buffers currently use individual Vulkan memory
-  allocations. Render Graph alias slots are not yet Vulkan memory aliases.
+- Compatible postprocess color images in the same Render Graph alias slot now
+  use distinct VkImage/VkImageView objects bound to one shared VkDeviceMemory
+  allocation per frame. The catalog accounts the shared allocation once and
+  keeps generation-checked handles for each logical image.
+- Other catalog images and buffers still use individual allocations; this
+  alias path does not yet cover scene/depth/TAAU targets or buffers.
 - The catalog currently uses one ordinary combined-image-sampler descriptor
   pool. Bindless indexing and descriptor-buffer support are not enabled.
 - The default resident budget is 512 MiB. Applications with unusually large
@@ -64,9 +68,9 @@ operations. The catalog is not a concurrent resource-loading service.
   descriptor-layout and sampler identities. GPU-backed descriptor allocation,
   descriptor reuse and deferred retirement still require device validation.
 
-The next increment should move scene targets and remaining lighting resources
-into the catalog, and implement actual Render Graph transient memory aliasing.
-That work must query Vulkan memory requirements, honor alignment and memory
-type compatibility, and prevent alias reuse until all prior accesses have
-completed. Descriptor indexing should be added only when device features and
+The next increment should extend physical aliasing to other transient image
+classes once their real formats, extents and usage flags are represented,
+then consider buffer aliasing. Multi-queue execution still needs semaphore
+dependencies and queue-family release/acquire barriers before aliasing can
+cross queue boundaries. Descriptor indexing should be added only when device features and
 limits justify it.
