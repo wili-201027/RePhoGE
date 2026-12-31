@@ -70,9 +70,17 @@ single graphics-queue post-process path. It rejects cross-queue dependencies
 instead of pretending a pipeline barrier can synchronize different queues.
 Separate queues still require semaphore submission dependencies and, for
 exclusive resources, matching queue-family release/acquire barriers. The
-executor also does not yet allocate or alias VkDeviceMemory from actual Vulkan
-image requirements: its current alias plan chooses compatible logical targets,
-but each physical target is still allocated separately.
+For compatible postprocess color targets, the executor now creates a
+distinct VkImage/VkImageView per logical target and binds images in the same
+Render Graph alias slot to one shared VkDeviceMemory allocation per frame.
+The allocator intersects actual memoryTypeBits, queries VkMemoryRequirements2,
+uses the largest allocation size, binds at offset zero (satisfying each
+resource's alignment), and rejects images requiring dedicated allocations.
+The graph's alias-transition dependency is recorded before the next logical
+image is used; render-pass declarations continue to own image-layout
+transitions. This is currently restricted to same-format, same-extent
+postprocess color images on the single graphics queue. Other transient image
+classes, buffers and multi-queue aliasing are not yet supported.
 
 ## Resource and material catalogues
 

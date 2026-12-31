@@ -12,6 +12,7 @@
 #include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
 #include "render/RenderExecutionPolicy.h"
+#include "render/VulkanResourceCatalog.h"
 #include "render/AdaptiveRenderQuality.h"
 #include "core/WorkerPool.h"
 #include "scenes/Scene.h"
@@ -2026,6 +2027,7 @@ struct VulkanRenderer::Impl {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
         std::uint32_t vertexCount = 0;
+        rpge::render::ResourceHandle catalogResource;
     };
 
     struct alignas(16) GpuCullSection {
@@ -2073,6 +2075,7 @@ struct VulkanRenderer::Impl {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
+        rpge::render::ResourceHandle catalogResource;
     };
     struct WidgetTexture {
         VkImage image=VK_NULL_HANDLE; VkDeviceMemory imageMemory=VK_NULL_HANDLE;
@@ -2147,6 +2150,7 @@ struct VulkanRenderer::Impl {
     std::vector<DepthTarget> depthTargets;
     std::vector<ColorTarget> sceneColorTargets;
     std::vector<ColorTarget> sceneVelocityTargets;
+    rpge::render::VulkanResourceCatalog resourceCatalog;
     std::unique_ptr<VulkanPostFxExecutor> postFxExecutor;
     VulkanTaauPass taauPass;
     std::vector<VkFramebuffer> framebuffers;
@@ -2179,6 +2183,7 @@ struct VulkanRenderer::Impl {
     bool brdfComputePending = false;
     bool environmentBaked = false;
     std::uint64_t environmentSkyRevision = 0;
+    std::uint64_t nextIblResourceGeneration = 1;
     // Virtual (cluster LOD) terrain of the open lab.
     vgeo::VirtualMesh terrainMesh;
     std::vector<Vertex> terrainSource;       // one entry per terrainMesh vertex
@@ -2251,8 +2256,12 @@ struct VulkanRenderer::Impl {
     SurfaceLightingState surfaceLighting;
     PortalSystem portalLayout;
     std::array<FrameSync, MAX_FRAMES_IN_FLIGHT> frames = {};
+    std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> frameSubmittedSerials = {};
     std::vector<VkFence> imagesInFlight;
     std::size_t currentFrame = 0;
+    std::uint64_t nextGpuSubmissionSerial = 1;
+    std::uint64_t lastSubmittedGpuSerial = 0;
+    std::uint64_t completedGpuSerial = 0;
     std::uint64_t taaFrameCounter = 0;
     bool taauHistoryValid = false;
     Vec3 previousCameraPosition;
@@ -2320,13 +2329,15 @@ struct VulkanRenderer::Impl {
             std::cerr << "[CPU workers] Pool already initialized; keeping its existing worker count.\n";
         }
         createDevice();
+        resourceCatalog.initialize(physicalDevice, device);
         createCommandPool();
         createIblComputeResources();
         particleExecutor.initialize(
             physicalDevice, device, graphicsFamily,
-            PARTICLE_SHADER_DIR, 4096);
+            PARTICLE_SHADER_DIR, 4096, &resourceCatalog);
         skinningExecutor.initialize(
-            physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR);
+            physicalDevice, device, graphicsFamily, SKINNING_SHADER_DIR,
+            &resourceCatalog);
         createMaterialTextures();
         createLightingDescriptorSetLayout();
         createPipelineLayout();
@@ -2367,6 +2378,8 @@ struct VulkanRenderer::Impl {
     void cleanup() {
         if (device != VK_NULL_HANDLE) {
             vkDeviceWaitIdle(device);
+            completedGpuSerial = std::max(
+                completedGpuSerial, lastSubmittedGpuSerial);
             for (FrameSync& frame : frames) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) {
                     vkDestroySemaphore(device, frame.imageAvailable, nullptr);
@@ -2377,6 +2390,7 @@ struct VulkanRenderer::Impl {
             }
 
             destroySwapchainResources();
+            resourceCatalog.collect(std::numeric_limits<std::uint64_t>::max());
             particleExecutor.destroy();
             skinningExecutor.destroy();
             destroyGpuCullResources();
@@ -2419,9 +2433,8 @@ struct VulkanRenderer::Impl {
                 vkDestroyDescriptorPool(device, lightingDescriptorPool, nullptr);
                 lightingDescriptorPool = VK_NULL_HANDLE;
             }
-            destroySampledImage(wallNormalMap);
-            destroySampledImage(wallAoMap);
-            destroySampledImage(cubeAlphaMask);
+            // Destroy IBL storage views and their descriptor pools before the
+            // catalog releases parent images adopted by the IBL textures.
             for (auto& generation : retiredIbl) {
                 destroyIblGeneration(*generation);
             }
@@ -2431,6 +2444,12 @@ struct VulkanRenderer::Impl {
                 activeIbl.reset();
             }
             destroyIblTexture(brdfLookup);
+            // Lighting descriptor sets and all IBL storage views are gone.
+            // Device idle was established at cleanup entry.
+            resourceCatalog.shutdown();
+            destroySampledImage(wallNormalMap);
+            destroySampledImage(wallAoMap);
+            destroySampledImage(cubeAlphaMask);
             for (auto& frameResources : deferredStaging) {
                 for (const DeferredStaging& staging : frameResources) {
                     if (staging.buffer != VK_NULL_HANDLE) {
@@ -3484,7 +3503,9 @@ struct VulkanRenderer::Impl {
         throw std::runtime_error("No compatible Vulkan memory type was found");
     }
 
-    SampledImage createSampledImage(const TextureUploadData& texture) {
+    SampledImage createSampledImage(
+        const TextureUploadData& texture,
+        const std::string& catalogKey = {}) {
         if (texture.pixels.empty() || texture.regions.empty()) {
             throw std::runtime_error("Cannot upload an empty material texture");
         }
@@ -3675,6 +3696,17 @@ struct VulkanRenderer::Impl {
             vkCreateImageView(
                 device, &viewInfo, nullptr, &image.view),
             "vkCreateImageView(material texture)");
+
+        // Upload and transition are complete before ownership is transferred.
+        // On budget/catalog failure the renderer keeps the legacy local owner.
+        if (!catalogKey.empty()) {
+            image.catalogResource = resourceCatalog.adoptImage(
+                catalogKey,
+                image.image,
+                image.view,
+                image.memory,
+                static_cast<std::uint64_t>(imageRequirements.size));
+        }
         return image;
     }
 
@@ -3703,13 +3735,17 @@ struct VulkanRenderer::Impl {
     std::unique_ptr<IblGeneration> createEmptyIblGeneration() {
         auto generation = std::make_unique<IblGeneration>();
         generation->gpuCompute = iblComputeSupported;
+        const std::string resourcePrefix =
+            "ibl/" + std::to_string(nextIblResourceGeneration++);
         generation->irradiance = createIblTextureImage(
             IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported,
+            resourcePrefix + "/irradiance");
         generation->prefiltered = createIblTextureImage(
             ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
             PREFILTER_MIP_LEVELS, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, iblComputeSupported,
+            resourcePrefix + "/prefiltered");
         return generation;
     }
 
@@ -3733,6 +3769,8 @@ struct VulkanRenderer::Impl {
         auto generation = std::make_unique<IblGeneration>();
         generation->revision = revision;
         generation->gpuCompute = iblComputeSupported && computeSkySupported;
+        const std::string resourcePrefix =
+            "ibl/" + std::to_string(nextIblResourceGeneration++);
         if (!generation->gpuCompute) {
             const lighting::SkyLight* previousBakeSky = gBakeSky;
             struct BakeSkyRestore {
@@ -3741,19 +3779,23 @@ struct VulkanRenderer::Impl {
             } restore{previousBakeSky};
             gBakeSky = sky;
             generation->irradiance = createIblTextureFromCpu(
-                makeIrradianceCube_CPUFallback());
+                makeIrradianceCube_CPUFallback(),
+                resourcePrefix + "/irradiance");
             generation->prefiltered = createIblTextureFromCpu(
-                makePrefilteredCube_CPUFallback());
+                makePrefilteredCube_CPUFallback(),
+                resourcePrefix + "/prefiltered");
             return generation;
         }
 
         generation->irradiance = createIblTextureImage(
             IRRADIANCE_MAP_SIZE, IRRADIANCE_MAP_SIZE, 1, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true,
+            resourcePrefix + "/irradiance");
         generation->prefiltered = createIblTextureImage(
             ENVIRONMENT_MAP_SIZE, ENVIRONMENT_MAP_SIZE,
             PREFILTER_MIP_LEVELS, 6,
-            VK_FORMAT_R16G16B16A16_SFLOAT, true, true);
+            VK_FORMAT_R16G16B16A16_SFLOAT, true, true,
+            resourcePrefix + "/prefiltered");
         generation->irradiance.computePending = true;
         generation->prefiltered.computePending = true;
         generation->constants.meta[1] = cube ? 2.0f : dome ? 1.0f : 0.0f;
@@ -3917,7 +3959,7 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        wallNormalMap = createSampledImage(normal);
+        wallNormalMap = createSampledImage(normal, "material/wall-normal");
 
         TextureUploadData ao;
         ao.format = VK_FORMAT_R8_UNORM;
@@ -3934,7 +3976,7 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        wallAoMap = createSampledImage(ao);
+        wallAoMap = createSampledImage(ao, "material/wall-ao");
 
         TextureUploadData mask;
         mask.format = VK_FORMAT_R8_UNORM;
@@ -3952,13 +3994,14 @@ struct VulkanRenderer::Impl {
                 mipSize = std::max(1u, mipSize / 2);
             }
         }
-        cubeAlphaMask = createSampledImage(mask);
+        cubeAlphaMask = createSampledImage(mask, "material/cube-alpha-mask");
 
         activeIbl = createEmptyIblGeneration();
         if (iblComputeSupported) {
             brdfLookup = createIblTextureImage(
                 BRDF_LUT_SIZE, BRDF_LUT_SIZE, 1, 1,
-                VK_FORMAT_R8G8_UNORM, false, true);
+                VK_FORMAT_R8G8_UNORM, false, true,
+                "ibl/brdf-lut");
             brdfComputePending = true;
             VkDescriptorPoolSize poolSizes[2] = {};
             poolSizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -4022,6 +4065,12 @@ struct VulkanRenderer::Impl {
     }
 
     void destroySampledImage(SampledImage& image) {
+        if (image.catalogResource) {
+            // VulkanResourceCatalog owns the image/view/allocation and has
+            // already waited for device idle during renderer shutdown.
+            image = {};
+            return;
+        }
         if (image.view != VK_NULL_HANDLE) {
             vkDestroyImageView(device, image.view, nullptr);
             image.view = VK_NULL_HANDLE;
@@ -4043,7 +4092,8 @@ struct VulkanRenderer::Impl {
         std::uint32_t layers,
         VkFormat format,
         bool cube,
-        bool storage) {
+        bool storage,
+        const std::string& catalogKey = {}) {
         IblTexture result;
         VkImageCreateInfo imageInfo = {};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
@@ -4125,14 +4175,23 @@ struct VulkanRenderer::Impl {
                 result.storageViews.push_back(storageView);
             }
         }
+        if (!catalogKey.empty()) {
+            result.sampled.catalogResource = resourceCatalog.adoptImage(
+                catalogKey,
+                result.sampled.image,
+                result.sampled.view,
+                result.sampled.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
         return result;
     }
 
     IblTexture createIblTextureFromCpu(
-        const TextureUploadData& texture) {
+        const TextureUploadData& texture,
+        const std::string& catalogKey) {
         IblTexture result = createIblTextureImage(
             texture.width, texture.height, texture.mipLevels,
-            texture.layers, texture.format, texture.cube, false);
+            texture.layers, texture.format, texture.cube, false, catalogKey);
         VkBufferCreateInfo stagingInfo = {};
         stagingInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         stagingInfo.size = static_cast<VkDeviceSize>(texture.pixels.size());
@@ -4182,7 +4241,17 @@ struct VulkanRenderer::Impl {
             }
         }
         texture.storageViews.clear();
-        destroySampledImage(texture.sampled);
+        if (texture.sampled.catalogResource) {
+            // The caller only destroys a generation after all frame descriptor
+            // sets have been rebound and their fences completed. Storage views
+            // are gone before the catalog destroys their parent VkImage.
+            resourceCatalog.retireResource(
+                texture.sampled.catalogResource, completedGpuSerial);
+            resourceCatalog.collect(completedGpuSerial);
+            texture.sampled = {};
+        } else {
+            destroySampledImage(texture.sampled);
+        }
         if (texture.stagingBuffer != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, texture.stagingBuffer, nullptr);
             texture.stagingBuffer = VK_NULL_HANDLE;
@@ -4272,7 +4341,9 @@ struct VulkanRenderer::Impl {
         texture.uploadPending = false;
     }
 
-    Buffer createVertexBuffer(const std::vector<Vertex>& vertices) {
+    Buffer createVertexBuffer(
+        const std::vector<Vertex>& vertices,
+        const std::string& catalogKey = {}) {
         // Empty editor worlds intentionally have no portal/mirror/glass mesh.
         // Represent absent optional geometry with an empty Buffer; draw sites
         // must check vertexCount before binding it.
@@ -4308,6 +4379,13 @@ struct VulkanRenderer::Impl {
             "vkMapMemory(vertex buffer)");
         std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
         vkUnmapMemory(device, buffer.memory);
+        if (!catalogKey.empty()) {
+            buffer.catalogResource = resourceCatalog.adoptBuffer(
+                catalogKey,
+                buffer.handle,
+                buffer.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
         return buffer;
     }
 
@@ -4877,9 +4955,11 @@ struct VulkanRenderer::Impl {
         }
     }
 
-    Buffer createDynamicVertexBuffer(std::size_t capacity) {
+    Buffer createDynamicVertexBuffer(
+        std::size_t capacity,
+        const std::string& catalogKey = {}) {
         std::vector<Vertex> initialData(capacity);
-        Buffer buffer = createVertexBuffer(initialData);
+        Buffer buffer = createVertexBuffer(initialData, catalogKey);
         buffer.vertexCount = 0;
         return buffer;
     }
@@ -4947,9 +5027,12 @@ struct VulkanRenderer::Impl {
             : buildWorldSceneMesh(
                 portalLayout, scene.portalWorld(), scene.lightingWorld());
         initializeSurfaceLighting(sceneMesh, portalLayout, surfaceLighting);
-        portalBuffer = createVertexBuffer(sceneMesh.portals);
-        mirrorBuffer = createVertexBuffer(sceneMesh.mirrors);
-        glassBuffer = createVertexBuffer(sceneMesh.glass);
+        portalBuffer = createVertexBuffer(
+            sceneMesh.portals, "geometry/static/portals");
+        mirrorBuffer = createVertexBuffer(
+            sceneMesh.mirrors, "geometry/static/mirrors");
+        glassBuffer = createVertexBuffer(
+            sceneMesh.glass, "geometry/static/glass");
         for (std::size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 const std::size_t count =
@@ -4961,17 +5044,27 @@ struct VulkanRenderer::Impl {
                     roomBuffers[i][room] = createVertexBuffer(
                         std::vector<Vertex>(
                             begin,
-                            begin + static_cast<std::ptrdiff_t>(count)));
+                            begin + static_cast<std::ptrdiff_t>(count)),
+                        "geometry/static/room/" + std::to_string(room) +
+                            "/frame/" + std::to_string(i));
                 }
                 dynamicBuffers[i][room] = createDynamicVertexBuffer(
                     room == TERRAIN_ROOM
                         ? 4096 + TERRAIN_TRIANGLE_BUDGET * 3 +
                         PHYSICS_SHOWCASE_VERTEX_BUDGET
-                        : 4096);
+                        : 4096,
+                    "geometry/dynamic/room/" + std::to_string(room) +
+                        "/frame/" + std::to_string(i));
                 translucentBuffers[i][room] =
-                    createDynamicVertexBuffer(4096);
+                    createDynamicVertexBuffer(
+                        4096,
+                        "geometry/translucent/room/" +
+                            std::to_string(room) + "/frame/" +
+                            std::to_string(i));
             }
-            overlayBuffers[i] = createDynamicVertexBuffer(30000);
+            overlayBuffers[i] = createDynamicVertexBuffer(
+                30000,
+                "geometry/overlay/frame/" + std::to_string(i));
         }
     }
 
@@ -5067,7 +5160,8 @@ struct VulkanRenderer::Impl {
         const auto createBuffer = [&](VkDeviceSize size,
                                       VkBufferUsageFlags usage,
                                       VkMemoryPropertyFlags memoryFlags,
-                                      Buffer& output) {
+                                      Buffer& output,
+                                      const std::string& catalogKey) {
             VkBufferCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             info.size = size;
@@ -5088,6 +5182,13 @@ struct VulkanRenderer::Impl {
                         "vkAllocateMemory(GPU culling)");
                 checkVk(vkBindBufferMemory(device, output.handle, output.memory, 0),
                         "vkBindBufferMemory(GPU culling)");
+                if (!catalogKey.empty()) {
+                    output.catalogResource = resourceCatalog.adoptBuffer(
+                        catalogKey,
+                        output.handle,
+                        output.memory,
+                        static_cast<std::uint64_t>(requirements.size));
+                }
             } catch (...) {
                 if (output.memory) vkFreeMemory(device, output.memory, nullptr);
                 vkDestroyBuffer(device, output.handle, nullptr);
@@ -5101,7 +5202,7 @@ struct VulkanRenderer::Impl {
                 inputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                gpuCullInput);
+                gpuCullInput, "gpu-culling/sections");
             void* mapped = nullptr;
             checkVk(vkMapMemory(device, gpuCullInput.memory, 0, inputBytes, 0, &mapped),
                     "vkMapMemory(GPU culling inputs)");
@@ -5114,7 +5215,9 @@ struct VulkanRenderer::Impl {
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                    frame.commands);
+                    frame.commands,
+                    "gpu-culling/commands/frame/" +
+                        std::to_string(&frame - gpuCullFrames.data()));
             }
 
             std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
@@ -5223,11 +5326,19 @@ struct VulkanRenderer::Impl {
 
     void destroyGpuCullResources() noexcept {
         if (device == VK_NULL_HANDLE) return;
+        // Descriptor sets must be released before the buffers they reference.
+        if (gpuCullDescriptorPool) {
+            vkDestroyDescriptorPool(device, gpuCullDescriptorPool, nullptr);
+            gpuCullDescriptorPool = VK_NULL_HANDLE;
+        }
         for (GpuCullFrame& frame : gpuCullFrames) {
-            destroyBuffer(frame.commands);
             frame.descriptorSet = VK_NULL_HANDLE;
+            destroyBuffer(frame.commands);
         }
         destroyBuffer(gpuCullInput);
+        // Reclaim retired catalog allocations only after descriptor references
+        // have been removed and the relevant frame fences have completed.
+        resourceCatalog.collect(completedGpuSerial);
         if (gpuCullPipeline) {
             vkDestroyPipeline(device, gpuCullPipeline, nullptr);
             gpuCullPipeline = VK_NULL_HANDLE;
@@ -5235,10 +5346,6 @@ struct VulkanRenderer::Impl {
         if (gpuCullPipelineLayout) {
             vkDestroyPipelineLayout(device, gpuCullPipelineLayout, nullptr);
             gpuCullPipelineLayout = VK_NULL_HANDLE;
-        }
-        if (gpuCullDescriptorPool) {
-            vkDestroyDescriptorPool(device, gpuCullDescriptorPool, nullptr);
-            gpuCullDescriptorPool = VK_NULL_HANDLE;
         }
         if (gpuCullDescriptorSetLayout) {
             vkDestroyDescriptorSetLayout(device, gpuCullDescriptorSetLayout, nullptr);
@@ -5548,6 +5655,19 @@ struct VulkanRenderer::Impl {
     }
 
     void destroyBuffer(Buffer& buffer) {
+        if (buffer.catalogResource) {
+            // The renderer waits for device idle before final resource teardown.
+            // Retire through the catalog so accounting and generation checks
+            // remain consistent; catalog shutdown owns the actual destruction.
+            resourceCatalog.retireResource(
+                buffer.catalogResource, completedGpuSerial);
+            buffer.catalogResource = {};
+            buffer.handle = VK_NULL_HANDLE;
+            buffer.memory = VK_NULL_HANDLE;
+            buffer.size = 0;
+            buffer.vertexCount = 0;
+            return;
+        }
         if (buffer.handle != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, buffer.handle, nullptr);
             buffer.handle = VK_NULL_HANDLE;
@@ -5556,6 +5676,8 @@ struct VulkanRenderer::Impl {
             vkFreeMemory(device, buffer.memory, nullptr);
             buffer.memory = VK_NULL_HANDLE;
         }
+        buffer.size = 0;
+        buffer.vertexCount = 0;
     }
 
     VkSurfaceFormatKHR chooseSurfaceFormat(
@@ -5858,18 +5980,32 @@ struct VulkanRenderer::Impl {
         config.renderPass = taauPass.renderPass();
         config.colorFormat = sceneColorFormat;
         config.extent = extent;
+        config.taauHistoryExtent = taauPass.outputExtent();
+        config.depthExtent = renderExtent;
         config.sampler = fxaaSampler;
         config.fxaaDescriptorSetLayout = fxaaDescriptorSetLayout;
         config.swapchainImageCount = swapchainImages.size();
         config.frameCount = MAX_FRAMES_IN_FLIGHT;
+        config.resourceCatalog = &resourceCatalog;
         for (std::size_t i = 0; i < VulkanTaauPass::HISTORY_COUNT; ++i) {
             config.taauHistoryViews[i] = taauPass.historyView(i);
         }
         for (const DepthTarget& target : depthTargets) {
             config.depthViews.push_back(target.sampledView);
         }
-        postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
-            std::move(config));
+        config.retireAfterSerial = completedGpuSerial;
+        try {
+            // Prefer catalog-owned targets/material descriptors. Keep the
+            // pre-catalog path as a real fallback for tight VRAM budgets.
+            postFxExecutor = std::make_unique<VulkanPostFxExecutor>(config);
+        } catch (const std::exception& error) {
+            std::cerr << "[Vulkan resources] PostFX catalog allocation failed: "
+                      << error.what()
+                      << ". Retrying with renderer-local allocations.\n";
+            config.resourceCatalog = nullptr;
+            postFxExecutor = std::make_unique<VulkanPostFxExecutor>(
+                std::move(config));
+        }
     }
 
     void createTaauPass() {
@@ -6458,7 +6594,11 @@ struct VulkanRenderer::Impl {
         presentReadySemaphores.clear();
         destroyWidgetSurfaceResources();
         destroyCaptureBuffer(); capturedFrameBytes.clear(); capturedFrameWidth=capturedFrameHeight=0; captureRequested=false;
+        if (postFxExecutor) {
+            postFxExecutor->setRetireAfterSerial(completedGpuSerial);
+        }
         postFxExecutor.reset();
+        resourceCatalog.collect(completedGpuSerial);
         taauPass.destroy();
         particleExecutor.destroyRenderResources();
         skinningExecutor.destroyRenderResources();
@@ -6755,7 +6895,8 @@ struct VulkanRenderer::Impl {
     void recordCommands(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
-        const Scene& scene) {
+        const Scene& scene,
+        std::uint64_t frameSerial) {
         const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx = static_cast<std::uint32_t>(
             taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
@@ -6809,11 +6950,11 @@ struct VulkanRenderer::Impl {
         }
         particleUpdate.maxParticles = particleExecutor.capacity();
         particleExecutor.recordCompute(
-            commandBuffer, particleEmit, particleUpdate);
+            commandBuffer, particleEmit, particleUpdate, frameSerial);
         skinningExecutor.recordCompute(
             commandBuffer, currentFrame,
             scene.skinningVertices(), scene.skinningPalette(),
-            scene.previousSkinningPalette());
+            scene.previousSkinningPalette(), frameSerial);
         if (queryPool != VK_NULL_HANDLE) {
             writeTimestamp(commandBuffer, currentFrame, 1);
         }
@@ -7218,7 +7359,8 @@ struct VulkanRenderer::Impl {
                 static_cast<std::uint32_t>(currentFrame), writeIdx,
                 static_cast<std::uint32_t>(taaFrameCounter),
                 static_cast<float>(scene.exposure()),
-                timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT);
+                timestampQueryPools[currentFrame], GPU_TIMESTAMP_BASE_COUNT,
+                frameSerial);
         } else {
             const std::size_t passCount =
                 postFxExecutor ? postFxExecutor->passCount() : 0;
@@ -7255,7 +7397,8 @@ struct VulkanRenderer::Impl {
             commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, fxaaPipeline);
         const VkDescriptorSet fxaaDescriptorSet =
             postFxExecutor->fxaaDescriptorSet(
-                imageIndex, currentFrame, usePostFx ? 0u : writeIdx + 1u);
+                imageIndex, currentFrame, usePostFx ? 0u : writeIdx + 1u,
+                frameSerial);
         vkCmdBindDescriptorSets(
             commandBuffer,
             VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -7346,6 +7489,33 @@ struct VulkanRenderer::Impl {
         checkVk(vkEndCommandBuffer(commandBuffer), "vkEndCommandBuffer");
     }
 
+    void markFenceCompleted(VkFence fence) noexcept {
+        if (fence == VK_NULL_HANDLE) return;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (frames[i].inFlight == fence) {
+                completedGpuSerial = std::max(
+                    completedGpuSerial, frameSubmittedSerials[i]);
+                return;
+            }
+        }
+    }
+
+    std::uint64_t pendingGpuSubmissionSerial() const {
+        if (nextGpuSubmissionSerial == 0 ||
+            nextGpuSubmissionSerial == std::numeric_limits<std::uint64_t>::max()) {
+            throw std::overflow_error("Vulkan GPU submission serial exhausted");
+        }
+        return nextGpuSubmissionSerial;
+    }
+
+    void commitGpuSubmissionSerial(std::uint64_t serial) {
+        if (serial != nextGpuSubmissionSerial) {
+            throw std::logic_error("Vulkan GPU submission serial was committed out of order");
+        }
+        lastSubmittedGpuSerial = serial;
+        ++nextGpuSubmissionSerial;
+    }
+
     void recreateSwapchain() {
         int width = 0;
         int height = 0;
@@ -7361,11 +7531,15 @@ struct VulkanRenderer::Impl {
                     vkWaitForFences(
                         device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
                     "vkWaitForFences(swapchain resize)");
+                markFenceCompleted(frame.inFlight);
             }
         }
         checkVk(
             vkQueueWaitIdle(presentQueue),
             "vkQueueWaitIdle(swapchain presentation)");
+        completedGpuSerial = std::max(
+            completedGpuSerial, lastSubmittedGpuSerial);
+        resourceCatalog.collect(completedGpuSerial);
         destroySwapchainResources();
         createSwapchainResources();
     }
@@ -7411,6 +7585,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkWaitForFences(device, 1, &frame.inFlight, VK_TRUE, UINT64_MAX),
             "vkWaitForFences");
+        markFenceCompleted(frame.inFlight);
+        resourceCatalog.collect(completedGpuSerial);
         releaseDeferredStaging(currentFrame);
         if (collectGpuTimings(currentFrame)) {
             const auto quality = adaptiveRenderQuality.observe(frameGpuMilliseconds);
@@ -7447,6 +7623,8 @@ struct VulkanRenderer::Impl {
                 vkWaitForFences(
                     device, 1, &imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX),
                 "vkWaitForFences(swapchain image)");
+            markFenceCompleted(imagesInFlight[imageIndex]);
+            resourceCatalog.collect(completedGpuSerial);
         }
         imagesInFlight[imageIndex] = frame.inFlight;
 
@@ -7465,7 +7643,8 @@ struct VulkanRenderer::Impl {
             hasPendingParticleInput = true;
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
-        recordCommands(frame.commandBuffer, imageIndex, scene);
+        const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
+        recordCommands(frame.commandBuffer, imageIndex, scene, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
             elapsedMilliseconds(preparationStart);
@@ -7490,7 +7669,15 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
-        if(captureRequested&&captureSupported){checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),"vkWaitForFences(frame capture)");publishCapturedFrame();}
+        commitGpuSubmissionSerial(frameSerial);
+        frameSubmittedSerials[currentFrame] = frameSerial;
+        if(captureRequested&&captureSupported){
+            checkVk(vkWaitForFences(device,1,&frame.inFlight,VK_TRUE,UINT64_MAX),
+                    "vkWaitForFences(frame capture)");
+            markFenceCompleted(frame.inFlight);
+            resourceCatalog.collect(completedGpuSerial);
+            publishCapturedFrame();
+        }
         timestampQueriesSubmitted[currentFrame] =
             timestampQueryPools[currentFrame] != VK_NULL_HANDLE;
         ++taaFrameCounter;

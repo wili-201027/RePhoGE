@@ -29,6 +29,10 @@ struct MaterialKey {
     std::uint64_t pipelineState = 0;
     std::uint64_t layoutSignature = 0;
     std::uint64_t featureFlags = 0;
+    // Backend object identities participate in cache equality when descriptors
+    // are tied to concrete Vulkan layouts/samplers.
+    std::uint64_t descriptorLayoutIdentity = 0;
+    std::uint64_t samplerIdentity = 0;
     std::vector<ResourceHandle> textures;
 
     bool operator==(const MaterialKey& other) const noexcept {
@@ -36,6 +40,8 @@ struct MaterialKey {
             pipelineState == other.pipelineState &&
             layoutSignature == other.layoutSignature &&
             featureFlags == other.featureFlags &&
+            descriptorLayoutIdentity == other.descriptorLayoutIdentity &&
+            samplerIdentity == other.samplerIdentity &&
             textures == other.textures;
     }
 };
@@ -57,6 +63,8 @@ class MaterialCache {
             mix(key.pipelineState);
             mix(key.layoutSignature);
             mix(key.featureFlags);
+            mix(key.descriptorLayoutIdentity);
+            mix(key.samplerIdentity);
             for (const ResourceHandle texture : key.textures) {
                 mix((static_cast<std::uint64_t>(texture.generation) << 32) |
                     texture.index);

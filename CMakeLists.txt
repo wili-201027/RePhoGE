@@ -81,6 +81,7 @@ add_executable(Game3DBase
     src/render/VulkanSkinningExecutor.h src/render/VulkanSkinningExecutor.cpp
     src/render/VulkanTaauPass.h src/render/VulkanTaauPass.cpp
     src/render/VulkanPostFxExecutor.h src/render/VulkanPostFxExecutor.cpp
+    src/render/VulkanResourceCatalog.h src/render/VulkanResourceCatalog.cpp
     src/render/VulkanRendererTypes.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
@@ -410,6 +411,19 @@ if(BUILD_TESTING)
     target_include_directories(RenderResourceTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(RenderResourceTests PRIVATE Threads::Threads)
     add_test(NAME RenderResourceTests COMMAND RenderResourceTests)
+
+    add_executable(VulkanResourceCatalogTests
+        tests/VulkanResourceCatalogTests.cpp
+        src/render/VulkanResourceCatalog.cpp
+    )
+    target_include_directories(VulkanResourceCatalogTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    target_link_libraries(VulkanResourceCatalogTests PRIVATE
+        Vulkan::Vulkan
+        Threads::Threads
+    )
+    add_test(NAME VulkanResourceCatalogTests COMMAND VulkanResourceCatalogTests)
 
     add_executable(WorkerPoolTests tests/WorkerPoolTests.cpp)
     target_include_directories(WorkerPoolTests PRIVATE

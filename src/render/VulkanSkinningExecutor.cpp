@@ -71,7 +71,8 @@ std::uint32_t VulkanSkinningExecutor::findMemoryType(
 
 VulkanSkinningExecutor::Buffer VulkanSkinningExecutor::createHostBuffer(
     VkDeviceSize size,
-    VkBufferUsageFlags usage) {
+    VkBufferUsageFlags usage,
+    const char* catalogKey) {
     Buffer result{};
     result.size = size;
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -100,6 +101,11 @@ VulkanSkinningExecutor::Buffer VulkanSkinningExecutor::createHostBuffer(
         result.memory = VK_NULL_HANDLE;
         result.handle = VK_NULL_HANDLE;
         throw std::runtime_error("Unable to bind skinning buffer memory");
+    }
+    if (resourceCatalog_ && catalogKey && *catalogKey) {
+        result.catalogResource = resourceCatalog_->adoptBuffer(
+            catalogKey, result.handle, result.memory,
+            static_cast<std::uint64_t>(requirements.size));
     }
     return result;
 }
@@ -222,8 +228,10 @@ void VulkanSkinningExecutor::initialize(
     VkPhysicalDevice physicalDevice,
     VkDevice device,
     std::uint32_t graphicsQueueFamily,
-    const std::string& shaderDirectory) {
+    const std::string& shaderDirectory,
+    rpge::render::VulkanResourceCatalog* resourceCatalog) {
     destroy();
+    resourceCatalog_ = resourceCatalog;
     fallbackReason_.clear();
     physicalDevice_ = physicalDevice;
     device_ = device;
@@ -238,16 +246,21 @@ void VulkanSkinningExecutor::initialize(
         const VkDeviceSize outputSize = sizeof(anim::GpuSkinnedVertex) * MAX_VERTICES;
         for (Frame& frame : frames_) {
             frame.input = createHostBuffer(
-                inputSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                inputSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                ("skinning/input/frame/" + std::to_string(&frame - frames_.data())).c_str());
             frame.currentPalette = createHostBuffer(
-                paletteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                paletteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                ("skinning/current-palette/frame/" + std::to_string(&frame - frames_.data())).c_str());
             frame.previousPalette = createHostBuffer(
-                paletteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+                paletteSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                ("skinning/previous-palette/frame/" + std::to_string(&frame - frames_.data())).c_str());
             frame.output = createHostBuffer(
                 outputSize,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+                ("skinning/output/frame/" + std::to_string(&frame - frames_.data())).c_str());
             frame.drawUniform = createHostBuffer(
-                sizeof(DrawUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+                sizeof(DrawUniform), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                ("skinning/draw-uniform/frame/" + std::to_string(&frame - frames_.data())).c_str());
         }
         initialized_ = true;
 
@@ -509,7 +522,17 @@ void VulkanSkinningExecutor::recordCompute(
     std::size_t frameIndex,
     const std::vector<anim::SkinVertex>& vertices,
     const std::vector<anim::SkinMatrix>& currentPalette,
-    const std::vector<anim::SkinMatrix>& previousPalette) {
+    const std::vector<anim::SkinMatrix>& previousPalette,
+    std::uint64_t frameSerial) {
+    if (resourceCatalog_ && frameIndex < FRAME_COUNT) {
+        Frame& used = frames_[frameIndex];
+        resourceCatalog_->markResourceUsed(used.input.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(used.currentPalette.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(used.previousPalette.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(used.output.catalogResource, frameSerial);
+        resourceCatalog_->markResourceUsed(used.drawUniform.catalogResource, frameSerial);
+    }
+    lastUseSerial_ = std::max(lastUseSerial_, frameSerial);
     if (!initialized_ || !renderSupported_ || frameIndex >= FRAME_COUNT) return;
     if (vertices.empty()) {
         frames_[frameIndex].vertexCount = 0;
@@ -624,6 +647,11 @@ void VulkanSkinningExecutor::recordDraw(
 }
 
 void VulkanSkinningExecutor::destroyBuffer(Buffer& buffer) {
+    if (buffer.catalogResource && resourceCatalog_) {
+        resourceCatalog_->retireResource(buffer.catalogResource, lastUseSerial_);
+        buffer = {};
+        return;
+    }
     if (device_ != VK_NULL_HANDLE && buffer.handle != VK_NULL_HANDLE) {
         vkDestroyBuffer(device_, buffer.handle, nullptr);
     }
@@ -648,6 +676,8 @@ void VulkanSkinningExecutor::destroy() {
     }
     physicalDevice_ = VK_NULL_HANDLE;
     device_ = VK_NULL_HANDLE;
+    resourceCatalog_ = nullptr;
+    lastUseSerial_ = 0;
     initialized_ = false;
     computeSupported_ = false;
     renderSupported_ = false;

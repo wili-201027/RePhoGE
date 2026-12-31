@@ -1,6 +1,7 @@
 #pragma once
 
 #include "modules/particles/ParticleGpuLayout.h"
+#include "render/VulkanResourceCatalog.h"
 
 #include <vulkan/vulkan.h>
 
@@ -24,7 +25,8 @@ public:
         VkDevice device,
         std::uint32_t graphicsQueueFamily,
         const std::string& shaderDirectory,
-        std::uint32_t maxParticles);
+        std::uint32_t maxParticles,
+        rpge::render::VulkanResourceCatalog* resourceCatalog = nullptr);
     void createRenderResources(
         VkRenderPass renderPass,
         const std::vector<VkImageView>& depthViews,
@@ -41,7 +43,8 @@ public:
     void recordCompute(
         VkCommandBuffer commandBuffer,
         const particles::GpuEmitParams& emit,
-        const particles::GpuUpdateParams& update) const;
+        const particles::GpuUpdateParams& update,
+        std::uint64_t frameSerial);
     void recordDraw(
         VkCommandBuffer commandBuffer,
         std::uint32_t imageIndex,
@@ -55,6 +58,7 @@ private:
         VkBuffer handle = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        rpge::render::ResourceHandle catalogResource;
     };
 
     struct DrawPushConstants {
@@ -64,6 +68,8 @@ private:
     };
     static_assert(sizeof(DrawPushConstants) == 96, "Unexpected particle push constants");
 
+    rpge::render::VulkanResourceCatalog* resourceCatalog_ = nullptr;
+    std::uint64_t lastUseSerial_ = 0;
     VkPhysicalDevice physicalDevice_ = VK_NULL_HANDLE;
     VkDevice device_ = VK_NULL_HANDLE;
     std::uint32_t maxParticles_ = 0;
@@ -91,7 +97,10 @@ private:
     std::uint32_t findMemoryType(
         std::uint32_t typeFilter,
         VkMemoryPropertyFlags properties) const;
-    Buffer createHostBuffer(VkDeviceSize size, VkBufferUsageFlags usage);
+    Buffer createHostBuffer(
+        VkDeviceSize size,
+        VkBufferUsageFlags usage,
+        const char* catalogKey);
     VkShaderModule createShaderModule(const std::string& path) const;
     VkPipeline createComputePipeline(
         const std::string& path,
