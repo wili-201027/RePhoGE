@@ -1641,7 +1641,7 @@ double environmentMediumTransmittance(
 
 std::vector<TFFSELDirectLight> buildLightingSources(
     const SurfaceLightingState& lighting,
-    const Scene& scene) {
+    const rpge::render::RenderSnapshot& snapshot) {
     std::vector<TFFSELDirectLight> lights = lighting.staticLights;
     lights.insert(
         lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
@@ -1656,10 +1656,10 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lightB.color, 2.4, 0, 0
     });
     for (const lighting::LightRenderData& source :
-         scene.environment(TestMap::OpenLighting).gatherLights()) {
+         snapshot.environmentLights) {
         lights.push_back(toDirectLight(source));
     }
-    for (const MovingTestLight& source : scene.movingLights()) {
+    for (const rpge::render::RenderMovingLightSnapshot& source : snapshot.movingLightData) {
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
         });
@@ -1678,14 +1678,14 @@ std::vector<TFFSELDirectLight> buildLightingSources(
 
 void updateLightingContext(
     SurfaceLightingState& lighting,
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     bool rebuildDynamicTriangles) {
     lighting.context.occluders = lighting.staticOccluders;
     std::vector<LightingTriangle> dynamicTriangles;
     if (rebuildDynamicTriangles) {
-        dynamicTriangles.reserve(scene.movingProps().size() * 12);
+        dynamicTriangles.reserve(snapshot.props.size() * 12);
     }
-    for (const MovingTestProp& prop : scene.movingProps()) {
+    for (const rpge::render::RenderPropSnapshot& prop : snapshot.props) {
         addBoxOccluder(
             lighting.context.occluders,
             prop.center,
@@ -1786,7 +1786,7 @@ void setPositionDelta(
 }
 
 std::vector<Vertex> buildDynamicSceneMesh(
-    const Scene& scene,
+    const rpge::render::RenderSnapshot& snapshot,
     const SurfaceLightingState& lighting,
     int room,
     bool translucent,
@@ -1798,7 +1798,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
     MeshBuilder builder;
     if (!translucent) {
         for (const lighting::LightRenderData& light :
-             scene.environment(TestMap::OpenLighting).gatherLights()) {
+             snapshot.environmentLights) {
             if (light.type == lighting::LightType::Sun) continue;
             if (roomForPosition(light.position) != room) continue;
             const std::array<float, 3> color = {
@@ -1821,10 +1821,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
     }
-    const std::vector<MovingTestProp>& movingProps = scene.movingProps();
+    const std::vector<rpge::render::RenderPropSnapshot>& movingProps = snapshot.props;
     for (std::size_t propIndex = 0; propIndex < movingProps.size();
          ++propIndex) {
-        const MovingTestProp& prop = movingProps[propIndex];
+        const rpge::render::RenderPropSnapshot& prop = movingProps[propIndex];
         if (prop.room != room) continue;
         const bool propIsTranslucent =
             prop.surfaceMaterial.opacity < 0.999f ||
@@ -1839,7 +1839,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         prop.center.y + rotated.y,
                         prop.center.z + rotated.z);
         };
-        switch (prop.primitive) {
+        switch (static_cast<DynamicPrimitive>(prop.primitive)) {
         case DynamicPrimitive::Box:
             builder.orientedBox(vertices, prop.center, prop.size,
                                 prop.orientation, prop.color);
@@ -1956,11 +1956,11 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
     }
     if (!translucent) {
-        const std::vector<MovingTestLight>& movingLights =
-            scene.movingLights();
+        const std::vector<rpge::render::RenderMovingLightSnapshot>& movingLights =
+            snapshot.movingLightData;
         for (std::size_t lightIndex = 0; lightIndex < movingLights.size();
              ++lightIndex) {
-            const MovingTestLight& light = movingLights[lightIndex];
+            const rpge::render::RenderMovingLightSnapshot& light = movingLights[lightIndex];
             if (light.room != room) continue;
             const std::array<float, 3> color = {
                 static_cast<float>(light.color.x),
@@ -5494,14 +5494,15 @@ struct VulkanRenderer::Impl {
 
     void updateSceneLighting(
         const Scene& scene,
+        const rpge::render::RenderSnapshot& snapshot,
         std::size_t frameIndex) {
         const double now = glfwGetTime();
         constexpr double updateInterval = 0.10;
         const bool updateTransport = !lightingInitialized ||
             now - lastLightingUpdate >= updateInterval;
-        updateLightingContext(surfaceLighting, scene, updateTransport);
+        updateLightingContext(surfaceLighting, snapshot, updateTransport);
         surfaceLighting.currentLights = buildLightingSources(
-            surfaceLighting, scene);
+            surfaceLighting, snapshot);
         surfaceLighting.system.mediumTransmittance =
             environmentMediumTransmittance;
         surfaceLighting.system.mediumContext =
@@ -5568,7 +5569,7 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), false,
+                    snapshot, surfaceLighting, static_cast<int>(room), false,
                     objectMotion, dynamicGeometry, dynamicView,
                     DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
@@ -5618,7 +5619,7 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    scene, surfaceLighting, static_cast<int>(room), true,
+                    snapshot, surfaceLighting, static_cast<int>(room), true,
                     objectMotion, dynamicGeometry, dynamicView,
                     DynamicTriangleBudget);
             updateVertexBuffer(
@@ -7634,7 +7635,7 @@ struct VulkanRenderer::Impl {
             "vkResetCommandBuffer");
         uploadCpuMilliseconds = 0.0;
         const Clock::time_point preparationStart = Clock::now();
-        updateSceneLighting(scene, currentFrame);
+        updateSceneLighting(scene, snapshot, currentFrame);
         refreshEnvironment(scene);
         updateLightingBuffer(scene, currentFrame);
         updateOverlay(scene, fps, currentFrame);
