@@ -63,8 +63,12 @@ int main() {
     RenderSnapshot dynamicSource = *makeFrame(31);
     RenderPropSnapshot prop;
     prop.stableId = 123;
-    prop.meshVertices.push_back(Vec3(1.0, 2.0, 3.0));
-    prop.meshIndices = {0, 0, 0};
+    auto geometry = std::make_shared<RenderGeometrySnapshot>();
+    geometry->vertices.push_back(Vec3(1.0, 2.0, 3.0));
+    geometry->indices = {0, 0, 0};
+    geometry->revision = 7;
+    prop.geometry = geometry;
+    prop.geometryRevision = 7;
     prop.center = Vec3(4.0, 5.0, 6.0);
     prop.material = "Materials/Test.rephoge.mat";
     dynamicSource.props.push_back(prop);
