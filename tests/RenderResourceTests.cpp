@@ -43,6 +43,23 @@ static void testResourceHandlesAndBudget() {
     assert(replacement.generation != first.generation);
 }
 
+static void testSnapshotResourceLeases() {
+    RenderResourceManager resources(64, 0);
+    ResourceHandle handle = resources.registerResource(
+        {"mesh/in-flight", ResourceKind::Mesh, 64, 1, false});
+    assert(handle);
+    assert(resources.commitResident(handle, 64, 1).accepted);
+    {
+        ResourceLease lease = resources.retain(handle);
+        assert(lease && lease.handle() == handle);
+        assert(!resources.markEvicted(handle));
+        assert(!resources.unregisterResource(handle));
+        assert(resources.valid(handle));
+    }
+    assert(resources.markEvicted(handle));
+    assert(resources.unregisterResource(handle));
+}
+
 static void testPinnedResourcesAndTrim() {
     RenderResourceManager resources(128, 0);
     ResourceHandle pinned = resources.registerResource(
@@ -54,6 +71,23 @@ static void testPinnedResourcesAndTrim() {
     auto evicted = resources.trim(64, 5);
     assert(evicted.size() == 1 && evicted[0] == stream);
     assert(resources.residentBytes() == 64);
+}
+
+static void testSnapshotMaterialLeases() {
+    MaterialCache cache;
+    MaterialKey key;
+    key.shaderVariant = 77;
+    MaterialHandle handle = cache.intern(key, 1);
+    assert(handle);
+    {
+        MaterialLease lease = cache.retain(handle);
+        assert(lease && lease.handle() == handle);
+        assert(!cache.erase(handle));
+        assert(cache.evictUnused(100, 1) == 0);
+        MaterialInfo info;
+        assert(cache.get(handle, info));
+    }
+    assert(cache.erase(handle));
 }
 
 static void testMaterialCacheGenerations() {
@@ -77,7 +111,9 @@ static void testMaterialCacheGenerations() {
 
 int main() {
     testResourceHandlesAndBudget();
+    testSnapshotResourceLeases();
     testPinnedResourcesAndTrim();
+    testSnapshotMaterialLeases();
     testMaterialCacheGenerations();
     std::cout << "RenderResourceTests OK\n";
 }
