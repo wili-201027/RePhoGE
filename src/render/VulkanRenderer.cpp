@@ -2148,8 +2148,8 @@ struct VulkanRenderer::Impl {
     std::vector<DepthTarget> depthTargets;
     std::vector<ColorTarget> sceneColorTargets;
     std::vector<ColorTarget> sceneVelocityTargets;
-    std::unique_ptr<VulkanPostFxExecutor> postFxExecutor;
     rpge::render::VulkanResourceCatalog resourceCatalog;
+    std::unique_ptr<VulkanPostFxExecutor> postFxExecutor;
     VulkanTaauPass taauPass;
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkFramebuffer> fxaaFramebuffers;
