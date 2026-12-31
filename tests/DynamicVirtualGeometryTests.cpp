@@ -32,6 +32,8 @@ int main(){
     rpge::render::DynamicMeshSelection selection;
     assert(cache.select(source,view,0,selection));
     assert(selection.sourceIndices.size()>=3);
+    assert(selection.selectionRevision!=0);
+    assert(cache.stats().selectedTriangles==selection.stats.triangles);
     std::vector<Vec3> positions;std::vector<std::uint32_t> indices;
     assert(cache.expandWorld(source,selection,positions,indices));
     assert(positions.size()==4&&indices.size()==selection.sourceIndices.size());
