@@ -518,11 +518,19 @@ bool VulkanResourceCatalog::markMaterialUsed(
     const auto found = impl_->materialRecords.find(handleKey(material));
     if (found == impl_->materialRecords.end() || found->second.retiring)
         return false;
-    found->second.lastUsedSerial =
-        std::max(found->second.lastUsedSerial, frameSerial);
-    return impl_->materials.touch(material, frameSerial);
+    Impl::MaterialRecord& record = found->second;
+    record.lastUsedSerial = std::max(record.lastUsedSerial, frameSerial);
+    if (!impl_->materials.touch(material, frameSerial)) return false;
+    for (ResourceHandle texture : record.key.textures) {
+        const auto resource = impl_->resourceRecords.find(handleKey(texture));
+        if (resource == impl_->resourceRecords.end() || resource->second.retiring)
+            return false;
+        resource->second.lastUsedSerial =
+            std::max(resource->second.lastUsedSerial, frameSerial);
+        impl_->resources.markUsed(texture, frameSerial);
+    }
+    return true;
 }
-
 bool VulkanResourceCatalog::retireMaterial(
     MaterialHandle material,
     std::uint64_t safeAfterSerial) noexcept {
@@ -587,6 +595,18 @@ void VulkanResourceCatalog::collect(std::uint64_t completedSerial) noexcept {
         Impl::ResourceRecord& resource = it->second;
         if (!resource.retiring ||
             resource.retireAfterSerial > completedSerial) {
+            ++it;
+            continue;
+        }
+        const bool descriptorStillReferencesResource = std::any_of(
+            impl_->materialRecords.begin(), impl_->materialRecords.end(),
+            [&resource](const auto& pair) {
+                const auto& textures = pair.second.key.textures;
+                return std::find(
+                    textures.begin(), textures.end(), resource.handle) !=
+                    textures.end();
+            });
+        if (descriptorStillReferencesResource) {
             ++it;
             continue;
         }
