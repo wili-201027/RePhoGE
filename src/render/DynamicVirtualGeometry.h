@@ -41,6 +41,7 @@ struct DynamicGeometryStats {
 class DynamicVirtualGeometry {
     struct Entry {
         std::uint64_t revision=0;
+        std::shared_ptr<const RenderGeometrySnapshot> geometry;
         vgeo::VirtualMesh mesh;
         vgeo::BuildOptions options;
         bool valid=false;
@@ -72,7 +73,9 @@ public:
         mesh.build(converted,source.geometry->indices,options);
         if(mesh.clusters().empty())return false;
         entry.mesh=std::move(mesh);
+        entry.geometry=source.geometry;
         entry.revision=source.geometryRevision;
+        ++rebuiltMeshes_;
         entry.options=options;
         entry.valid=true;
         entry.lastSelectionKey=0;
@@ -85,6 +88,7 @@ public:
         auto found=entries_.find(source.stableId);
         if(!source.geometry || found==entries_.end()||!found->second.valid||
            found->second.revision!=source.geometryRevision ||
+           found->second.geometry.get()!=source.geometry.get() ||
            source.geometry->revision!=source.geometryRevision)return false;
         Entry& entry=found->second;
         const std::uint64_t key=selectionKey(view,triangleBudget);
@@ -109,6 +113,7 @@ public:
         auto found=entries_.find(source.stableId);
         if(!selection.valid||!source.geometry||found==entries_.end()||
            !found->second.valid||found->second.revision!=source.geometryRevision||
+           found->second.geometry.get()!=source.geometry.get()||
            selection.stableId!=source.stableId||
            selection.geometryRevision!=source.geometryRevision||
            selection.sourceIndices.size()%3!=0)return false;
@@ -141,6 +146,7 @@ public:
     std::size_t size()const noexcept{return entries_.size();}
     DynamicGeometryStats stats()const noexcept{
         DynamicGeometryStats result;result.cachedMeshes=entries_.size();
+        result.rebuiltMeshes=rebuiltMeshes_;
         for(const auto& item:entries_)if(item.second.valid)
             result.sourceTriangles+=item.second.mesh.sourceTriangleCount();
         return result;
@@ -166,6 +172,7 @@ private:
         h=mix(h,view.useFrustum?1:0);h=mix(h,budget);return h;
     }
     std::unordered_map<std::uint64_t,Entry> entries_;
+    std::size_t rebuiltMeshes_=0;
 };
 
 } // namespace rpge::render
