@@ -454,6 +454,11 @@ void Scene::rebuildEditorSceneView() {
             prop.primitive = DynamicPrimitive::Mesh;
             buildEditorShapeMesh(object.type, prop.meshVertices, prop.meshIndices);
             prop.geometryRevision = editorWorldRevision_ + 1;
+            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+            geometry->revision = prop.geometryRevision;
+            geometry->vertices = prop.meshVertices;
+            geometry->indices = prop.meshIndices;
+            prop.geometrySnapshot = std::move(geometry);
         }
         prop.orientation = Quat::fromAxisAngle(
             Vec3(0.0, 1.0, 0.0),
@@ -475,6 +480,28 @@ void Scene::rebuildEditorSceneView() {
         movingProps_.push_back(std::move(prop));
     }
     editorWorldRevision_ = revision;
+}
+
+bool Scene::setMovingPropGeometry(
+    std::uint64_t stableId,
+    std::vector<Vec3> vertices,
+    std::vector<std::uint32_t> indices) {
+    if (stableId == 0 || indices.size() % 3 != 0) return false;
+    for (std::uint32_t index : indices)
+        if (index >= vertices.size()) return false;
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        prop.meshVertices = std::move(vertices);
+        prop.meshIndices = std::move(indices);
+        ++prop.geometryRevision;
+        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+        geometry->revision = prop.geometryRevision;
+        geometry->vertices = prop.meshVertices;
+        geometry->indices = prop.meshIndices;
+        prop.geometrySnapshot = std::move(geometry);
+        return true;
+    }
+    return false;
 }
 
 void Scene::cycleChamberFog() {
@@ -523,9 +550,15 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
         copy.stableId = prop.stableId;
         copy.primitive = static_cast<std::uint8_t>(prop.primitive);
         copy.orientation = prop.orientation;
-        copy.meshVertices = prop.meshVertices;
-        copy.meshIndices = prop.meshIndices;
         copy.geometryRevision = prop.geometryRevision;
+        copy.geometry = prop.geometrySnapshot;
+        if (!copy.geometry && (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
+            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+            geometry->revision = prop.geometryRevision;
+            geometry->vertices = prop.meshVertices;
+            geometry->indices = prop.meshIndices;
+            copy.geometry = std::move(geometry);
+        }
         copy.center = prop.center;
         copy.size = prop.size;
         copy.color = prop.color;
