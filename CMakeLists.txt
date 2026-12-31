@@ -237,6 +237,10 @@ if(BUILD_TESTING)
     target_include_directories(SpatialCollisionWorldTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME SpatialCollisionWorldTests COMMAND SpatialCollisionWorldTests)
 
+    add_executable(GpuInstanceTransformsTests tests/GpuInstanceTransformsTests.cpp)
+    target_include_directories(GpuInstanceTransformsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME GpuInstanceTransformsTests COMMAND GpuInstanceTransformsTests)
+
     add_executable(DynamicVirtualGeometryTests
         tests/DynamicVirtualGeometryTests.cpp
         src/render/VirtualGeometry.cpp
