@@ -84,6 +84,11 @@ static void testAliasedResourceDependency() {
     assert(batch.aliasTransitionCount == 1);
     assert(batch.memoryBarrier.srcAccessMask != 0);
     assert(batch.memoryBarrier.dstAccessMask != 0);
+    assert(batch.sourceStages == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    assert(batch.destinationStages == VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+    assert(batch.memoryBarrier.srcAccessMask == VK_ACCESS_MEMORY_WRITE_BIT);
+    assert(batch.memoryBarrier.dstAccessMask ==
+           (VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT));
 }
 
 static void testCrossQueueRequiresSubmissionSynchronization() {
