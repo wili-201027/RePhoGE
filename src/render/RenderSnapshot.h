@@ -1,6 +1,7 @@
 #pragma once
 
 #include "render/RenderResourceManager.h"
+#include "modules/particles/ParticleGpuLayout.h"
 
 #include <array>
 #include <condition_variable>
@@ -30,6 +31,11 @@ struct RenderInstanceSnapshot {
     std::uint32_t flags = 0;
 };
 
+struct RenderMotionPointSnapshot {
+    std::uint64_t stableId = 0;
+    std::array<double, 3> position{};
+};
+
 struct RenderLightSnapshot {
     std::array<float, 4> positionAndRadius{};
     std::array<float, 4> colorAndIntensity{};
@@ -48,6 +54,15 @@ struct RenderSnapshot {
     std::vector<RenderInstanceSnapshot> instances;
     std::vector<RenderLightSnapshot> lights;
     std::vector<ResourceHandle> retainedResources;
+    std::array<double, 3> cameraPosition{};
+    std::array<double, 3> cameraForward{};
+    std::array<double, 3> cameraRight{};
+    std::array<double, 3> cameraUp{};
+    std::vector<RenderMotionPointSnapshot> movingObjects;
+    std::vector<RenderMotionPointSnapshot> movingLights;
+    particles::GpuEmitParams particleEmit{};
+    particles::GpuUpdateParams particleUpdate{};
+    bool hasParticleInput = false;
 
     bool valid() const noexcept {
         if (frameId == 0) return false;
