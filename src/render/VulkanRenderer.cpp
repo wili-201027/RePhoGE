@@ -5159,7 +5159,8 @@ struct VulkanRenderer::Impl {
         const auto createBuffer = [&](VkDeviceSize size,
                                       VkBufferUsageFlags usage,
                                       VkMemoryPropertyFlags memoryFlags,
-                                      Buffer& output) {
+                                      Buffer& output,
+                                      const std::string& catalogKey) {
             VkBufferCreateInfo info{};
             info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
             info.size = size;
@@ -5180,6 +5181,13 @@ struct VulkanRenderer::Impl {
                         "vkAllocateMemory(GPU culling)");
                 checkVk(vkBindBufferMemory(device, output.handle, output.memory, 0),
                         "vkBindBufferMemory(GPU culling)");
+                if (!catalogKey.empty()) {
+                    output.catalogResource = resourceCatalog.adoptBuffer(
+                        catalogKey,
+                        output.handle,
+                        output.memory,
+                        static_cast<std::uint64_t>(requirements.size));
+                }
             } catch (...) {
                 if (output.memory) vkFreeMemory(device, output.memory, nullptr);
                 vkDestroyBuffer(device, output.handle, nullptr);
@@ -5193,7 +5201,7 @@ struct VulkanRenderer::Impl {
                 inputBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
                     VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                gpuCullInput);
+                gpuCullInput, "gpu-culling/sections");
             void* mapped = nullptr;
             checkVk(vkMapMemory(device, gpuCullInput.memory, 0, inputBytes, 0, &mapped),
                     "vkMapMemory(GPU culling inputs)");
@@ -5206,7 +5214,9 @@ struct VulkanRenderer::Impl {
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
                         VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                    frame.commands);
+                    frame.commands,
+                    "gpu-culling/commands/frame/" +
+                        std::to_string(&frame - gpuCullFrames.data()));
             }
 
             std::array<VkDescriptorSetLayoutBinding, 2> bindings{};
@@ -5320,6 +5330,9 @@ struct VulkanRenderer::Impl {
             frame.descriptorSet = VK_NULL_HANDLE;
         }
         destroyBuffer(gpuCullInput);
+        // Failed/disabled initialization has no submitted GPU users for these
+        // allocations. Reclaim their catalog records immediately.
+        resourceCatalog.collect(completedGpuSerial);
         if (gpuCullPipeline) {
             vkDestroyPipeline(device, gpuCullPipeline, nullptr);
             gpuCullPipeline = VK_NULL_HANDLE;
