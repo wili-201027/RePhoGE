@@ -44,6 +44,7 @@ enum class RenderDebugView : std::uint32_t {
 enum class DynamicPrimitive : std::uint8_t { Box, Sphere, Cylinder, Cone, Triangle, Polygon, Mesh };
 struct MovingTestProp {
     std::uint64_t stableId = 0;
+    std::uint64_t instanceRevision = 1;
     DynamicPrimitive primitive = DynamicPrimitive::Box;
     Quat orientation;
     std::vector<Vec3> meshVertices;
@@ -102,6 +103,8 @@ public:
             if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
                 ++prop.geometryRevision;
                 prop.geometrySnapshot.reset();
+            }
+            ++prop.instanceRevision;
             }
         }
         return movingProps_;
