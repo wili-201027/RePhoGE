@@ -143,6 +143,7 @@ struct RenderSnapshot {
     Quat cameraRotation;
     std::vector<std::string> hudLines;
     std::string zoneName;
+    std::string debugViewName;
     bool helpVisible = false;
     std::vector<anim::SkinVertex> skinningVertices;
     std::vector<anim::SkinMatrix> skinningPalette;
