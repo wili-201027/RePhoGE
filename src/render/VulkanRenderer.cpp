@@ -5640,7 +5640,6 @@ struct VulkanRenderer::Impl {
     }
 
     void updateOverlay(
-        const Scene& scene,
         const rpge::render::RenderSnapshot& snapshot,
         int fps,
         std::size_t frameIndex) {
@@ -7651,7 +7650,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(snapshot, currentFrame);
         refreshEnvironment(snapshot);
         updateLightingBuffer(snapshot, currentFrame);
-        updateOverlay(scene, snapshot, fps, currentFrame);
+        updateOverlay(snapshot, fps, currentFrame);
         if (snapshot.hasParticleInput) {
             pendingParticleEmit = snapshot.particleEmit;
             pendingParticleUpdate = snapshot.particleUpdate;
