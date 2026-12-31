@@ -25,8 +25,8 @@ int main() {
     const MaterialHandle layoutMaterial = cache.intern(differentLayout, 1);
     const MaterialHandle samplerMaterial = cache.intern(differentSampler, 1);
     assert(baseMaterial && layoutMaterial && samplerMaterial);
-    assert(baseMaterial != layoutMaterial);
-    assert(layoutMaterial != samplerMaterial);
+    assert(!(baseMaterial == layoutMaterial));
+    assert(!(layoutMaterial == samplerMaterial));
     assert(cache.intern(differentLayout, 2) == layoutMaterial);
 
     VulkanResourceCatalog catalog;
