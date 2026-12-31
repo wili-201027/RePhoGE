@@ -1105,17 +1105,6 @@ struct VulkanPostFxExecutor::Impl {
         std::uint32_t timestampBase,
         std::uint64_t frameSerial) const {
         for (std::size_t passIndex = 0; passIndex < passes.size(); ++passIndex) {
-            if (config.resourceCatalog &&
-                passIndex < passes.size() &&
-                pass.descriptorMaterials.size() == pass.descriptorSets.size()) {
-                const std::size_t variants =
-                    pass.desc.name == "crop_taau" ? 2u : 1u;
-                const std::size_t descriptorIndex =
-                    (imageIndex * config.frameCount + frameIndex) * variants +
-                    (variants == 2 ? historyIndex : 0u);
-                config.resourceCatalog->markMaterialUsed(
-                    pass.descriptorMaterials[descriptorIndex], frameSerial);
-            }
             const Pass& pass = passes[passIndex];
             if (config.resourceCatalog &&
                 pass.descriptorMaterials.size() == pass.descriptorSets.size()) {
@@ -1125,7 +1114,7 @@ struct VulkanPostFxExecutor::Impl {
                     (imageIndex * config.frameCount + frameIndex) * variants +
                     (variants == 2 ? historyIndex : 0u);
                 config.resourceCatalog->markMaterialUsed(
-                    pass.descriptorMaterials[descriptorIndex], frameSerial);
+                    pass.descriptorMaterials.at(descriptorIndex), frameSerial);
             }
             rpge::render::recordVulkanGraphBarrierBatch(
                 commandBuffer, barriersBeforePass[passIndex]);
@@ -1153,7 +1142,7 @@ struct VulkanPostFxExecutor::Impl {
             VkRenderPassBeginInfo renderBegin = {};
             renderBegin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
             renderBegin.renderPass = config.renderPass;
-            renderBegin.framebuffer = pass.framebuffers[frameIndex];
+            renderBegin.framebuffer = pass.framebuffers.at(frameIndex);
             renderBegin.renderArea.extent = output->second.extent;
             vkCmdBeginRenderPass(
                 commandBuffer, &renderBegin, VK_SUBPASS_CONTENTS_INLINE);
@@ -1175,7 +1164,7 @@ struct VulkanPostFxExecutor::Impl {
                 (imageIndex * config.frameCount + frameIndex) * variants +
                 (variants == 2 ? historyIndex : 0u);
             const VkDescriptorSet descriptorSet =
-                pass.descriptorSets[descriptorIndex];
+                pass.descriptorSets.at(descriptorIndex);
             vkCmdBindDescriptorSets(
                 commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS,
                 pass.pipelineLayout, 0, 1, &descriptorSet, 0, nullptr);
