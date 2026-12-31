@@ -57,6 +57,9 @@ struct VulkanPostFxExecutor::Impl {
     struct LogicalTarget {
         VkExtent2D extent = {};
         std::size_t physicalIndex = 0;
+        // In catalog mode each logical alias has a distinct VkImage/VkImageView
+        // while images in the same graph slot share one VkDeviceMemory.
+        std::vector<ColorTarget> frames;
     };
 
     struct PhysicalTarget {
@@ -526,17 +529,82 @@ struct VulkanPostFxExecutor::Impl {
             }
         }
 
-        for (PhysicalTarget& target : physicalTargets) {
-            target.frames.resize(config.frameCount);
+        std::vector<std::vector<std::string>> slotTargets(
+            physicalTargets.size());
+        for (const auto& target : targetIndices) {
+            const LogicalTarget& logical = targets.at(target.first);
+            slotTargets[logical.physicalIndex].push_back(target.first);
+        }
+
+        for (std::size_t slotIndex = 0;
+             slotIndex < physicalTargets.size();
+             ++slotIndex) {
+            PhysicalTarget& physical = physicalTargets[slotIndex];
+            const auto& names = slotTargets[slotIndex];
+            if (names.empty()) continue;
             for (std::size_t frameIndex = 0;
                  frameIndex < config.frameCount;
                  ++frameIndex) {
-                ColorTarget& frame = target.frames[frameIndex];
-                createColorTarget(
-                    frame,
-                    target.extent,
-                    "postfx/" + target.label + "/frame/" +
-                        std::to_string(frameIndex));
+                if (config.resourceCatalog && names.size() > 1) {
+                    std::vector<rpge::render::VulkanImageAliasDesc> aliasImages;
+                    aliasImages.reserve(names.size());
+                    for (const std::string& name : names) {
+                        const LogicalTarget& logical = targets.at(name);
+                        rpge::render::VulkanImageAliasDesc desc;
+                        desc.key = "postfx/" + name + "/frame/" +
+                            std::to_string(frameIndex);
+                        desc.extent = logical.extent;
+                        desc.format = config.colorFormat;
+                        desc.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                            VK_IMAGE_USAGE_SAMPLED_BIT;
+                        desc.aspect = VK_IMAGE_ASPECT_COLOR_BIT;
+                        aliasImages.push_back(std::move(desc));
+                    }
+                    const std::string allocationKey =
+                        "postfx/alias-slot/" + std::to_string(slotIndex) +
+                        "/frame/" + std::to_string(frameIndex);
+                    const auto handles =
+                        config.resourceCatalog->createAliasedImages(
+                            allocationKey, aliasImages, 0);
+                    if (handles.size() != names.size()) {
+                        throw std::runtime_error(
+                            "Vulkan resource catalog could not allocate aliased "
+                            "postprocess slot " + std::to_string(slotIndex));
+                    }
+                    for (std::size_t aliasIndex = 0;
+                         aliasIndex < names.size();
+                         ++aliasIndex) {
+                        LogicalTarget& logical = targets.at(names[aliasIndex]);
+                        if (logical.frames.size() < config.frameCount)
+                            logical.frames.resize(config.frameCount);
+                        ColorTarget& frame = logical.frames[frameIndex];
+                        frame.resource = handles[aliasIndex];
+                        frame.image = config.resourceCatalog->image(frame.resource);
+                        frame.view = config.resourceCatalog->imageView(frame.resource);
+                        rememberResource(frame.resource);
+                        if (frame.image == VK_NULL_HANDLE ||
+                            frame.view == VK_NULL_HANDLE) {
+                            throw std::runtime_error(
+                                "Catalog returned an incomplete aliased postprocess image");
+                        }
+                    }
+                } else if (config.resourceCatalog) {
+                    const std::string& name = names.front();
+                    LogicalTarget& logical = targets.at(name);
+                    logical.frames.resize(config.frameCount);
+                    createColorTarget(
+                        logical.frames[frameIndex],
+                        logical.extent,
+                        "postfx/" + name + "/frame/" +
+                            std::to_string(frameIndex));
+                } else {
+                    physical.frames.resize(config.frameCount);
+                    createColorTarget(
+                        physical.frames[frameIndex],
+                        physical.extent,
+                        "postfx/" + physical.label + "/frame/" +
+                            std::to_string(frameIndex));
+                }
             }
         }
     }
@@ -565,8 +633,11 @@ struct VulkanPostFxExecutor::Impl {
             throw std::runtime_error(
                 "Unknown postprocess input resource: " + name);
         }
+        if (config.resourceCatalog) {
+            return target->second.frames.at(frameIndex).view;
+        }
         return physicalTargets[target->second.physicalIndex]
-            .frames[frameIndex].view;
+            .frames.at(frameIndex).view;
     }
 
     VkShaderModule createShaderModule(const std::string& path) const {
@@ -772,8 +843,10 @@ struct VulkanPostFxExecutor::Impl {
                     framebufferInfo.renderPass = config.renderPass;
                     framebufferInfo.attachmentCount = 1;
                     framebufferInfo.pAttachments =
-                        &physicalTargets[output->second.physicalIndex]
-                             .frames[frameIndex].view;
+                        config.resourceCatalog
+                            ? &output->second.frames.at(frameIndex).view
+                            : &physicalTargets[output->second.physicalIndex]
+                                  .frames.at(frameIndex).view;
                     framebufferInfo.width = output->second.extent.width;
                     framebufferInfo.height = output->second.extent.height;
                     framebufferInfo.layers = 1;
@@ -963,8 +1036,10 @@ struct VulkanPostFxExecutor::Impl {
                  frameIndex < config.frameCount;
                  ++frameIndex) {
                 const VkImageView sourceViews[SOURCES_PER_IMAGE] = {
-                    physicalTargets[postColor->second.physicalIndex]
-                        .frames[frameIndex].view,
+                    config.resourceCatalog
+                        ? postColor->second.frames.at(frameIndex).view
+                        : physicalTargets[postColor->second.physicalIndex]
+                              .frames.at(frameIndex).view,
                     config.taauHistoryViews[0],
                     config.taauHistoryViews[1]
                 };
@@ -1098,6 +1173,20 @@ struct VulkanPostFxExecutor::Impl {
                 }
                 target = {};
             }
+        }
+        for (auto& targetPair : targets) {
+            for (ColorTarget& target : targetPair.second.frames) {
+                if (!target.resource) {
+                    if (target.view != VK_NULL_HANDLE)
+                        vkDestroyImageView(config.device, target.view, nullptr);
+                    if (target.image != VK_NULL_HANDLE)
+                        vkDestroyImage(config.device, target.image, nullptr);
+                    if (target.memory != VK_NULL_HANDLE)
+                        vkFreeMemory(config.device, target.memory, nullptr);
+                }
+                target = {};
+            }
+            targetPair.second.frames.clear();
         }
         targets.clear();
         physicalTargets.clear();
