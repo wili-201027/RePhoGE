@@ -12,6 +12,7 @@
 #include "render/VulkanSkinningExecutor.h"
 #include "render/VulkanRendererTypes.h"
 #include "render/RenderExecutionPolicy.h"
+#include "render/VulkanResourceCatalog.h"
 #include "render/AdaptiveRenderQuality.h"
 #include "core/WorkerPool.h"
 #include "scenes/Scene.h"
@@ -2148,6 +2149,7 @@ struct VulkanRenderer::Impl {
     std::vector<ColorTarget> sceneColorTargets;
     std::vector<ColorTarget> sceneVelocityTargets;
     std::unique_ptr<VulkanPostFxExecutor> postFxExecutor;
+    rpge::render::VulkanResourceCatalog resourceCatalog;
     VulkanTaauPass taauPass;
     std::vector<VkFramebuffer> framebuffers;
     std::vector<VkFramebuffer> fxaaFramebuffers;
@@ -2320,6 +2322,7 @@ struct VulkanRenderer::Impl {
             std::cerr << "[CPU workers] Pool already initialized; keeping its existing worker count.\n";
         }
         createDevice();
+        resourceCatalog.initialize(physicalDevice, device);
         createCommandPool();
         createIblComputeResources();
         particleExecutor.initialize(
@@ -2377,6 +2380,8 @@ struct VulkanRenderer::Impl {
             }
 
             destroySwapchainResources();
+            resourceCatalog.collect(std::numeric_limits<std::uint64_t>::max());
+            resourceCatalog.shutdown();
             particleExecutor.destroy();
             skinningExecutor.destroy();
             destroyGpuCullResources();
@@ -5862,6 +5867,7 @@ struct VulkanRenderer::Impl {
         config.fxaaDescriptorSetLayout = fxaaDescriptorSetLayout;
         config.swapchainImageCount = swapchainImages.size();
         config.frameCount = MAX_FRAMES_IN_FLIGHT;
+        config.resourceCatalog = &resourceCatalog;
         for (std::size_t i = 0; i < VulkanTaauPass::HISTORY_COUNT; ++i) {
             config.taauHistoryViews[i] = taauPass.historyView(i);
         }
@@ -6459,6 +6465,7 @@ struct VulkanRenderer::Impl {
         destroyWidgetSurfaceResources();
         destroyCaptureBuffer(); capturedFrameBytes.clear(); capturedFrameWidth=capturedFrameHeight=0; captureRequested=false;
         postFxExecutor.reset();
+        resourceCatalog.collect(std::numeric_limits<std::uint64_t>::max());
         taauPass.destroy();
         particleExecutor.destroyRenderResources();
         skinningExecutor.destroyRenderResources();
