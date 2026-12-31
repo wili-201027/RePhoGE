@@ -426,6 +426,7 @@ std::vector<ResourceHandle> VulkanResourceCatalog::createAliasedImages(
                     [&desc](const VulkanImageAliasDesc& prior) {
                         return prior.key == desc.key;
                     }) != images.begin() + static_cast<std::ptrdiff_t>(i)) {
+                rollback();
                 return {};
             }
 
