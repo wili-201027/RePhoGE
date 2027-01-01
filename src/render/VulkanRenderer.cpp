@@ -1341,6 +1341,38 @@ struct SurfaceVertexKeyHash {
     }
 };
 
+struct DynamicGpuMeshKey {
+    std::uintptr_t geometryIdentity = 0;
+    std::uint64_t geometryRevision = 0;
+    std::uint64_t detailRevision = 0;
+
+    friend bool operator==(const DynamicGpuMeshKey& a,
+                           const DynamicGpuMeshKey& b) noexcept {
+        return a.geometryIdentity == b.geometryIdentity &&
+               a.geometryRevision == b.geometryRevision &&
+               a.detailRevision == b.detailRevision;
+    }
+};
+
+struct DynamicGpuMeshKeyHash {
+    std::size_t operator()(const DynamicGpuMeshKey& key) const noexcept {
+        std::uint64_t hash = 0xD1A6C0DE9B137A51ull;
+        const auto mix = [&hash](std::uint64_t value) {
+            value ^= value >> 30;
+            value *= 0xBF58476D1CE4E5B9ull;
+            value ^= value >> 27;
+            value *= 0x94D049BB133111EBull;
+            value ^= value >> 31;
+            hash ^= value + 0x9E3779B97F4A7C15ull +
+                (hash << 6) + (hash >> 2);
+        };
+        mix(static_cast<std::uint64_t>(key.geometryIdentity));
+        mix(key.geometryRevision);
+        mix(key.detailRevision);
+        return static_cast<std::size_t>(hash);
+    }
+};
+
 struct SurfaceLightingState {
     TFFSELSystem system;
     LightingContext context;
@@ -2371,6 +2403,28 @@ struct VulkanRenderer::Impl {
     std::array<Buffer, 4> builtinInstancedVertexBuffers{};
     std::array<Buffer, 4> builtinInstancedIndexBuffers{};
     std::array<std::uint32_t, 4> builtinInstancedIndexCounts{};
+
+    struct DynamicGpuMeshEntry {
+        Buffer vertices;
+        Buffer indices;
+        std::uint32_t indexCount = 0;
+        std::size_t residentBytes = 0;
+        std::uint64_t lastUsedSerial = 0;
+        std::uint64_t preparedFrame = 0;
+        std::shared_ptr<const rpge::render::RenderGeometrySnapshot> geometryLease;
+        std::vector<std::uint32_t> selectedIndices;
+    };
+    std::unordered_map<DynamicGpuMeshKey, DynamicGpuMeshEntry,
+                       DynamicGpuMeshKeyHash> dynamicGpuMeshCache;
+    std::unordered_map<std::uint64_t, std::uint64_t>
+        preparedDynamicMeshSelectionRevisions;
+    std::unordered_set<std::uint64_t> gpuInstancedDynamicMeshIds;
+    std::size_t dynamicGpuMeshCacheBytes = 0;
+    std::size_t dynamicGpuMeshCacheBudgetBytes = 256u * 1024u * 1024u;
+    std::uint64_t dynamicGpuMeshCacheHits = 0;
+    std::uint64_t dynamicGpuMeshCacheMisses = 0;
+    std::uint64_t dynamicGpuMeshCacheEvictions = 0;
+
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
