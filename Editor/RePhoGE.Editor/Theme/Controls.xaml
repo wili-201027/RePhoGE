@@ -271,6 +271,15 @@
         <Setter Property="SelectionBrush" Value="{StaticResource AccentBrush}" />
     </Style>
 
+    <Style x:Key="AccentSlider" TargetType="Slider">
+        <Setter Property="Foreground" Value="{StaticResource AccentBrush}" />
+        <Setter Property="Background" Value="{StaticResource PanelRaisedBrush}" />
+        <Setter Property="Height" Value="22" />
+        <Setter Property="Margin" Value="0,1" />
+        <Setter Property="Focusable" Value="True" />
+        <Setter Property="IsMoveToPointEnabled" Value="True" />
+    </Style>
+
     <Style x:Key="CodeEditorTextBox" TargetType="TextBox" BasedOn="{StaticResource DarkTextBox}">
         <Setter Property="Background" Value="#0B0E14" />
         <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
