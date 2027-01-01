@@ -806,6 +806,11 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
                 if (prop.instanceRevision == 0) ++prop.instanceRevision;
                 prop.geometryContentFingerprint = geometryFingerprint;
                 prop.geometrySnapshot.reset();
+                // Geometry revision is also part of the compact render-state
+                // fingerprint. Synchronize it here so one mesh edit advances
+                // instanceRevision exactly once during snapshot publication.
+                prop.renderStateFingerprint = renderPropFingerprint(prop);
+                prop.hasRenderStateFingerprint = true;
             }
         }
 
