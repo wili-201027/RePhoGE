@@ -114,8 +114,21 @@ public:
         }
         return movingProps_;
     }
+    // Versioned API: does not expose a mutable reference, so render snapshots
+    // can trust revisions and avoid rescanning large mesh payloads every frame.
+    std::uint64_t addMovingProp(MovingTestProp prop);
+    bool setMovingPropTransform(
+        std::uint64_t stableId, const Vec3& center, const Vec3& size,
+        const Quat& orientation);
+    bool setMovingPropAppearance(
+        std::uint64_t stableId, const std::array<float, 3>& color,
+        const SurfaceMaterial& surfaceMaterial, std::string material = {});
+    bool setMovingPropRoom(std::uint64_t stableId, int room);
+
     bool setMovingPropGeometry(std::uint64_t stableId,
         std::vector<Vec3> vertices, std::vector<std::uint32_t> indices);
+    // Legacy compatibility API; returning a reference requires content
+    // fingerprinting because callers may keep and mutate it later.
     MovingTestProp& spawnMovingProp(MovingTestProp prop) {
         if (prop.stableId == 0) prop.stableId = nextStablePropId_++;
         // Returning a mutable reference is a compatibility API. Track the
