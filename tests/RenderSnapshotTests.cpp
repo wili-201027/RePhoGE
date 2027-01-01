@@ -73,10 +73,11 @@ int main() {
     prop.material = "Materials/Test.rephoge.mat";
     dynamicSource.props.push_back(prop);
     RenderSnapshot dynamicCopy = dynamicSource;
-    dynamicSource.props[0].meshVertices[0].x = -100.0;
     dynamicSource.props[0].material = "mutated";
-    assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
+    assert(dynamicCopy.props[0].meshVertices()[0].x == 1.0);
     assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
+    // Immutable mesh payloads are intentionally shared between snapshots.
+    assert(dynamicCopy.props[0].geometry == dynamicSource.props[0].geometry);
 
     Scene geometryScene;
     MovingTestProp geometryProp;
