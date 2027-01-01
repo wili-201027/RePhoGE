@@ -7,6 +7,14 @@
 
 namespace rpge::render {
 
+namespace {
+float instanceHashUnit(float x, float y, float z) noexcept {
+    const float value =
+        std::sin(x * 127.1f + y * 311.7f + z * 74.7f) * 43758.5453f;
+    return value - std::floor(value);
+}
+}
+
 GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
     const RenderPropSnapshot& prop, std::uint64_t sourceOrder) {
     GpuInstanceBatchKey key;
@@ -173,7 +181,15 @@ void GpuInstanceBatcher::build(
         // MeshBuilder's neutral template defaults are roughness=0.82,
         // metallic=0 and AO=1.0. Store deltas because the shader adds the
         // instance data to template attributes.
-        record.pbrProperties[0] = static_cast<float>(prop.surfaceMaterial.roughness) - 0.82f;
+        const float roughnessVariation = 0.72f + 0.28f * instanceHashUnit(
+            static_cast<float>(prop.center.x),
+            static_cast<float>(prop.center.y),
+            static_cast<float>(prop.center.z));
+        const float targetRoughness = std::clamp(
+            static_cast<float>(prop.surfaceMaterial.roughness) *
+                roughnessVariation,
+            0.045f, 1.0f);
+        record.pbrProperties[0] = targetRoughness - 0.82f;
         record.pbrProperties[1] = static_cast<float>(prop.surfaceMaterial.metallic);
         record.pbrProperties[2] = static_cast<float>(prop.surfaceMaterial.ambientOcclusion) - 1.0f;
         record.surfaceEffects[0] = static_cast<float>(prop.surfaceMaterial.heightScale);
