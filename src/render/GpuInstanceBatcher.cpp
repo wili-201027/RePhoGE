@@ -165,7 +165,7 @@ void GpuInstanceBatcher::build(
         record.pbrProperties[1] = static_cast<float>(prop.surfaceMaterial.metallic);
         record.pbrProperties[2] = static_cast<float>(prop.surfaceMaterial.ambientOcclusion) - 1.0f;
         record.surfaceEffects[0] = static_cast<float>(prop.surfaceMaterial.heightScale);
-        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity);
+        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity) - 1.0f;
         record.surfaceEffects[2] = static_cast<float>(prop.surfaceMaterial.transmission);
         record.surfaceEffects[3] = prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
         pending_.push_back(std::move(item));
