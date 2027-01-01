@@ -5970,7 +5970,7 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    dynamicBuckets, surfaceLighting, static_cast<int>(room), true,
+                    dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), true,
                     objectMotion, dynamicGeometry, meshTemplateCache,
                     dynamicView, DynamicTriangleBudget);
             updateVertexBuffer(
