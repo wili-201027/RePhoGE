@@ -120,31 +120,46 @@ void GpuInstanceBatcher::build(
             continue;
         }
 
-        InstanceTransform transform;
-        transform.position = prop.center;
-        transform.orientation = prop.orientation;
-        transform.scale = prop.size;
-        switch (prop.primitive) {
-        case 1: { // Sphere: previous renderer uses a uniform max-dimension radius.
-            const double diameter = std::max({
-                std::abs(prop.size.x), std::abs(prop.size.y),
-                std::abs(prop.size.z)});
-            transform.scale = Vec3(diameter, diameter, diameter);
-            transform.orientation = Quat::identity();
-            break;
+        InstanceMatrix current{};
+        auto cachedTransform = transformCache_.find(prop.stableId);
+        if (cachedTransform != transformCache_.end() &&
+            cachedTransform->second.revision == prop.instanceRevision) {
+            current = cachedTransform->second.worldFromLocal;
+            cachedTransform->second.lastSeenFrame = snapshot.frameId;
+            ++output.stats.transformCacheHits;
+        } else {
+            InstanceTransform transform;
+            transform.position = prop.center;
+            transform.orientation = prop.orientation;
+            transform.scale = prop.size;
+            switch (prop.primitive) {
+            case 1: { // Sphere: previous renderer uses a uniform max-dimension radius.
+                const double diameter = std::max({
+                    std::abs(prop.size.x), std::abs(prop.size.y),
+                    std::abs(prop.size.z)});
+                transform.scale = Vec3(diameter, diameter, diameter);
+                transform.orientation = Quat::identity();
+                break;
+            }
+            case 2: // Cylinder
+            case 3: { // Cone
+                const double radial = std::max(
+                    std::abs(prop.size.x), std::abs(prop.size.z));
+                transform.scale = Vec3(radial, std::abs(prop.size.y), radial);
+                transform.orientation = Quat::identity();
+                break;
+            }
+            default:
+                break;
+            }
+            current = makeInstanceMatrix(transform);
+            CachedTransform entry;
+            entry.revision = prop.instanceRevision;
+            entry.lastSeenFrame = snapshot.frameId;
+            entry.worldFromLocal = current;
+            transformCache_[prop.stableId] = entry;
+            ++output.stats.transformRebuilds;
         }
-        case 2: // Cylinder
-        case 3: { // Cone
-            const double radial = std::max(
-                std::abs(prop.size.x), std::abs(prop.size.z));
-            transform.scale = Vec3(radial, std::abs(prop.size.y), radial);
-            transform.orientation = Quat::identity();
-            break;
-        }
-        default:
-            break;
-        }
-        const InstanceMatrix current = makeInstanceMatrix(transform);
         const auto temporal = history.resolveMatrix(prop.stableId, current);
         history.stageMatrix(prop.stableId, current);
 
@@ -238,6 +253,19 @@ void GpuInstanceBatcher::build(
 
     output.stats.instances = output.instances.size();
     output.stats.batches = output.batches.size();
+
+    // Prune stale entities only when the cache grows beyond the active scene
+    // envelope, keeping the common stable-scene path free of a map-wide scan.
+    const std::size_t cacheLimit = std::max<std::size_t>(
+        256u, snapshot.props.size() * 2u);
+    if (transformCache_.size() > cacheLimit) {
+        for (auto it = transformCache_.begin(); it != transformCache_.end();) {
+            if (it->second.lastSeenFrame != snapshot.frameId)
+                it = transformCache_.erase(it);
+            else
+                ++it;
+        }
+    }
 }
 
 } // namespace rpge::render
