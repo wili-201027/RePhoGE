@@ -6,6 +6,9 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace rpge::render {
@@ -20,6 +23,7 @@ struct GpuInstanceBatchKey {
     std::uint64_t geometryRevision = 0;
     std::uintptr_t geometryIdentity = 0;
     std::uint64_t uniqueIdentity = 0;
+    std::uint64_t materialVariant = 0;
 
     friend bool operator==(const GpuInstanceBatchKey& a,
                            const GpuInstanceBatchKey& b) noexcept {
@@ -28,7 +32,8 @@ struct GpuInstanceBatchKey {
                a.translucent == b.translucent &&
                a.geometryRevision == b.geometryRevision &&
                a.geometryIdentity == b.geometryIdentity &&
-               a.uniqueIdentity == b.uniqueIdentity;
+               a.uniqueIdentity == b.uniqueIdentity &&
+               a.materialVariant == b.materialVariant;
     }
 };
 
@@ -53,6 +58,7 @@ public:
     struct Frame {
         std::vector<GpuRecord> instances;
         std::vector<GpuInstanceBatch> batches;
+        std::vector<std::shared_ptr<const RenderGeometrySnapshot>> geometryLeases;
         GpuInstanceBatchStats stats;
         std::uint64_t frameId = 0;
     };
@@ -81,6 +87,8 @@ private:
 
     Frame frame_;
     std::vector<Pending> pending_;
+    std::unordered_set<std::uint64_t> seenStableIds_;
+    std::unordered_set<const RenderGeometrySnapshot*> retainedGeometry_;
 };
 
 } // namespace rpge::render
