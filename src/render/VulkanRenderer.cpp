@@ -1892,7 +1892,8 @@ std::vector<Vertex> buildDynamicSceneMesh(
     DynamicVirtualGeometry& dynamicGeometry,
     rpge::render::RenderMeshTemplateCache& meshTemplateCache,
     const vgeo::View& dynamicView,
-    std::uint32_t dynamicTriangleBudget) {
+    std::uint32_t dynamicTriangleBudget,
+    const std::unordered_set<std::uint64_t>& instancedDynamicMeshIds) {
     std::vector<Vertex> vertices;
     MeshBuilder builder;
     if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS))
@@ -1928,6 +1929,12 @@ std::vector<Vertex> buildDynamicSceneMesh(
         // Keep translucent primitives here to preserve the existing sorted blend path.
         if (!translucent && prop.primitive <=
                 static_cast<std::uint8_t>(DynamicPrimitive::Cone)) {
+            continue;
+        }
+        if (!translucent &&
+            prop.primitive == static_cast<std::uint8_t>(DynamicPrimitive::Mesh) &&
+            instancedDynamicMeshIds.find(prop.stableId) !=
+                instancedDynamicMeshIds.end()) {
             continue;
         }
         const std::size_t firstVertex = vertices.size();
@@ -6149,7 +6156,8 @@ struct VulkanRenderer::Impl {
                 buildDynamicSceneMesh(
                     dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), false,
                     objectMotion, dynamicGeometry, meshTemplateCache,
-                    dynamicView, DynamicTriangleBudget);
+                    dynamicView, DynamicTriangleBudget,
+                    gpuInstancedDynamicMeshIds);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
                 const std::size_t first = dynamicMesh.size();
                 dynamicMesh.insert(
