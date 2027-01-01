@@ -42,7 +42,6 @@ std::uint64_t renderGeometryContentFingerprint(
             hash *= 1099511628211ull;
         }
     };
-    addBytes(&prop.meshVertices.size(), 0); // Keep the hash helper allocation-free.
     const std::size_t vertexCount = prop.meshVertices.size();
     const std::size_t indexCount = prop.meshIndices.size();
     addBytes(&vertexCount, sizeof(vertexCount));
