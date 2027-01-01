@@ -2,7 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_set>
+#include <functional>
+#include <string_view>
 
 namespace rpge::render {
 
@@ -22,8 +23,19 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         key.geometryRevision = prop.geometryRevision;
         key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
             prop.geometry.get());
+        // Shared immutable geometry may batch across multiple objects. If the
+        // snapshot has no immutable payload, isolate the object by stable ID.
         if (!prop.geometry) key.uniqueIdentity = prop.stableId;
     }
+
+    // Material asset identity can affect texture descriptors/pipeline variants.
+    // Per-object PBR/color values remain in the SSBO and do not split batches.
+    std::uint64_t materialHash = 1469598103934665603ull;
+    for (unsigned char ch : prop.material) {
+        materialHash ^= ch;
+        materialHash *= 1099511628211ull;
+    }
+    key.materialVariant = prop.material.empty() ? 0u : materialHash;
     return key;
 }
 
@@ -38,7 +50,9 @@ bool GpuInstanceBatcher::keyLess(
         return a.geometryRevision < b.geometryRevision;
     if (a.geometryIdentity != b.geometryIdentity)
         return a.geometryIdentity < b.geometryIdentity;
-    return a.uniqueIdentity < b.uniqueIdentity;
+    if (a.uniqueIdentity != b.uniqueIdentity)
+        return a.uniqueIdentity < b.uniqueIdentity;
+    return a.materialVariant < b.materialVariant;
 }
 
 const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
@@ -46,7 +60,10 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
     InstanceTransformHistory& history) {
     frame_.instances.clear();
     frame_.batches.clear();
+    frame_.geometryLeases.clear();
     pending_.clear();
+    seenStableIds_.clear();
+    retainedGeometry_.clear();
     frame_.frameId = snapshot.frameId;
     frame_.stats = {};
     frame_.stats.sourceProps = snapshot.props.size();
@@ -55,17 +72,18 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
     pending_.reserve(snapshot.props.size());
     frame_.instances.reserve(snapshot.props.size());
     frame_.batches.reserve(snapshot.props.size());
-
-    std::unordered_set<std::uint64_t> seen;
-    seen.reserve(snapshot.props.size());
+    frame_.geometryLeases.reserve(snapshot.props.size());
+    seenStableIds_.reserve(snapshot.props.size());
+    retainedGeometry_.reserve(snapshot.props.size());
 
     for (const RenderPropSnapshot& prop : snapshot.props) {
         if (prop.stableId == 0 ||
-            prop.room < 0 || prop.room >= 32) {
+            prop.room < 0 || prop.room >= 10 ||
+            frame_.instances.size() >= UINT32_MAX) {
             ++frame_.stats.skippedInvalid;
             continue;
         }
-        if (!seen.insert(prop.stableId).second) {
+        if (!seenStableIds_.insert(prop.stableId).second) {
             ++frame_.stats.duplicateStableIds;
             continue;
         }
@@ -74,6 +92,26 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
         transform.position = prop.center;
         transform.orientation = prop.orientation;
         transform.scale = prop.size;
+        switch (prop.primitive) {
+        case 1: { // Sphere: previous renderer uses a uniform max-dimension radius.
+            const double diameter = std::max({
+                std::abs(prop.size.x), std::abs(prop.size.y),
+                std::abs(prop.size.z)});
+            transform.scale = Vec3(diameter, diameter, diameter);
+            transform.orientation = Quat::identity();
+            break;
+        }
+        case 2: // Cylinder
+        case 3: { // Cone
+            const double radial = std::max(
+                std::abs(prop.size.x), std::abs(prop.size.z));
+            transform.scale = Vec3(radial, std::abs(prop.size.y), radial);
+            transform.orientation = Quat::identity();
+            break;
+        }
+        default:
+            break;
+        }
         const InstanceMatrix current = makeInstanceMatrix(transform);
         const auto temporal = history.resolveMatrix(prop.stableId, current);
         history.stageMatrix(prop.stableId, current);
@@ -81,6 +119,10 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
         Pending item;
         item.key = makeKey(prop);
         item.stableId = prop.stableId;
+        if (prop.geometry &&
+            retainedGeometry_.insert(prop.geometry.get()).second) {
+            frame_.geometryLeases.push_back(prop.geometry);
+        }
         auto& record = item.record;
         std::copy(current.begin(), current.end(), record.worldFromLocal);
         std::copy(temporal.previous.begin(), temporal.previous.end(),
@@ -89,16 +131,21 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
         record.colorAlpha[0] = prop.color[0];
         record.colorAlpha[1] = prop.color[1];
         record.colorAlpha[2] = prop.color[2];
-        record.colorAlpha[3] = prop.surfaceMaterial.opacity;
+        // render.frag multiplies alpha by surfaceEffects.y; keep this factor
+        // neutral to avoid applying opacity twice.
+        record.colorAlpha[3] = 1.0f;
 
         // Vertex templates use roomId=-1; adding room+1 produces the actual
         // room ID in render_instanced.vert.
         record.indirectRoom[3] = static_cast<float>(prop.room + 1);
-        record.pbrProperties[0] = static_cast<float>(prop.surfaceMaterial.roughness);
+        // MeshBuilder's neutral template defaults are roughness=0.82,
+        // metallic=0 and AO=1.0. Store deltas because the shader adds the
+        // instance data to template attributes.
+        record.pbrProperties[0] = static_cast<float>(prop.surfaceMaterial.roughness) - 0.82f;
         record.pbrProperties[1] = static_cast<float>(prop.surfaceMaterial.metallic);
-        record.pbrProperties[2] = static_cast<float>(prop.surfaceMaterial.ambientOcclusion);
+        record.pbrProperties[2] = static_cast<float>(prop.surfaceMaterial.ambientOcclusion) - 1.0f;
         record.surfaceEffects[0] = static_cast<float>(prop.surfaceMaterial.heightScale);
-        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity);
+        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity) - 1.0f;
         record.surfaceEffects[2] = static_cast<float>(prop.surfaceMaterial.transmission);
         record.surfaceEffects[3] = prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
         pending_.push_back(std::move(item));
