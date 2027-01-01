@@ -97,6 +97,7 @@ private:
                         const GpuInstanceBatchKey& b) noexcept;
 
     std::vector<Pending> pending_;
+    std::vector<std::size_t> order_;
     std::unordered_set<std::uint64_t> seenStableIds_;
     std::unordered_set<const RenderGeometrySnapshot*> retainedGeometry_;
 };
