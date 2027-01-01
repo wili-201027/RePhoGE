@@ -74,3 +74,17 @@ the runtime and editor. These changes affect synchronization, resource
 ownership, project formats, and visual correctness. They should be designed
 and benchmarked as staged migrations rather than merged as an unmeasured
 rewrite.
+
+
+## Incremental GPU instance preparation
+
+The opaque instance batcher retains its sorted index order while the accepted
+source sequence is unchanged. The cache compares each stable ID and the full
+batch key, so changes to room, primitive, immutable geometry/revision, selected
+virtual-geometry LOD, transparency, or transparent source order force a rebuild.
+Transform and material updates alone do not invalidate batch ordering.
+
+The render overlay exposes `SORT H` (order-cache hits) and `R` (order rebuilds).
+In a stable scene, the expected steady-state result is one initial rebuild
+followed by hits. This removes the per-frame `std::sort`; it does not remove
+the required per-prop snapshot scan or GPU payload preparation.

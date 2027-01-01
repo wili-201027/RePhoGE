@@ -6502,6 +6502,9 @@ struct VulkanRenderer::Impl {
         extra += " | XFM H " +
             std::to_string(gpuInstanceBatchStats.transformCacheHits) +
             " R " + std::to_string(gpuInstanceBatchStats.transformRebuilds);
+        extra += " | SORT H " +
+            std::to_string(gpuInstanceBatchStats.sortCacheHits) +
+            " R " + std::to_string(gpuInstanceBatchStats.sortRebuilds);
         extra += " | VGM H " + std::to_string(dynamicGpuMeshCacheHits) +
             " M " + std::to_string(dynamicGpuMeshCacheMisses) +
             " E " + std::to_string(dynamicGpuMeshCacheEvictions) +

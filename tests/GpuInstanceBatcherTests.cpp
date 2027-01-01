@@ -49,6 +49,8 @@ int main() {
     assert(frame0.stats.skippedInvalid == 0);
     assert(frame0.stats.transformCacheHits == 0);
     assert(frame0.stats.transformRebuilds == 6);
+    assert(frame0.stats.sortCacheHits == 0);
+    assert(frame0.stats.sortRebuilds == 1);
     assert(frame0.geometryLeases.size() == 1);
     assert(frame0.geometryLeases[0] == oldGeometry);
 
@@ -105,6 +107,10 @@ int main() {
     assert(frame1.frameId == 2);
     assert(frame1.stats.transformCacheHits == 5);
     assert(frame1.stats.transformRebuilds == 1);
+    // Transform/geometry payload updates do not require re-sorting when the
+    // accepted stable-ID/key sequence is unchanged.
+    assert(frame1.stats.sortCacheHits == 1);
+    assert(frame1.stats.sortRebuilds == 0);
     assert(frame1.geometryLeases.size() == 1);
     assert(frame1.geometryLeases[0] == newGeometry);
     assert(frame0.geometryLeases.size() == 1);
@@ -132,6 +138,8 @@ int main() {
     batcher.build(snapshot, history, frame0Reused);
     assert(frame0Reused.stats.transformCacheHits == 6);
     assert(frame0Reused.stats.transformRebuilds == 0);
+    assert(frame0Reused.stats.sortCacheHits == 1);
+    assert(frame0Reused.stats.sortRebuilds == 0);
 
     bool settledMoved = false;
     for (const auto& batch : frame0Reused.batches) {
@@ -156,6 +164,8 @@ int main() {
     assert(builtinsOnly.stats.transformRebuilds == 0);
     assert(builtinsOnly.stats.instances == 4);
     assert(builtinsOnly.stats.skippedUnsupported == 2);
+    assert(builtinsOnly.stats.sortCacheHits == 0);
+    assert(builtinsOnly.stats.sortRebuilds == 1);
     for (const auto& batch : builtinsOnly.batches) {
         assert(batch.key.primitive < 4);
         assert(!batch.key.translucent);
@@ -190,6 +200,7 @@ int main() {
     assert(sameLod.batches.size() == 1);
     assert(sameLod.batches[0].key.detailRevision == 3);
     assert(sameLod.batches[0].instanceCount == 2);
+    assert(sameLod.stats.sortRebuilds == 1);
 
     meshSnapshot.frameId = 5;
     lodRevisions[102] = 4;
@@ -201,5 +212,7 @@ int main() {
     assert(differentLods.batches.size() == 2);
     assert(differentLods.batches[0].key.detailRevision !=
            differentLods.batches[1].key.detailRevision);
+    assert(differentLods.stats.sortCacheHits == 0);
+    assert(differentLods.stats.sortRebuilds == 1);
     return 0;
 }

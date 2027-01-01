@@ -86,7 +86,6 @@ void GpuInstanceBatcher::build(
     output.batches.clear();
     output.geometryLeases.clear();
     pending_.clear();
-    order_.clear();
     seenStableIds_.clear();
     retainedGeometry_.clear();
     output.frameId = snapshot.frameId;
@@ -239,19 +238,50 @@ void GpuInstanceBatcher::build(
         pending_.push_back(std::move(item));
     }
 
-    // Sort compact indices instead of Pending records: each Pending carries a
-    // 208-byte GPU payload, so moving it repeatedly during std::sort wastes CPU
-    // bandwidth. The scratch vector retains capacity across frames.
-    order_.resize(pending_.size());
-    std::iota(order_.begin(), order_.end(), std::size_t{0});
-    std::sort(order_.begin(), order_.end(),
-        [this](std::size_t lhs, std::size_t rhs) {
-            const Pending& a = pending_[lhs];
-            const Pending& b = pending_[rhs];
-            if (keyLess(a.key, b.key)) return true;
-            if (keyLess(b.key, a.key)) return false;
-            return a.stableId < b.stableId;
-        });
+    // The pending sequence is stable for ordinary frames. Compare the full
+    // layout (not a hash) so no collision can reuse an order for a different
+    // set of batches. Instance transforms/materials may change without changing
+    // this layout; room, primitive, geometry/LOD, transparency or transparent
+    // source order changes invalidate it.
+    bool orderCacheHit = sortCacheValid_ &&
+        order_.size() == pending_.size() &&
+        cachedLayoutStableIds_.size() == pending_.size() &&
+        cachedLayoutKeys_.size() == pending_.size();
+    if (orderCacheHit) {
+        for (std::size_t i = 0; i < pending_.size(); ++i) {
+            if (cachedLayoutStableIds_[i] != pending_[i].stableId ||
+                !(cachedLayoutKeys_[i] == pending_[i].key)) {
+                orderCacheHit = false;
+                break;
+            }
+        }
+    }
+
+    if (orderCacheHit) {
+        ++output.stats.sortCacheHits;
+    } else {
+        // Sort compact indices instead of Pending records: each Pending carries
+        // a 208-byte GPU payload, so moving it repeatedly wastes CPU bandwidth.
+        order_.resize(pending_.size());
+        std::iota(order_.begin(), order_.end(), std::size_t{0});
+        std::sort(order_.begin(), order_.end(),
+            [this](std::size_t lhs, std::size_t rhs) {
+                const Pending& a = pending_[lhs];
+                const Pending& b = pending_[rhs];
+                if (keyLess(a.key, b.key)) return true;
+                if (keyLess(b.key, a.key)) return false;
+                return a.stableId < b.stableId;
+            });
+
+        cachedLayoutStableIds_.resize(pending_.size());
+        cachedLayoutKeys_.resize(pending_.size());
+        for (std::size_t i = 0; i < pending_.size(); ++i) {
+            cachedLayoutStableIds_[i] = pending_[i].stableId;
+            cachedLayoutKeys_[i] = pending_[i].key;
+        }
+        sortCacheValid_ = true;
+        ++output.stats.sortRebuilds;
+    }
 
     for (const std::size_t pendingIndex : order_) {
         const Pending& item = pending_[pendingIndex];
