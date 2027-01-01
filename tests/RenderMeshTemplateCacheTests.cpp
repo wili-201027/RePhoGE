@@ -12,7 +12,7 @@ static VulkanRendererInternal::Vertex vertex(float x) {
 }
 
 int main() {
-    RenderMeshTemplateCache cache(2 * sizeof(VulkanRendererInternal::Vertex));
+    RenderMeshTemplateCache cache(3 * sizeof(VulkanRendererInternal::Vertex));
     RenderMeshTemplateKey box;
     box.primitive = 1;
 
