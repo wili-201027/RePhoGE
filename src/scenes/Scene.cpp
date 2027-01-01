@@ -1390,8 +1390,22 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
 }
 
 const char* Scene::zoneName() const {
-    if (map_ == TestMap::EditorWorld)
-        return editorWorld_ ? "EDITOR SCENE" : "EMPTY PREVIEW";
+    if (map_ == TestMap::EditorWorld) {
+        if (!editorWorld_) return "EMPTY PREVIEW";
+        if (editorWorld_->name != "firstpersonmap") return "EDITOR SCENE";
+        if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
+            cameraPosition_.z < -5.0) return "AUDIO INPUT";
+        if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
+            cameraPosition_.z > 5.0) return "ECS GAMEPLAY";
+        if (cameraPosition_.x < 5.0) return "GEOMETRY RENDERING";
+        if (cameraPosition_.x < 15.0) return "MATERIALS PBR";
+        if (cameraPosition_.x < 25.0) return "LIGHTING TFFSEL";
+        if (cameraPosition_.x < 35.0) return "PHYSICS COLLISION";
+        if (cameraPosition_.x < 45.0) return "ANIMATION SKINNING";
+        if (cameraPosition_.x < 55.0) return "PARTICLES VFX";
+        if (cameraPosition_.x < 100.0) return "AI NAV PROCEDURAL";
+        return "INTEGRATED SYSTEMS";
+    }
     if (map_ == TestMap::OpenLighting) {
         if (editorEnvironment_) {
             return cameraPosition_.x >= 100.0 ? "DREAMCORE FOG" : "DREAMCORE";
@@ -1408,14 +1422,13 @@ const char* Scene::zoneName() const {
         cameraPosition_.x < 35.0) {
         return "SOUTH ROUTE";
     }
-    if (cameraPosition_.x < 5.0) return "GEOMETRY RENDERING";
-    if (cameraPosition_.x < 15.0) return "MATERIALS PBR";
-    if (cameraPosition_.x < 25.0) return "LIGHTING TFFSEL";
-    if (cameraPosition_.x < 35.0) return "PHYSICS COLLISION";
-    if (cameraPosition_.x < 45.0) return "ANIMATION SKINNING";
-    if (cameraPosition_.x < 55.0) return "PARTICLES VFX";
-    if (cameraPosition_.x < 100.0) return "AI NAV PROCEDURAL";
-    return "INTEGRATED SYSTEMS";
+    if (cameraPosition_.x < 5.0) return "PORTAL A";
+    if (cameraPosition_.x < 15.0) return "PORTAL B";
+    if (cameraPosition_.x < 25.0) return "TFF SHADOWS";
+    if (cameraPosition_.x < 35.0) return "TEST HUB";
+    if (cameraPosition_.x < 45.0) return "RED + BLUE MIX";
+    if (cameraPosition_.x < 55.0) return "MOVING SHADOWS";
+    return "PATH TRACING";
 }
 
 const char* Scene::debugViewName() const {
