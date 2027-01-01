@@ -184,7 +184,6 @@ void GpuInstanceBatcher::build(
 
     output.stats.instances = output.instances.size();
     output.stats.batches = output.batches.size();
-    return frame_;
 }
 
 } // namespace rpge::render
