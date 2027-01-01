@@ -68,5 +68,44 @@ int main() {
     assert(cache.stats().entries == 0);
     assert(cache.stats().residentBytes == 0);
     assert(revisedMesh->size() == 2);
+
+    // LRU order is promoted by hits: after touching A, insertion of C must
+    // evict B (the least recently used entry), not A.
+    RenderMeshTemplateCache lru(2 * sizeof(VulkanRendererInternal::Vertex));
+    RenderMeshTemplateKey keyA;
+    keyA.primitive = 10;
+    RenderMeshTemplateKey keyB;
+    keyB.primitive = 11;
+    RenderMeshTemplateKey keyC;
+    keyC.primitive = 12;
+    int aBuilds = 0;
+    int bBuilds = 0;
+    int cBuilds = 0;
+    auto buildA = [&] (auto& out) { ++aBuilds; out.push_back(vertex(10.0f)); };
+    auto buildB = [&] (auto& out) { ++bBuilds; out.push_back(vertex(11.0f)); };
+    auto buildC = [&] (auto& out) { ++cBuilds; out.push_back(vertex(12.0f)); };
+    lru.getOrCreate(keyA, buildA);
+    lru.getOrCreate(keyB, buildB);
+    lru.getOrCreate(keyA, buildA); // promote A
+    lru.getOrCreate(keyC, buildC); // evict B
+    lru.getOrCreate(keyA, buildA);
+    assert(aBuilds == 1);
+    lru.getOrCreate(keyB, buildB);
+    assert(bBuilds == 2);
+    assert(cBuilds == 1);
+    assert(lru.stats().evictions == 2);
+    assert(lru.stats().residentBytes <= lru.byteBudget());
+
+    RenderMeshTemplateCache uncached(0);
+    int uncachedBuilds = 0;
+    auto uncachedFactory = [&](auto& out) {
+        ++uncachedBuilds;
+        out.push_back(vertex(1.0f));
+    };
+    uncached.getOrCreate(keyA, uncachedFactory);
+    uncached.getOrCreate(keyA, uncachedFactory);
+    assert(uncachedBuilds == 2);
+    assert(uncached.stats().entries == 0);
+    assert(uncached.stats().residentBytes == 0);
     return 0;
 }
