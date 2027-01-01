@@ -1,7 +1,7 @@
 RePhoGE-World 1
 [World]
 name=firstpersonmap
-skyRoomMask=511
+skyRoomMask=1023
 
 [SunLight]
 name=firstpersonmapSun
@@ -213,9 +213,17 @@ material=Materials/Stone.rephoge.mat
 room=0
 
 [Cube]
-name=EastBoundary
-position=55 1.5 0
-size=0.1 3 10
+name=EastBoundaryNorth
+position=55 1.5 -3.5
+size=0.1 3 3
+color=0.32 0.4 0.54
+material=Materials/Stone.rephoge.mat
+room=5
+
+[Cube]
+name=EastBoundarySouth
+position=55 1.5 3.5
+size=0.1 3 3
 color=0.32 0.4 0.54
 material=Materials/Stone.rephoge.mat
 room=5
@@ -465,3 +473,1828 @@ emissive=1
 motionAxis=Z
 motionAmplitude=2
 motionFrequency=0.8
+
+[Cube]
+name=GEOMETRY_RENDERING_SIGN_FRAME
+position=0 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.22 0.58 0.82
+room=0
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Sphere]
+name=GEOMETRY_RENDERING_FEATURE_01
+position=-3 1.1 -2
+size=1.15 1.35 1.15
+color=0.22 0.58 0.82
+room=0
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Cylinder]
+name=GEOMETRY_RENDERING_FEATURE_02
+position=0 1.1 -2
+size=1.15 1.35 1.15
+color=0.2 0.72 0.64
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Cone]
+name=GEOMETRY_RENDERING_FEATURE_03
+position=3 1.1 -2
+size=1.15 1.35 1.15
+color=0.78 0.42 0.18
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Torus]
+name=GEOMETRY_RENDERING_FEATURE_04
+position=-3 1.1 0
+size=1.15 1.35 1.15
+color=0.22 0.58 0.82
+room=0
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Capsule]
+name=GEOMETRY_RENDERING_FEATURE_05
+position=0 1.1 0
+size=1.15 1.35 1.15
+color=0.2 0.72 0.64
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Octahedron]
+name=GEOMETRY_RENDERING_FEATURE_06
+position=3 1.1 0
+size=1.15 1.35 1.15
+color=0.78 0.42 0.18
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Pyramid]
+name=GEOMETRY_RENDERING_FEATURE_07
+position=-3 1.1 2
+size=1.15 1.35 1.15
+color=0.22 0.58 0.82
+room=0
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Wedge]
+name=GEOMETRY_RENDERING_FEATURE_08
+position=0 1.1 2
+size=1.15 1.35 1.15
+color=0.2 0.72 0.64
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Prism]
+name=GEOMETRY_RENDERING_FEATURE_09
+position=3 1.1 2
+size=1.15 1.35 1.15
+color=0.78 0.42 0.18
+room=0
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=GEOMETRY_RENDERING_MOVING_PLATFORM
+position=3.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.2 0.72 0.64
+room=0
+material=Materials/Metal.rephoge.mat
+motionAxis=X
+motionAmplitude=1.6
+motionFrequency=0.65
+
+
+[MovingLight]
+name=GEOMETRY_RENDERING_MOVING_LIGHT
+position=-3.7 2.4 3.7
+size=0.24 0.24 0.24
+color=0.78 0.42 0.18
+room=0
+emissive=1
+motionAxis=Z
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=GEOMETRY_RENDERING_GLASS_PANEL
+position=-3.7 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=0
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=GEOMETRY_RENDERING_EMISSIVE_CORE
+position=3.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.22 0.58 0.82
+room=0
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[Cube]
+name=MATERIALS_PBR_SIGN_FRAME
+position=10 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.78 0.62 0.24
+room=1
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Cylinder]
+name=MATERIALS_PBR_FEATURE_01
+position=7 1.1 -2
+size=1.15 1.35 1.15
+color=0.78 0.62 0.24
+room=1
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Cone]
+name=MATERIALS_PBR_FEATURE_02
+position=10 1.1 -2
+size=1.15 1.35 1.15
+color=0.55 0.72 0.82
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Torus]
+name=MATERIALS_PBR_FEATURE_03
+position=13 1.1 -2
+size=1.15 1.35 1.15
+color=0.7 0.32 0.26
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Capsule]
+name=MATERIALS_PBR_FEATURE_04
+position=7 1.1 0
+size=1.15 1.35 1.15
+color=0.78 0.62 0.24
+room=1
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Octahedron]
+name=MATERIALS_PBR_FEATURE_05
+position=10 1.1 0
+size=1.15 1.35 1.15
+color=0.55 0.72 0.82
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Pyramid]
+name=MATERIALS_PBR_FEATURE_06
+position=13 1.1 0
+size=1.15 1.35 1.15
+color=0.7 0.32 0.26
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Wedge]
+name=MATERIALS_PBR_FEATURE_07
+position=7 1.1 2
+size=1.15 1.35 1.15
+color=0.78 0.62 0.24
+room=1
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Prism]
+name=MATERIALS_PBR_FEATURE_08
+position=10 1.1 2
+size=1.15 1.35 1.15
+color=0.55 0.72 0.82
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Sphere]
+name=MATERIALS_PBR_FEATURE_09
+position=13 1.1 2
+size=1.15 1.35 1.15
+color=0.7 0.32 0.26
+room=1
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=MATERIALS_PBR_MOVING_PLATFORM
+position=13.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.55 0.72 0.82
+room=1
+material=Materials/Metal.rephoge.mat
+motionAxis=Z
+motionAmplitude=1.6
+motionFrequency=0.68
+
+
+[MovingLight]
+name=MATERIALS_PBR_MOVING_LIGHT
+position=6.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.7 0.32 0.26
+room=1
+emissive=1
+motionAxis=X
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=MATERIALS_PBR_GLASS_PANEL
+position=6.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=1
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=MATERIALS_PBR_EMISSIVE_CORE
+position=13.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.78 0.62 0.24
+room=1
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[SpotLight]
+name=MATERIALS_PBR_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.78 0.62 0.24
+intensity=9
+room=1
+position=10 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+innerAngleDeg=24
+outerAngleDeg=42
+
+
+[Cube]
+name=LIGHTING_TFFSEL_SIGN_FRAME
+position=20 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.96 0.72 0.26
+room=2
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Cone]
+name=LIGHTING_TFFSEL_FEATURE_01
+position=17 1.1 -2
+size=1.15 1.35 1.15
+color=0.96 0.72 0.26
+room=2
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Torus]
+name=LIGHTING_TFFSEL_FEATURE_02
+position=20 1.1 -2
+size=1.15 1.35 1.15
+color=0.22 0.65 0.9
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Capsule]
+name=LIGHTING_TFFSEL_FEATURE_03
+position=23 1.1 -2
+size=1.15 1.35 1.15
+color=0.76 0.28 0.5
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Octahedron]
+name=LIGHTING_TFFSEL_FEATURE_04
+position=17 1.1 0
+size=1.15 1.35 1.15
+color=0.96 0.72 0.26
+room=2
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Pyramid]
+name=LIGHTING_TFFSEL_FEATURE_05
+position=20 1.1 0
+size=1.15 1.35 1.15
+color=0.22 0.65 0.9
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Wedge]
+name=LIGHTING_TFFSEL_FEATURE_06
+position=23 1.1 0
+size=1.15 1.35 1.15
+color=0.76 0.28 0.5
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Prism]
+name=LIGHTING_TFFSEL_FEATURE_07
+position=17 1.1 2
+size=1.15 1.35 1.15
+color=0.96 0.72 0.26
+room=2
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Sphere]
+name=LIGHTING_TFFSEL_FEATURE_08
+position=20 1.1 2
+size=1.15 1.35 1.15
+color=0.22 0.65 0.9
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Cylinder]
+name=LIGHTING_TFFSEL_FEATURE_09
+position=23 1.1 2
+size=1.15 1.35 1.15
+color=0.76 0.28 0.5
+room=2
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=LIGHTING_TFFSEL_MOVING_PLATFORM
+position=23.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.22 0.65 0.9
+room=2
+material=Materials/Metal.rephoge.mat
+motionAxis=X
+motionAmplitude=1.6
+motionFrequency=0.71
+
+
+[MovingLight]
+name=LIGHTING_TFFSEL_MOVING_LIGHT
+position=16.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.76 0.28 0.5
+room=2
+emissive=1
+motionAxis=Z
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=LIGHTING_TFFSEL_GLASS_PANEL
+position=16.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=2
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=LIGHTING_TFFSEL_EMISSIVE_CORE
+position=23.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.96 0.72 0.26
+room=2
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[PointLight]
+name=LIGHTING_TFFSEL_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.96 0.72 0.26
+intensity=18
+room=2
+position=20 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+
+
+[Cube]
+name=PHYSICS_COLLISION_SIGN_FRAME
+position=30 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.78 0.32 0.2
+room=3
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Torus]
+name=PHYSICS_COLLISION_FEATURE_01
+position=27 1.1 -2
+size=1.15 1.35 1.15
+color=0.78 0.32 0.2
+room=3
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Capsule]
+name=PHYSICS_COLLISION_FEATURE_02
+position=30 1.1 -2
+size=1.15 1.35 1.15
+color=0.2 0.55 0.82
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Octahedron]
+name=PHYSICS_COLLISION_FEATURE_03
+position=33 1.1 -2
+size=1.15 1.35 1.15
+color=0.7 0.72 0.75
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Pyramid]
+name=PHYSICS_COLLISION_FEATURE_04
+position=27 1.1 0
+size=1.15 1.35 1.15
+color=0.78 0.32 0.2
+room=3
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Wedge]
+name=PHYSICS_COLLISION_FEATURE_05
+position=30 1.1 0
+size=1.15 1.35 1.15
+color=0.2 0.55 0.82
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Prism]
+name=PHYSICS_COLLISION_FEATURE_06
+position=33 1.1 0
+size=1.15 1.35 1.15
+color=0.7 0.72 0.75
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Sphere]
+name=PHYSICS_COLLISION_FEATURE_07
+position=27 1.1 2
+size=1.15 1.35 1.15
+color=0.78 0.32 0.2
+room=3
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Cylinder]
+name=PHYSICS_COLLISION_FEATURE_08
+position=30 1.1 2
+size=1.15 1.35 1.15
+color=0.2 0.55 0.82
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Cone]
+name=PHYSICS_COLLISION_FEATURE_09
+position=33 1.1 2
+size=1.15 1.35 1.15
+color=0.7 0.72 0.75
+room=3
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=PHYSICS_COLLISION_MOVING_PLATFORM
+position=33.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.2 0.55 0.82
+room=3
+material=Materials/Metal.rephoge.mat
+motionAxis=Z
+motionAmplitude=1.6
+motionFrequency=0.74
+
+
+[MovingLight]
+name=PHYSICS_COLLISION_MOVING_LIGHT
+position=26.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.7 0.72 0.75
+room=3
+emissive=1
+motionAxis=X
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=PHYSICS_COLLISION_GLASS_PANEL
+position=26.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=3
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=PHYSICS_COLLISION_EMISSIVE_CORE
+position=33.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.78 0.32 0.2
+room=3
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[SpotLight]
+name=PHYSICS_COLLISION_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.78 0.32 0.2
+intensity=9
+room=3
+position=30 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+innerAngleDeg=24
+outerAngleDeg=42
+
+
+[Cube]
+name=ANIMATION_SKINNING_SIGN_FRAME
+position=40 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.26 0.72 0.62
+room=4
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Capsule]
+name=ANIMATION_SKINNING_FEATURE_01
+position=37 1.1 -2
+size=1.15 1.35 1.15
+color=0.26 0.72 0.62
+room=4
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Octahedron]
+name=ANIMATION_SKINNING_FEATURE_02
+position=40 1.1 -2
+size=1.15 1.35 1.15
+color=0.76 0.48 0.82
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Pyramid]
+name=ANIMATION_SKINNING_FEATURE_03
+position=43 1.1 -2
+size=1.15 1.35 1.15
+color=0.88 0.68 0.26
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Wedge]
+name=ANIMATION_SKINNING_FEATURE_04
+position=37 1.1 0
+size=1.15 1.35 1.15
+color=0.26 0.72 0.62
+room=4
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Prism]
+name=ANIMATION_SKINNING_FEATURE_05
+position=40 1.1 0
+size=1.15 1.35 1.15
+color=0.76 0.48 0.82
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Sphere]
+name=ANIMATION_SKINNING_FEATURE_06
+position=43 1.1 0
+size=1.15 1.35 1.15
+color=0.88 0.68 0.26
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Cylinder]
+name=ANIMATION_SKINNING_FEATURE_07
+position=37 1.1 2
+size=1.15 1.35 1.15
+color=0.26 0.72 0.62
+room=4
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Cone]
+name=ANIMATION_SKINNING_FEATURE_08
+position=40 1.1 2
+size=1.15 1.35 1.15
+color=0.76 0.48 0.82
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Torus]
+name=ANIMATION_SKINNING_FEATURE_09
+position=43 1.1 2
+size=1.15 1.35 1.15
+color=0.88 0.68 0.26
+room=4
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=ANIMATION_SKINNING_MOVING_PLATFORM
+position=43.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.76 0.48 0.82
+room=4
+material=Materials/Metal.rephoge.mat
+motionAxis=X
+motionAmplitude=1.6
+motionFrequency=0.77
+
+
+[MovingLight]
+name=ANIMATION_SKINNING_MOVING_LIGHT
+position=36.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.88 0.68 0.26
+room=4
+emissive=1
+motionAxis=Z
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=ANIMATION_SKINNING_GLASS_PANEL
+position=36.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=4
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=ANIMATION_SKINNING_EMISSIVE_CORE
+position=43.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.26 0.72 0.62
+room=4
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[PointLight]
+name=ANIMATION_SKINNING_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.26 0.72 0.62
+intensity=9
+room=4
+position=40 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+
+
+[Cube]
+name=PARTICLES_VFX_SIGN_FRAME
+position=50 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.18 0.72 0.92
+room=5
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Octahedron]
+name=PARTICLES_VFX_FEATURE_01
+position=47 1.1 -2
+size=1.15 1.35 1.15
+color=0.18 0.72 0.92
+room=5
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Pyramid]
+name=PARTICLES_VFX_FEATURE_02
+position=50 1.1 -2
+size=1.15 1.35 1.15
+color=0.92 0.34 0.18
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Wedge]
+name=PARTICLES_VFX_FEATURE_03
+position=53 1.1 -2
+size=1.15 1.35 1.15
+color=0.72 0.78 0.86
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Prism]
+name=PARTICLES_VFX_FEATURE_04
+position=47 1.1 0
+size=1.15 1.35 1.15
+color=0.18 0.72 0.92
+room=5
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Sphere]
+name=PARTICLES_VFX_FEATURE_05
+position=50 1.1 0
+size=1.15 1.35 1.15
+color=0.92 0.34 0.18
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Cylinder]
+name=PARTICLES_VFX_FEATURE_06
+position=53 1.1 0
+size=1.15 1.35 1.15
+color=0.72 0.78 0.86
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Cone]
+name=PARTICLES_VFX_FEATURE_07
+position=47 1.1 2
+size=1.15 1.35 1.15
+color=0.18 0.72 0.92
+room=5
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Torus]
+name=PARTICLES_VFX_FEATURE_08
+position=50 1.1 2
+size=1.15 1.35 1.15
+color=0.92 0.34 0.18
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Capsule]
+name=PARTICLES_VFX_FEATURE_09
+position=53 1.1 2
+size=1.15 1.35 1.15
+color=0.72 0.78 0.86
+room=5
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=PARTICLES_VFX_MOVING_PLATFORM
+position=53.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.92 0.34 0.18
+room=5
+material=Materials/Metal.rephoge.mat
+motionAxis=Z
+motionAmplitude=1.6
+motionFrequency=0.8
+
+
+[MovingLight]
+name=PARTICLES_VFX_MOVING_LIGHT
+position=46.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.72 0.78 0.86
+room=5
+emissive=1
+motionAxis=X
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=PARTICLES_VFX_GLASS_PANEL
+position=46.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=5
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=PARTICLES_VFX_EMISSIVE_CORE
+position=53.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.18 0.72 0.92
+room=5
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[SpotLight]
+name=PARTICLES_VFX_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.18 0.72 0.92
+intensity=9
+room=5
+position=50 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+innerAngleDeg=24
+outerAngleDeg=42
+
+
+[Cube]
+name=AUDIO_INPUT_SIGN_FRAME
+position=30 2.45 -13.8
+size=5.8 0.28 0.18
+color=0.82 0.72 0.28
+room=6
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Pyramid]
+name=AUDIO_INPUT_FEATURE_01
+position=27 1.1 -12
+size=1.15 1.35 1.15
+color=0.82 0.72 0.28
+room=6
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Wedge]
+name=AUDIO_INPUT_FEATURE_02
+position=30 1.1 -12
+size=1.15 1.35 1.15
+color=0.32 0.65 0.88
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Prism]
+name=AUDIO_INPUT_FEATURE_03
+position=33 1.1 -12
+size=1.15 1.35 1.15
+color=0.62 0.4 0.8
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Sphere]
+name=AUDIO_INPUT_FEATURE_04
+position=27 1.1 -10
+size=1.15 1.35 1.15
+color=0.82 0.72 0.28
+room=6
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Cylinder]
+name=AUDIO_INPUT_FEATURE_05
+position=30 1.1 -10
+size=1.15 1.35 1.15
+color=0.32 0.65 0.88
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Cone]
+name=AUDIO_INPUT_FEATURE_06
+position=33 1.1 -10
+size=1.15 1.35 1.15
+color=0.62 0.4 0.8
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Torus]
+name=AUDIO_INPUT_FEATURE_07
+position=27 1.1 -8
+size=1.15 1.35 1.15
+color=0.82 0.72 0.28
+room=6
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Capsule]
+name=AUDIO_INPUT_FEATURE_08
+position=30 1.1 -8
+size=1.15 1.35 1.15
+color=0.32 0.65 0.88
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Octahedron]
+name=AUDIO_INPUT_FEATURE_09
+position=33 1.1 -8
+size=1.15 1.35 1.15
+color=0.62 0.4 0.8
+room=6
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=AUDIO_INPUT_MOVING_PLATFORM
+position=33.75 0.8 -13.7
+size=1.4 1.4 1.4
+color=0.32 0.65 0.88
+room=6
+material=Materials/Metal.rephoge.mat
+motionAxis=X
+motionAmplitude=1.6
+motionFrequency=0.8300000000000001
+
+
+[MovingLight]
+name=AUDIO_INPUT_MOVING_LIGHT
+position=26.3 2.4 -6.3
+size=0.24 0.24 0.24
+color=0.62 0.4 0.8
+room=6
+emissive=1
+motionAxis=Z
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=AUDIO_INPUT_GLASS_PANEL
+position=26.3 1.35 -13.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=6
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=AUDIO_INPUT_EMISSIVE_CORE
+position=33.7 1.2 -6.3
+size=0.6 1.2 0.6
+color=0.82 0.72 0.28
+room=6
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[PointLight]
+name=AUDIO_INPUT_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.82 0.72 0.28
+intensity=9
+room=6
+position=30 5 -7
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+
+
+[Cube]
+name=ECS_GAMEPLAY_SIGN_FRAME
+position=30 2.45 6.2
+size=5.8 0.28 0.18
+color=0.28 0.78 0.46
+room=7
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Wedge]
+name=ECS_GAMEPLAY_FEATURE_01
+position=27 1.1 8
+size=1.15 1.35 1.15
+color=0.28 0.78 0.46
+room=7
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Prism]
+name=ECS_GAMEPLAY_FEATURE_02
+position=30 1.1 8
+size=1.15 1.35 1.15
+color=0.88 0.46 0.24
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Sphere]
+name=ECS_GAMEPLAY_FEATURE_03
+position=33 1.1 8
+size=1.15 1.35 1.15
+color=0.24 0.6 0.86
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Cylinder]
+name=ECS_GAMEPLAY_FEATURE_04
+position=27 1.1 10
+size=1.15 1.35 1.15
+color=0.28 0.78 0.46
+room=7
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Cone]
+name=ECS_GAMEPLAY_FEATURE_05
+position=30 1.1 10
+size=1.15 1.35 1.15
+color=0.88 0.46 0.24
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Torus]
+name=ECS_GAMEPLAY_FEATURE_06
+position=33 1.1 10
+size=1.15 1.35 1.15
+color=0.24 0.6 0.86
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Capsule]
+name=ECS_GAMEPLAY_FEATURE_07
+position=27 1.1 12
+size=1.15 1.35 1.15
+color=0.28 0.78 0.46
+room=7
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Octahedron]
+name=ECS_GAMEPLAY_FEATURE_08
+position=30 1.1 12
+size=1.15 1.35 1.15
+color=0.88 0.46 0.24
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Pyramid]
+name=ECS_GAMEPLAY_FEATURE_09
+position=33 1.1 12
+size=1.15 1.35 1.15
+color=0.24 0.6 0.86
+room=7
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=ECS_GAMEPLAY_MOVING_PLATFORM
+position=33.75 0.8 6.3
+size=1.4 1.4 1.4
+color=0.88 0.46 0.24
+room=7
+material=Materials/Metal.rephoge.mat
+motionAxis=Z
+motionAmplitude=1.6
+motionFrequency=0.86
+
+
+[MovingLight]
+name=ECS_GAMEPLAY_MOVING_LIGHT
+position=26.3 2.4 13.7
+size=0.24 0.24 0.24
+color=0.24 0.6 0.86
+room=7
+emissive=1
+motionAxis=X
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=ECS_GAMEPLAY_GLASS_PANEL
+position=26.3 1.35 6.3
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=7
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=ECS_GAMEPLAY_EMISSIVE_CORE
+position=33.7 1.2 13.7
+size=0.6 1.2 0.6
+color=0.28 0.78 0.46
+room=7
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[SpotLight]
+name=ECS_GAMEPLAY_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.28 0.78 0.46
+intensity=9
+room=7
+position=30 5 13
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+innerAngleDeg=24
+outerAngleDeg=42
+
+
+[Plane]
+name=LAB8_FLOOR
+position=80 0 0
+size=40 0.12 36
+color=0.12 0.18 0.22
+room=8
+material=Materials/Stone.rephoge.mat
+
+
+[Cube]
+name=LAB8_WALL_N
+position=80 2 -18
+size=40 4 0.2
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+metallic=0.6
+
+
+[Cube]
+name=LAB8_WALL_S
+position=80 2 18
+size=40 4 0.2
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+metallic=0.6
+
+
+[Cube]
+name=LAB8_WALL_E_N
+position=100 2 -3.5
+size=0.2 4 3
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=LAB8_WALL_E_S
+position=100 2 3.5
+size=0.2 4 3
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=LAB8_WALL_W_N
+position=60 2 -3.5
+size=0.2 4 3
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=LAB8_WALL_W_S
+position=60 2 3.5
+size=0.2 4 3
+color=0.12 0.25 0.32
+room=8
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=AI_NAV_PROCEDURAL_SIGN_FRAME
+position=80 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.22 0.82 0.88
+room=8
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Prism]
+name=AI_NAV_PROCEDURAL_FEATURE_01
+position=77 1.1 -2
+size=1.15 1.35 1.15
+color=0.22 0.82 0.88
+room=8
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Sphere]
+name=AI_NAV_PROCEDURAL_FEATURE_02
+position=80 1.1 -2
+size=1.15 1.35 1.15
+color=0.9 0.42 0.18
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Cylinder]
+name=AI_NAV_PROCEDURAL_FEATURE_03
+position=83 1.1 -2
+size=1.15 1.35 1.15
+color=0.66 0.72 0.34
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Cone]
+name=AI_NAV_PROCEDURAL_FEATURE_04
+position=77 1.1 0
+size=1.15 1.35 1.15
+color=0.22 0.82 0.88
+room=8
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Torus]
+name=AI_NAV_PROCEDURAL_FEATURE_05
+position=80 1.1 0
+size=1.15 1.35 1.15
+color=0.9 0.42 0.18
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Capsule]
+name=AI_NAV_PROCEDURAL_FEATURE_06
+position=83 1.1 0
+size=1.15 1.35 1.15
+color=0.66 0.72 0.34
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Octahedron]
+name=AI_NAV_PROCEDURAL_FEATURE_07
+position=77 1.1 2
+size=1.15 1.35 1.15
+color=0.22 0.82 0.88
+room=8
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Pyramid]
+name=AI_NAV_PROCEDURAL_FEATURE_08
+position=80 1.1 2
+size=1.15 1.35 1.15
+color=0.9 0.42 0.18
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Wedge]
+name=AI_NAV_PROCEDURAL_FEATURE_09
+position=83 1.1 2
+size=1.15 1.35 1.15
+color=0.66 0.72 0.34
+room=8
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=AI_NAV_PROCEDURAL_MOVING_PLATFORM
+position=83.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.9 0.42 0.18
+room=8
+material=Materials/Metal.rephoge.mat
+motionAxis=X
+motionAmplitude=1.6
+motionFrequency=0.89
+
+
+[MovingLight]
+name=AI_NAV_PROCEDURAL_MOVING_LIGHT
+position=76.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.66 0.72 0.34
+room=8
+emissive=1
+motionAxis=Z
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=AI_NAV_PROCEDURAL_GLASS_PANEL
+position=76.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=8
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=AI_NAV_PROCEDURAL_EMISSIVE_CORE
+position=83.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.22 0.82 0.88
+room=8
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[PointLight]
+name=AI_NAV_PROCEDURAL_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.22 0.82 0.88
+intensity=9
+room=8
+position=80 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+
+
+[Plane]
+name=LAB9_FLOOR
+position=105 0 0
+size=10 0.12 10
+color=0.18 0.13 0.22
+room=9
+material=Materials/Stone.rephoge.mat
+
+
+[Cube]
+name=LAB9_WALL_E
+position=110 2 0
+size=0.2 4 10
+color=0.22 0.18 0.28
+room=9
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=LAB9_WALL_N
+position=105 2 -5
+size=10 4 0.2
+color=0.22 0.18 0.28
+room=9
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=LAB9_WALL_S
+position=105 2 5
+size=10 4 0.2
+color=0.22 0.18 0.28
+room=9
+material=Materials/Metal.rephoge.mat
+
+
+[Cube]
+name=INTEGRATED_SHOWCASES_SIGN_FRAME
+position=105 2.45 -3.8
+size=5.8 0.28 0.18
+color=0.82 0.36 0.78
+room=9
+material=Materials/Metal.rephoge.mat
+metallic=0.55
+
+
+[Sphere]
+name=INTEGRATED_SHOWCASES_FEATURE_01
+position=102 1.1 -2
+size=1.15 1.35 1.15
+color=0.82 0.36 0.78
+room=9
+material=Materials/Metal.rephoge.mat
+roughness=0.18
+metallic=0.72
+
+
+[Cylinder]
+name=INTEGRATED_SHOWCASES_FEATURE_02
+position=105 1.1 -2
+size=1.15 1.35 1.15
+color=0.26 0.72 0.82
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Cone]
+name=INTEGRATED_SHOWCASES_FEATURE_03
+position=108 1.1 -2
+size=1.15 1.35 1.15
+color=0.96 0.66 0.22
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.54
+metallic=0.12
+
+
+[Torus]
+name=INTEGRATED_SHOWCASES_FEATURE_04
+position=102 1.1 0
+size=1.15 1.35 1.15
+color=0.82 0.36 0.78
+room=9
+material=Materials/Metal.rephoge.mat
+roughness=0.72
+metallic=0.72
+
+
+[Capsule]
+name=INTEGRATED_SHOWCASES_FEATURE_05
+position=105 1.1 0
+size=1.15 1.35 1.15
+color=0.26 0.72 0.82
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[Octahedron]
+name=INTEGRATED_SHOWCASES_FEATURE_06
+position=108 1.1 0
+size=1.15 1.35 1.15
+color=0.96 0.66 0.22
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.36
+metallic=0.12
+
+
+[Pyramid]
+name=INTEGRATED_SHOWCASES_FEATURE_07
+position=102 1.1 2
+size=1.15 1.35 1.15
+color=0.82 0.36 0.78
+room=9
+material=Materials/Metal.rephoge.mat
+roughness=0.54
+metallic=0.72
+
+
+[Wedge]
+name=INTEGRATED_SHOWCASES_FEATURE_08
+position=105 1.1 2
+size=1.15 1.35 1.15
+color=0.26 0.72 0.82
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.72
+metallic=0.12
+
+
+[Prism]
+name=INTEGRATED_SHOWCASES_FEATURE_09
+position=108 1.1 2
+size=1.15 1.35 1.15
+color=0.96 0.66 0.22
+room=9
+material=Materials/Stone.rephoge.mat
+roughness=0.18
+metallic=0.12
+
+
+[MovingCube]
+name=INTEGRATED_SHOWCASES_MOVING_PLATFORM
+position=108.75 0.8 -3.7
+size=1.4 1.4 1.4
+color=0.26 0.72 0.82
+room=9
+material=Materials/Metal.rephoge.mat
+motionAxis=Z
+motionAmplitude=1.6
+motionFrequency=0.92
+
+
+[MovingLight]
+name=INTEGRATED_SHOWCASES_MOVING_LIGHT
+position=101.3 2.4 3.7
+size=0.24 0.24 0.24
+color=0.96 0.66 0.22
+room=9
+emissive=1
+motionAxis=X
+motionAmplitude=2
+motionFrequency=0.8
+
+
+[Glass]
+name=INTEGRATED_SHOWCASES_GLASS_PANEL
+position=101.3 1.35 -3.7
+size=1.2 2.4 0.12
+color=0.45 0.78 0.92
+room=9
+yaw=90
+material=Materials/Glass.rephoge.mat
+roughness=0.05
+opacity=0.28
+transmission=0.88
+
+
+[Cube]
+name=INTEGRATED_SHOWCASES_EMISSIVE_CORE
+position=108.7 1.2 3.7
+size=0.6 1.2 0.6
+color=0.82 0.36 0.78
+room=9
+material=Materials/Emissive.rephoge.mat
+roughness=0.2
+emissive=1
+
+
+[SpotLight]
+name=INTEGRATED_SHOWCASES_KEY_LIGHT
+enabled=true
+castShadows=true
+color=0.82 0.36 0.78
+intensity=9
+room=9
+position=105 5 3
+rotation=1 0 0 0
+radius=22
+sourceRadius=0.45
+innerAngleDeg=24
+outerAngleDeg=42
+
+
+[FogVolume]
+name=AI_LAB_ATMOSPHERE
+enabled=true
+room=8
+type=Height
+density=0.035
+heightFalloff=0.25
+baseHeight=0
+start=4
+end=38
+thickness=1.5
+albedo=0.22 0.42 0.52
+anisotropy=0.25
+ambientScatter=0.6
+
+[FogVolume]
+name=INTEGRATED_LAB_ATMOSPHERE
+enabled=true
+room=9
+type=Exponential
+density=0.045
+heightFalloff=0.25
+baseHeight=0
+albedo=0.32 0.22 0.42
+anisotropy=0.3
+ambientScatter=0.7
