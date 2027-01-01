@@ -11,74 +11,89 @@
         Foreground="{StaticResource TextPrimaryBrush}"
         FontFamily="Segoe UI" FontSize="11"
         UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
         PreviewKeyDown="Window_OnPreviewKeyDown">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="43"
+        <shell:WindowChrome CaptionHeight="42"
                             ResizeBorderThickness="6"
                             GlassFrameThickness="0"
                             CornerRadius="0"
                             UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
-    <Grid Background="{StaticResource CanvasBrush}">
+
+    <Grid Background="{StaticResource CanvasBrush}" SnapsToDevicePixels="True">
         <Grid.RowDefinitions>
-            <RowDefinition Height="43" />
-            <RowDefinition Height="37" />
-            <RowDefinition Height="48" />
+            <RowDefinition Height="42" />
+            <RowDefinition Height="31" />
+            <RowDefinition Height="45" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="250" />
-            <RowDefinition Height="27" />
+            <RowDefinition Height="6" />
+            <RowDefinition Height="226" MinHeight="120" />
+            <RowDefinition Height="26" />
         </Grid.RowDefinitions>
 
-        <Border Grid.Row="0" Background="#14161D" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,0,0,1">
-            <Grid Margin="12,0">
+        <!-- Custom application chrome -->
+        <Border Grid.Row="0" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="13,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
+
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Width="25" Height="25" CornerRadius="7" Background="#272136">
-                        <Viewbox Width="19" Height="19">
-                            <Canvas Width="24" Height="24">
-                                <Path Data="M12,12 A5,5 0 0 0 2,12 Z" Fill="#9B7BFF" />
-                                <Path Data="M12,12 A5,5 0 0 1 2,12 Z" Fill="#59D7E8" />
-                                <Path Data="M12,12 A5,5 0 0 1 22,12 Z" Fill="#9B7BFF" />
-                                <Path Data="M12,12 A5,5 0 0 0 22,12 Z" Fill="#59D7E8" />
-                                <Path Data="M12,8 L12,16" Stroke="#F1F1F5" StrokeThickness="1.2" />
-                            </Canvas>
-                        </Viewbox>
+                    <Border Width="27" Height="27" CornerRadius="7"
+                            Background="{StaticResource AccentGradientBrush}">
+                        <Grid>
+                            <TextBlock Text="R" FontSize="18" FontWeight="Bold"
+                                       Foreground="#FFFFFF" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" Margin="0,-1,0,0" />
+                            <Ellipse Width="5" Height="5" Fill="{StaticResource CyanBrush}"
+                                     HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                     Margin="0,0,3,3" />
+                        </Grid>
                     </Border>
-                    <TextBlock Text="RePhoGE" FontSize="13" FontWeight="SemiBold"
+                    <TextBlock Text="RePhoGE" FontSize="14" FontWeight="Bold"
                                Margin="9,0,0,0" VerticalAlignment="Center" />
-                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="13,0" />
-                    <TextBlock Text="{Binding ProjectName}" Foreground="{StaticResource TextSecondaryBrush}"
-                               FontSize="10" VerticalAlignment="Center" />
-                    <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="4" Padding="7,3" Margin="10,0,0,0">
-                        <TextBlock Text="EDITOR" Foreground="{StaticResource AccentBrush}" FontSize="8"
-                                   FontWeight="Bold" />
+                    <Border Width="1" Height="19" Background="{StaticResource LineBrush}"
+                            Margin="15,0" />
+                    <TextBlock Text="{Binding ProjectName}"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="10" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" MaxWidth="390" />
+                    <Border Background="{StaticResource AccentSoftBrush}" CornerRadius="4"
+                            Padding="7,3" Margin="11,0,0,0">
+                        <TextBlock Text="STUDIO" Foreground="{StaticResource AccentBrush}"
+                                   FontSize="8" FontWeight="Bold" />
                     </Border>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" Margin="0,0,6,0" />
-                    <TextBlock Text="C++ RUNTIME SEPARATE" Foreground="{StaticResource TextSecondaryBrush}"
-                               FontSize="9" VerticalAlignment="Center" Margin="0,0,12,0" />
-                    <Button Content="−" Style="{StaticResource QuietButton}" Padding="8,3" FontSize="13"
+                    <TextBlock Text="C++ ENGINE"
+                               Foreground="{StaticResource CyanBrush}" FontSize="8"
+                               FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <TextBlock Text="  /  " Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" VerticalAlignment="Center" />
+                    <TextBlock Text="C# EDITOR"
+                               Foreground="{StaticResource TextSecondaryBrush}" FontSize="8"
+                               FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,16,0" />
+                    <Button Content="—" Style="{StaticResource WindowControlButton}"
                             ToolTip="Minimize" Click="Minimize_OnClick" />
-                    <Button Content="□" Style="{StaticResource QuietButton}" Padding="8,3" FontSize="11"
+                    <Button Content="□" Style="{StaticResource WindowControlButton}"
                             ToolTip="Maximize or restore" Click="Maximize_OnClick" />
-                    <Button Content="×" Style="{StaticResource QuietButton}" Padding="8,3" FontSize="14"
+                    <Button Content="×" Style="{StaticResource WindowCloseButton}"
                             ToolTip="Close" Click="Close_OnClick" />
                 </StackPanel>
             </Grid>
         </Border>
 
-        <Border Grid.Row="1" Background="#1B1D27"
+        <!-- Application menu -->
+        <Border Grid.Row="1" Background="{StaticResource PanelBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
-            <Menu Background="#1B1D27" Foreground="{StaticResource TextPrimaryBrush}"
-                  Padding="8,0" VerticalAlignment="Center">
+            <Menu Background="Transparent" Foreground="{StaticResource TextSecondaryBrush}"
+                  Padding="9,0" VerticalAlignment="Center">
                 <MenuItem Header="_File">
                     <MenuItem Header="Open Project..." Click="OpenProjectMenu_OnClick" />
                     <MenuItem Header="New Project..." Click="CreateProjectMenu_OnClick" />
@@ -89,10 +104,7 @@
                     <MenuItem Header="Exit" Click="Close_OnClick" />
                 </MenuItem>
                 <MenuItem Header="_Edit">
-                    <MenuItem Header="Undo" IsEnabled="False" />
-                    <MenuItem Header="Redo" IsEnabled="False" />
-                    <Separator />
-                    <MenuItem Header="Select All" IsEnabled="False" />
+                    <MenuItem Header="Save Current Document" Command="{Binding SaveCommand}" InputGestureText="Ctrl+S" />
                 </MenuItem>
                 <MenuItem Header="_Engine">
                     <MenuItem Header="Start Native Runtime" Click="StartEngine_OnClick" />
@@ -117,100 +129,147 @@
             </Menu>
         </Border>
 
-        <Border Grid.Row="2" Background="#14161D"
+        <!-- Primary command strip -->
+        <Border Grid.Row="2" Background="{StaticResource PanelRaisedBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
-            <ScrollViewer HorizontalScrollBarVisibility="Auto"
-                          VerticalScrollBarVisibility="Disabled">
-                <StackPanel Orientation="Horizontal" Margin="10,0"
-                            VerticalAlignment="Center">
-                    <Button Content="OPEN PROJECT" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="OpenProject_OnClick" />
-                    <Button Content="NEW PROJECT" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="CreateProject_OnClick" />
-                    <Button Content="CLOSE PROJECT" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Command="{Binding CloseProjectCommand}" />
-                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
-                    <Button Content="DREAMCORE SAMPLE" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Command="{Binding OpenDemoCommand}" />
-                    <Button Content="SAVE" Style="{StaticResource QuietButton}"
-                            Padding="10,4" Command="{Binding SaveCommand}" />
-                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
-                    <Button Content="START ENGINE" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="StartEngine_OnClick" />
-                    <Button Content="RESTART" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="RestartEngine_OnClick" />
-                    <Button Content="STOP" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="StopEngine_OnClick" />
-                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="7,0" />
-                    <Button Content="VISUAL SCRIPTING" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="OpenVisualScripting_OnClick" />
-                    <Button Content="SCRIPT BRIDGE" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="OpenScriptingBridge_OnClick" />
-                    <Button Content="WIDGET DESIGNER" Style="{StaticResource QuietButton}"
-                            Padding="9,4" Click="OpenWidgetDesigner_OnClick" />
-                    <Border Width="1" Height="18" Background="{StaticResource LineBrush}" Margin="9,0" />
-                    <TextBlock Text="{Binding ProjectPath}" Foreground="{StaticResource TextMutedBrush}"
-                               FontSize="9" VerticalAlignment="Center" MaxWidth="420"
-                               TextTrimming="CharacterEllipsis" />
+            <Grid Margin="12,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="OPEN PROJECT" Style="{StaticResource ToolbarButton}"
+                            Click="OpenProject_OnClick" />
+                    <Button Content="NEW PROJECT" Style="{StaticResource ToolbarButton}"
+                            Margin="6,0,0,0" Click="CreateProject_OnClick" />
+                    <Border Width="1" Height="23" Background="{StaticResource LineBrush}" Margin="11,0" />
+                    <Button Content="SAVE" Style="{StaticResource ToolbarPrimaryButton}"
+                            Command="{Binding SaveCommand}" />
+                    <Button Content="CLOSE" Style="{StaticResource ToolbarButton}"
+                            Margin="6,0,0,0" Command="{Binding CloseProjectCommand}" />
                 </StackPanel>
-            </ScrollViewer>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal"
+                            HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Width="1" Height="23" Background="{StaticResource LineBrush}" Margin="8,0" />
+                    <TextBlock Text="RUNTIME" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" FontWeight="Bold" VerticalAlignment="Center" Margin="0,0,9,0" />
+                    <Button Content="▶  START" Style="{StaticResource ToolbarPrimaryButton}"
+                            IsEnabled="{Binding HasProject}" Click="StartEngine_OnClick" />
+                    <Button Content="↻" Style="{StaticResource ToolbarButton}"
+                            ToolTip="Restart native runtime" Margin="5,0,0,0"
+                            IsEnabled="{Binding HasProject}" Click="RestartEngine_OnClick" />
+                    <Button Content="■" Style="{StaticResource ToolbarButton}"
+                            ToolTip="Stop native runtime" Margin="5,0,0,0"
+                            IsEnabled="{Binding HasProject}" Click="StopEngine_OnClick" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="1" Height="23" Background="{StaticResource LineBrush}" Margin="8,0" />
+                    <Button Content="VISUAL SCRIPTING" Style="{StaticResource ToolbarButton}"
+                            Click="OpenVisualScripting_OnClick" />
+                    <Button Content="WIDGET DESIGNER" Style="{StaticResource ToolbarButton}"
+                            Margin="5,0,0,0" Click="OpenWidgetDesigner_OnClick" />
+                    <Button Content="SCRIPT BRIDGE" Style="{StaticResource ToolbarButton}"
+                            Margin="5,0,0,0" Click="OpenScriptingBridge_OnClick" />
+                </StackPanel>
+            </Grid>
         </Border>
 
+        <!-- Main editor workspace -->
         <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="252" MinWidth="205" />
-                <ColumnDefinition Width="5" />
+                <ColumnDefinition Width="258" MinWidth="210" />
+                <ColumnDefinition Width="6" />
                 <ColumnDefinition Width="*" MinWidth="440" />
-                <ColumnDefinition Width="5" />
-                <ColumnDefinition Width="328" MinWidth="270" />
+                <ColumnDefinition Width="6" />
+                <ColumnDefinition Width="330" MinWidth="275" />
             </Grid.ColumnDefinitions>
-            <controls:HierarchyPanel Grid.Column="0" />
-            <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch"
-                          Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
-            <TabControl x:Name="WorkspaceTabs" Grid.Column="2"
-                        Style="{StaticResource EditorTabControl}"
-                        ItemContainerStyle="{StaticResource EditorTabItem}">
-                <TabItem Header="SCENE VIEWPORT">
-                    <controls:ViewportPanel x:Name="SceneViewport" />
-                </TabItem>
-            </TabControl>
-            <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch"
-                          Background="{StaticResource CanvasBrush}" ResizeBehavior="PreviousAndNext" />
-            <controls:InspectorPanel Grid.Column="4" />
+
+            <Border Grid.Column="0" Background="{StaticResource PanelBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+                <controls:HierarchyPanel />
+            </Border>
+
+            <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch"
+                          Background="{StaticResource CanvasBrush}"
+                          ResizeBehavior="PreviousAndNext" />
+
+            <Border Grid.Column="2" Background="{StaticResource ViewportBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,1,0">
+                <TabControl x:Name="WorkspaceTabs"
+                            Style="{StaticResource EditorTabControl}"
+                            ItemContainerStyle="{StaticResource EditorTabItem}">
+                    <TabItem Header="◈  SCENE">
+                        <controls:ViewportPanel x:Name="SceneViewport" />
+                    </TabItem>
+                </TabControl>
+            </Border>
+
+            <GridSplitter Grid.Column="3" Width="6" HorizontalAlignment="Stretch"
+                          Background="{StaticResource CanvasBrush}"
+                          ResizeBehavior="PreviousAndNext" />
+
+            <Border Grid.Column="4" Background="{StaticResource PanelBrush}">
+                <controls:InspectorPanel />
+            </Border>
         </Grid>
 
-        <Border Grid.Row="4" Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,1,0,0">
-            <TabControl x:Name="OutputTabs" Style="{StaticResource EditorTabControl}" ItemContainerStyle="{StaticResource EditorTabItem}">
-                <TabItem Header="PROJECT CONTENT">
+        <!-- Resizable lower dock -->
+        <GridSplitter Grid.Row="4" Height="6" HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch" Background="{StaticResource CanvasBrush}"
+                      ResizeDirection="Rows" ResizeBehavior="PreviousAndNext" />
+
+        <Border Grid.Row="5" Background="{StaticResource PanelBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+            <TabControl x:Name="OutputTabs"
+                        Style="{StaticResource EditorTabControl}"
+                        ItemContainerStyle="{StaticResource EditorTabItem}">
+                <TabItem Header="▦  PROJECT CONTENT">
                     <controls:ContentBrowserPanel />
                 </TabItem>
-                <TabItem Header="OUTPUT LOG">
+                <TabItem Header="≡  OUTPUT LOG">
                     <controls:ConsolePanel />
                 </TabItem>
             </TabControl>
         </Border>
 
-        <Border Grid.Row="5" Background="#12141A" BorderBrush="{StaticResource LineBrush}"
-                BorderThickness="0,1,0,0">
-            <DockPanel Margin="12,0">
+        <!-- Persistent status bar -->
+        <Border Grid.Row="6" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+            <Grid Margin="12,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Ellipse Width="6" Height="6" Fill="{StaticResource GreenBrush}" Margin="0,0,7,0" />
-                    <TextBlock Text="CONTENT EDITOR" Foreground="{StaticResource GreenBrush}" FontSize="8"
-                               FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <Border Width="1" Height="13" Background="{StaticResource LineBrush}" Margin="12,0" />
-                    <TextBlock Text="{Binding Status}" Foreground="{StaticResource TextMutedBrush}"
-                               FontSize="9" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                    <Ellipse Width="6" Height="6" Fill="{StaticResource AccentBrush}" Margin="0,0,7,0" />
+                    <TextBlock Text="{Binding Status}" Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="9" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis" MaxWidth="650" />
                 </StackPanel>
-                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                    <TextBlock Text="{Binding ProjectName}" Foreground="{StaticResource TextSecondaryBrush}" FontSize="8" />
-                    <TextBlock Text="  |  " Foreground="{StaticResource TextMutedBrush}" FontSize="8" />
-                    <TextBlock Text="{Binding SceneFileName}" Foreground="{StaticResource TextMutedBrush}" FontSize="8" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SaveStatus}" Foreground="{StaticResource GreenBrush}"
+                               FontSize="8" FontWeight="Bold" VerticalAlignment="Center" />
+                    <Border Width="1" Height="12" Background="{StaticResource LineBrush}" Margin="11,0" />
+                    <TextBlock Text="{Binding SceneObjectCount, StringFormat={}{0} OBJECTS}"
+                               Foreground="{StaticResource TextMutedBrush}" FontSize="8"
+                               VerticalAlignment="Center" />
+                    <Border Width="1" Height="12" Background="{StaticResource LineBrush}" Margin="11,0" />
+                    <TextBlock Text="{Binding SceneFileName}" Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="8" VerticalAlignment="Center" MaxWidth="170"
+                               TextTrimming="CharacterEllipsis" />
+                    <Border Width="1" Height="12" Background="{StaticResource LineBrush}" Margin="11,0" />
+                    <TextBlock Text="REPHOGE ENGINE" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" FontWeight="SemiBold" VerticalAlignment="Center" />
                 </StackPanel>
-            </DockPanel>
+            </Grid>
         </Border>
 
-        <Border Grid.Row="1" Grid.RowSpan="5" Panel.ZIndex="10">
+        <!-- Project hub replaces the workspace until a project is loaded -->
+        <Border Grid.Row="1" Grid.RowSpan="6" Panel.ZIndex="10">
             <Border.Style>
                 <Style TargetType="Border">
                     <Setter Property="Visibility" Value="Visible" />
