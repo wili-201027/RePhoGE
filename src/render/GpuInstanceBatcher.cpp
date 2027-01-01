@@ -8,7 +8,7 @@
 namespace rpge::render {
 
 GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
-    const RenderPropSnapshot& prop) noexcept {
+    const RenderPropSnapshot& prop, std::uint64_t sourceOrder) {
     GpuInstanceBatchKey key;
     key.primitive = prop.primitive;
     key.room = prop.room;
@@ -28,6 +28,13 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         if (!prop.geometry) key.uniqueIdentity = prop.stableId;
     }
 
+    // Transparent objects cannot be reordered or combined safely: preserve
+    // source order and force one instance per draw batch.
+    if (key.translucent) {
+        key.translucentOrder = sourceOrder;
+        key.uniqueIdentity = prop.stableId;
+    }
+
     // A material asset name can select a descriptor/pipeline variant.
     // Keep the full identity (rather than a hash) to avoid accidental collisions.
     key.materialName = prop.material;
@@ -37,10 +44,15 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
 bool GpuInstanceBatcher::keyLess(
     const GpuInstanceBatchKey& a,
     const GpuInstanceBatchKey& b) noexcept {
-    if (a.primitive != b.primitive) return a.primitive < b.primitive;
     if (a.room != b.room) return a.room < b.room;
     if (a.translucent != b.translucent)
         return a.translucent < b.translucent;
+    if (a.translucent) {
+        if (a.translucentOrder != b.translucentOrder)
+            return a.translucentOrder < b.translucentOrder;
+        return a.uniqueIdentity < b.uniqueIdentity;
+    }
+    if (a.primitive != b.primitive) return a.primitive < b.primitive;
     if (a.geometryRevision != b.geometryRevision)
         return a.geometryRevision < b.geometryRevision;
     if (a.geometryIdentity != b.geometryIdentity)
@@ -73,6 +85,7 @@ void GpuInstanceBatcher::build(
     seenStableIds_.reserve(snapshot.props.size());
     retainedGeometry_.reserve(snapshot.props.size());
 
+    std::uint64_t sourceOrder = 0;
     for (const RenderPropSnapshot& prop : snapshot.props) {
         if (prop.stableId == 0 ||
             prop.room < 0 || prop.room >= 10 ||
@@ -114,7 +127,7 @@ void GpuInstanceBatcher::build(
         history.stageMatrix(prop.stableId, current);
 
         Pending item;
-        item.key = makeKey(prop);
+        item.key = makeKey(prop, sourceOrder);
         item.stableId = prop.stableId;
         if (prop.geometry &&
             retainedGeometry_.insert(prop.geometry.get()).second) {
@@ -152,10 +165,11 @@ void GpuInstanceBatcher::build(
         record.pbrProperties[1] = static_cast<float>(prop.surfaceMaterial.metallic);
         record.pbrProperties[2] = static_cast<float>(prop.surfaceMaterial.ambientOcclusion) - 1.0f;
         record.surfaceEffects[0] = static_cast<float>(prop.surfaceMaterial.heightScale);
-        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity) - 1.0f;
+        record.surfaceEffects[1] = static_cast<float>(prop.surfaceMaterial.opacity);
         record.surfaceEffects[2] = static_cast<float>(prop.surfaceMaterial.transmission);
         record.surfaceEffects[3] = prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
         pending_.push_back(std::move(item));
+        ++sourceOrder;
     }
 
     std::sort(pending_.begin(), pending_.end(),
