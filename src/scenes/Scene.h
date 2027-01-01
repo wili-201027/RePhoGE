@@ -47,6 +47,9 @@ struct MovingTestProp {
     std::uint64_t instanceRevision = 1;
     std::uint64_t renderStateFingerprint = 0;
     bool hasRenderStateFingerprint = false;
+    std::uint64_t geometryContentFingerprint = 0;
+    bool hasGeometryContentFingerprint = false;
+    bool hasLegacyMutableAccess = false;
     DynamicPrimitive primitive = DynamicPrimitive::Box;
     Quat orientation;
     std::vector<Vec3> meshVertices;
@@ -102,6 +105,7 @@ public:
     // setMovingPropGeometry() for edits that should be versioned explicitly.
     std::vector<MovingTestProp>& mutableMovingProps() {
         for (MovingTestProp& prop : movingProps_) {
+            prop.hasLegacyMutableAccess = true;
             if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
                 ++prop.geometryRevision;
                 prop.geometrySnapshot.reset();
@@ -112,7 +116,14 @@ public:
     }
     bool setMovingPropGeometry(std::uint64_t stableId,
         std::vector<Vec3> vertices, std::vector<std::uint32_t> indices);
-    MovingTestProp& spawnMovingProp(MovingTestProp prop) { if (prop.stableId == 0) prop.stableId = nextStablePropId_++; movingProps_.push_back(std::move(prop)); return movingProps_.back(); }
+    MovingTestProp& spawnMovingProp(MovingTestProp prop) {
+        if (prop.stableId == 0) prop.stableId = nextStablePropId_++;
+        // Returning a mutable reference is a compatibility API. Track the
+        // geometry payload so retained references cannot stale immutable snapshots.
+        prop.hasLegacyMutableAccess = true;
+        movingProps_.push_back(std::move(prop));
+        return movingProps_.back();
+    }
     MovingTestLight& spawnMovingLight(MovingTestLight light) { if (light.stableId == 0) light.stableId = nextStableLightId_++; movingLights_.push_back(std::move(light)); return movingLights_.back(); }
     std::vector<MovingTestLight>& mutableMovingLights() { return movingLights_; }
     void setCameraPosition(const Vec3& position) { cameraPosition_ = position; }
