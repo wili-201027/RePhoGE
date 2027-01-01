@@ -29,4 +29,14 @@
     <SolidColorBrush x:Key="GreenBrush" Color="{StaticResource GreenColor}" />
     <SolidColorBrush x:Key="AmberBrush" Color="{StaticResource AmberColor}" />
     <SolidColorBrush x:Key="RedBrush" Color="{StaticResource RedColor}" />
+
+    <LinearGradientBrush x:Key="ChromeBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#171C27" Offset="0" />
+        <GradientStop Color="#11151E" Offset="1" />
+    </LinearGradientBrush>
+    <LinearGradientBrush x:Key="AccentGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Color="#A78BFA" Offset="0" />
+        <GradientStop Color="#7560D8" Offset="1" />
+    </LinearGradientBrush>
+    <SolidColorBrush x:Key="ViewportBrush" Color="#0B0E14" />
 </ResourceDictionary>
