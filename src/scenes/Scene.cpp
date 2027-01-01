@@ -568,6 +568,8 @@ std::uint64_t Scene::addMovingProp(MovingTestProp prop) {
         }
         prop.stableId = nextStablePropId_++;
     } else {
+        if (prop.stableId == std::numeric_limits<std::uint64_t>::max())
+            return 0;
         for (const MovingTestProp& existing : movingProps_) {
             if (existing.stableId == prop.stableId) return 0;
         }
@@ -609,9 +611,19 @@ bool Scene::setMovingPropTransform(
     }
     for (MovingTestProp& prop : movingProps_) {
         if (prop.stableId != stableId) continue;
+        const Quat normalized = orientation.normalized();
+        if (prop.center.x == center.x && prop.center.y == center.y &&
+            prop.center.z == center.z && prop.size.x == size.x &&
+            prop.size.y == size.y && prop.size.z == size.z &&
+            prop.orientation.w == normalized.w &&
+            prop.orientation.x == normalized.x &&
+            prop.orientation.y == normalized.y &&
+            prop.orientation.z == normalized.z) {
+            return true;
+        }
         prop.center = center;
         prop.size = size;
-        prop.orientation = orientation.normalized();
+        prop.orientation = normalized;
         markVersionedRenderPropDirty(prop);
         return true;
     }
@@ -634,6 +646,17 @@ bool Scene::setMovingPropAppearance(
     }
     for (MovingTestProp& prop : movingProps_) {
         if (prop.stableId != stableId) continue;
+        const bool changed =
+            prop.color != color ||
+            prop.surfaceMaterial.roughness != surfaceMaterial.roughness ||
+            prop.surfaceMaterial.metallic != surfaceMaterial.metallic ||
+            prop.surfaceMaterial.ambientOcclusion != surfaceMaterial.ambientOcclusion ||
+            prop.surfaceMaterial.heightScale != surfaceMaterial.heightScale ||
+            prop.surfaceMaterial.opacity != surfaceMaterial.opacity ||
+            prop.surfaceMaterial.transmission != surfaceMaterial.transmission ||
+            prop.surfaceMaterial.alphaMasked != surfaceMaterial.alphaMasked ||
+            prop.material != material;
+        if (!changed) return true;
         prop.color = color;
         prop.surfaceMaterial = surfaceMaterial;
         prop.material = std::move(material);
@@ -665,10 +688,13 @@ bool Scene::setMovingPropGeometry(
         if (index >= vertices.size()) return false;
     for (MovingTestProp& prop : movingProps_) {
         if (prop.stableId != stableId) continue;
+        if (prop.geometryRevision ==
+            std::numeric_limits<std::uint64_t>::max()) {
+            return false;
+        }
         prop.meshVertices = std::move(vertices);
         prop.meshIndices = std::move(indices);
         ++prop.geometryRevision;
-        ++prop.instanceRevision;
         auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
         geometry->revision = prop.geometryRevision;
         geometry->vertices = prop.meshVertices;
