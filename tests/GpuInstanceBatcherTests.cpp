@@ -47,6 +47,8 @@ int main() {
     assert(frame0.stats.batches == 5);
     assert(frame0.stats.duplicateStableIds == 1);
     assert(frame0.stats.skippedInvalid == 0);
+    assert(frame0.stats.transformCacheHits == 0);
+    assert(frame0.stats.transformRebuilds == 6);
     assert(frame0.geometryLeases.size() == 1);
     assert(frame0.geometryLeases[0] == oldGeometry);
 
@@ -101,6 +103,8 @@ int main() {
     GpuInstanceBatcher::Frame frame1;
     batcher.build(snapshot, history, frame1);
     assert(frame1.frameId == 2);
+    assert(frame1.stats.transformCacheHits == 5);
+    assert(frame1.stats.transformRebuilds == 1);
     assert(frame1.geometryLeases.size() == 1);
     assert(frame1.geometryLeases[0] == newGeometry);
     assert(frame0.geometryLeases.size() == 1);
@@ -126,6 +130,8 @@ int main() {
     snapshot.frameId = 3;
     GpuInstanceBatcher::Frame frame0Reused;
     batcher.build(snapshot, history, frame0Reused);
+    assert(frame0Reused.stats.transformCacheHits == 6);
+    assert(frame0Reused.stats.transformRebuilds == 0);
 
     bool settledMoved = false;
     for (const auto& batch : frame0Reused.batches) {
@@ -146,6 +152,8 @@ int main() {
     GpuInstanceBatcher::Frame builtinsOnly;
     InstanceTransformHistory builtinHistory;
     batcher.build(snapshot, builtinHistory, builtinsOnly, nullptr, false, 0x0Fu);
+    assert(builtinsOnly.stats.transformCacheHits == 4);
+    assert(builtinsOnly.stats.transformRebuilds == 0);
     assert(builtinsOnly.stats.instances == 4);
     assert(builtinsOnly.stats.skippedUnsupported == 2);
     for (const auto& batch : builtinsOnly.batches) {
