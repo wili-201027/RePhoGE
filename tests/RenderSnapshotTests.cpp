@@ -154,6 +154,18 @@ int main() {
     const std::uint64_t versionedId =
         versionedScene.addMovingProp(std::move(versionedProp));
     assert(versionedId != 0);
+
+    MovingTestProp duplicateVersioned;
+    duplicateVersioned.stableId = versionedId;
+    assert(versionedScene.addMovingProp(std::move(duplicateVersioned)) == 0);
+
+    MovingTestProp duplicateLegacy;
+    duplicateLegacy.stableId = versionedId;
+    MovingTestProp& remappedLegacy =
+        versionedScene.spawnMovingProp(std::move(duplicateLegacy));
+    assert(remappedLegacy.stableId != versionedId);
+    assert(remappedLegacy.stableId != 0);
+
     const auto versionedFrame0 = versionedScene.buildRenderSnapshot(120);
     const auto versionedFrame1 = versionedScene.buildRenderSnapshot(121);
     assert(versionedFrame0.props.size() == 1);
