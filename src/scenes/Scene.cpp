@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <stdexcept>
 #include <GLFW/glfw3.h>
@@ -29,6 +30,45 @@ Vec3 axisVector(const std::string& axis) {
     if (axis == "Y") return Vec3(0.0, 1.0, 0.0);
     if (axis == "Z") return Vec3(0.0, 0.0, 1.0);
     return Vec3();
+}
+
+std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
+    // Hash only the compact render state. Large vertex/index arrays are
+    // versioned through geometryRevision and immutable geometry snapshots,
+    // avoiding a full mesh scan on every frame.
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto addBytes = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    const auto add = [&addBytes](const auto& value) {
+        addBytes(&value, sizeof(value));
+    };
+
+    add(prop.primitive);
+    add(prop.orientation.w);
+    add(prop.orientation.x);
+    add(prop.orientation.y);
+    add(prop.orientation.z);
+    add(prop.center.x); add(prop.center.y); add(prop.center.z);
+    add(prop.size.x); add(prop.size.y); add(prop.size.z);
+    add(prop.color[0]); add(prop.color[1]); add(prop.color[2]);
+    add(prop.room);
+    add(prop.surfaceMaterial.roughness);
+    add(prop.surfaceMaterial.metallic);
+    add(prop.surfaceMaterial.ambientOcclusion);
+    add(prop.surfaceMaterial.heightScale);
+    add(prop.surfaceMaterial.opacity);
+    add(prop.surfaceMaterial.transmission);
+    add(prop.surfaceMaterial.alphaMasked);
+    add(prop.geometryRevision);
+    const auto* geometryIdentity = prop.geometrySnapshot.get();
+    add(reinterpret_cast<std::uintptr_t>(geometryIdentity));
+    addBytes(prop.material.data(), prop.material.size());
+    return hash;
 }
 
 std::filesystem::path projectContentDirectory() {
@@ -555,6 +595,19 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
             geometry->indices = prop.meshIndices;
             prop.geometrySnapshot = std::move(geometry);
         }
+        // Mutable accessors are retained for source compatibility. Compare
+        // compact render-state values at snapshot publication so a caller that
+        // kept a mutable reference cannot leave the GPU revision stale.
+        const std::uint64_t fingerprint = renderPropFingerprint(prop);
+        if (!prop.hasRenderStateFingerprint) {
+            prop.renderStateFingerprint = fingerprint;
+            prop.hasRenderStateFingerprint = true;
+        } else if (prop.renderStateFingerprint != fingerprint) {
+            ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            prop.renderStateFingerprint = fingerprint;
+        }
+
         rpge::render::RenderPropSnapshot copy;
         copy.stableId = prop.stableId;
         copy.instanceRevision = prop.instanceRevision;
