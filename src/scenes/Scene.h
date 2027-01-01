@@ -45,6 +45,8 @@ enum class DynamicPrimitive : std::uint8_t { Box, Sphere, Cylinder, Cone, Triang
 struct MovingTestProp {
     std::uint64_t stableId = 0;
     std::uint64_t instanceRevision = 1;
+    std::uint64_t renderStateFingerprint = 0;
+    bool hasRenderStateFingerprint = false;
     DynamicPrimitive primitive = DynamicPrimitive::Box;
     Quat orientation;
     std::vector<Vec3> meshVertices;
