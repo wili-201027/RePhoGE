@@ -80,7 +80,12 @@ std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
     add(prop.orientation.y);
     add(prop.orientation.z);
     add(prop.center.x); add(prop.center.y); add(prop.center.z);
+    add(prop.baseCenter.x); add(prop.baseCenter.y); add(prop.baseCenter.z);
     add(prop.size.x); add(prop.size.y); add(prop.size.z);
+    add(prop.motionAxis.x); add(prop.motionAxis.y); add(prop.motionAxis.z);
+    add(prop.motionAmplitude);
+    add(prop.motionFrequency);
+    add(prop.motionPhase);
     add(prop.color[0]); add(prop.color[1]); add(prop.color[2]);
     add(prop.room);
     add(prop.surfaceMaterial.roughness);
