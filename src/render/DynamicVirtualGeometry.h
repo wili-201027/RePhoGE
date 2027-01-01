@@ -119,6 +119,47 @@ public:
         return out.valid;
     }
 
+    bool extractSelectedLocalGeometry(
+        const DynamicMeshSource& source,
+        const DynamicMeshSelection& selection,
+        std::vector<Vec3>& positions,
+        std::vector<std::uint32_t>& indices) const {
+        auto found = entries_.find(source.stableId);
+        if (!selection.valid || !source.geometry || found == entries_.end() ||
+            !found->second.valid ||
+            found->second.revision != source.geometryRevision ||
+            found->second.geometry.get() != source.geometry.get() ||
+            selection.stableId != source.stableId ||
+            selection.geometryRevision != source.geometryRevision ||
+            selection.selectionRevision != found->second.selectionRevision ||
+            selection.sourceIndices.size() % 3 != 0) {
+            return false;
+        }
+
+        const Entry& entry = found->second;
+        const auto& baseVertices = entry.mesh.positions();
+        std::vector<std::uint32_t> remap(
+            baseVertices.size(), std::numeric_limits<std::uint32_t>::max());
+        positions.clear();
+        indices.clear();
+        positions.reserve(std::min(baseVertices.size(),
+                                    selection.sourceIndices.size()));
+        indices.reserve(selection.sourceIndices.size());
+        for (const std::uint32_t sourceIndex : selection.sourceIndices) {
+            if (sourceIndex >= baseVertices.size()) return false;
+            std::uint32_t& destination = remap[sourceIndex];
+            if (destination == std::numeric_limits<std::uint32_t>::max()) {
+                if (positions.size() >= std::numeric_limits<std::uint32_t>::max())
+                    return false;
+                const auto& vertex = baseVertices[sourceIndex];
+                destination = static_cast<std::uint32_t>(positions.size());
+                positions.emplace_back(vertex.x, vertex.y, vertex.z);
+            }
+            indices.push_back(destination);
+        }
+        return !positions.empty() && !indices.empty();
+    }
+
     bool expandWorld(const DynamicMeshSource& source,
                      const DynamicMeshSelection& selection,
                      std::vector<Vec3>& positions,
