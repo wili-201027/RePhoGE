@@ -6171,7 +6171,8 @@ struct VulkanRenderer::Impl {
             key.detailRevision = detailRevision;
 
             auto found = dynamicGpuMeshCache.find(key);
-            if (found == dynamicGpuMeshCache.end()) {
+            bool cacheHit = found != dynamicGpuMeshCache.end();
+            if (!cacheHit) {
                 std::vector<Vec3> localPositions;
                 std::vector<std::uint32_t> localIndices;
                 if (!dynamicGeometry.extractSelectedLocalGeometry(
@@ -6286,6 +6287,7 @@ struct VulkanRenderer::Impl {
                     destroyBuffer(entry.vertices);
                     destroyBuffer(entry.indices);
                     found = inserted.first;
+                    cacheHit = true;
                 } else {
                     dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
                     found = inserted.first;
@@ -6309,13 +6311,10 @@ struct VulkanRenderer::Impl {
 
             entry.preparedFrame = snapshot.frameId;
             entry.lastUsedSerial = std::max(entry.lastUsedSerial, frameSerial);
-            if (dynamicGpuMeshCacheHits <
-                std::numeric_limits<std::uint64_t>::max() &&
-                found->second.residentBytes != 0 &&
-                entry.preparedFrame == snapshot.frameId) {
-                // A just-created entry was already counted as a miss.
-                if (entry.lastUsedSerial < frameSerial)
-                    ++dynamicGpuMeshCacheHits;
+            if (cacheHit &&
+                dynamicGpuMeshCacheHits <
+                    std::numeric_limits<std::uint64_t>::max()) {
+                ++dynamicGpuMeshCacheHits;
             }
             preparedDynamicMeshSelectionRevisions[prop.stableId] = detailRevision;
             gpuInstancedDynamicMeshIds.insert(prop.stableId);
