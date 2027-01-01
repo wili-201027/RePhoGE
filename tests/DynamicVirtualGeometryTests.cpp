@@ -61,6 +61,7 @@ int main(){
         transformedSource,transformedWorldView,0,transformedSelection));
     assert(localSelection.sourceIndices==transformedSelection.sourceIndices);
     assert(localSelection.stats.triangles==transformedSelection.stats.triangles);
+    assert(cache.erase(transformedSource.stableId));
 
     // The GPU path consumes compact local positions and triangle indices.
     // Every emitted index must address the compact array, and each unique
@@ -123,7 +124,7 @@ int main(){
     revised->indices={0,1,4,1,2,4,2,3,4,3,0,4};
     source.geometryRevision=2;source.geometry=revised;
     assert(cache.buildOrUpdate(source));
-    assert(cache.stats().rebuiltMeshes==4);
+    assert(cache.stats().rebuiltMeshes==5);
     assert(cache.size()==1);
     assert(cache.erase(source.stableId));
 }
