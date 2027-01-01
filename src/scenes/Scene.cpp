@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <GLFW/glfw3.h>
 
@@ -550,6 +551,111 @@ void Scene::rebuildEditorSceneView() {
     editorWorldRevision_ = revision;
 }
 
+namespace {
+void markVersionedRenderPropDirty(MovingTestProp& prop) {
+    ++prop.instanceRevision;
+    if (prop.instanceRevision == 0) ++prop.instanceRevision;
+    prop.renderStateFingerprint = renderPropFingerprint(prop);
+    prop.hasRenderStateFingerprint = true;
+}
+}
+
+std::uint64_t Scene::addMovingProp(MovingTestProp prop) {
+    if (prop.stableId == 0) {
+        if (nextStablePropId_ == 0 ||
+            nextStablePropId_ == std::numeric_limits<std::uint64_t>::max()) {
+            return 0;
+        }
+        prop.stableId = nextStablePropId_++;
+    } else {
+        for (const MovingTestProp& existing : movingProps_) {
+            if (existing.stableId == prop.stableId) return 0;
+        }
+        nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
+    }
+
+    if (prop.meshIndices.size() % 3 != 0) return 0;
+    for (const std::uint32_t index : prop.meshIndices) {
+        if (index >= prop.meshVertices.size()) return 0;
+    }
+    if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
+        if (prop.geometryRevision == 0) prop.geometryRevision = 1;
+        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+        geometry->revision = prop.geometryRevision;
+        geometry->vertices = prop.meshVertices;
+        geometry->indices = prop.meshIndices;
+        prop.geometrySnapshot = std::move(geometry);
+    }
+
+    prop.hasLegacyMutableAccess = false;
+    prop.hasGeometryContentFingerprint = false;
+    prop.renderStateFingerprint = renderPropFingerprint(prop);
+    prop.hasRenderStateFingerprint = true;
+    const std::uint64_t stableId = prop.stableId;
+    movingProps_.push_back(std::move(prop));
+    return stableId;
+}
+
+bool Scene::setMovingPropTransform(
+    std::uint64_t stableId, const Vec3& center, const Vec3& size,
+    const Quat& orientation) {
+    if (stableId == 0 ||
+        !std::isfinite(center.x) || !std::isfinite(center.y) ||
+        !std::isfinite(center.z) || !std::isfinite(size.x) ||
+        !std::isfinite(size.y) || !std::isfinite(size.z) ||
+        !std::isfinite(orientation.w) || !std::isfinite(orientation.x) ||
+        !std::isfinite(orientation.y) || !std::isfinite(orientation.z)) {
+        return false;
+    }
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        prop.center = center;
+        prop.size = size;
+        prop.orientation = orientation.normalized();
+        markVersionedRenderPropDirty(prop);
+        return true;
+    }
+    return false;
+}
+
+bool Scene::setMovingPropAppearance(
+    std::uint64_t stableId, const std::array<float, 3>& color,
+    const SurfaceMaterial& surfaceMaterial, std::string material) {
+    if (stableId == 0 ||
+        !std::isfinite(color[0]) || !std::isfinite(color[1]) ||
+        !std::isfinite(color[2]) ||
+        !std::isfinite(surfaceMaterial.roughness) ||
+        !std::isfinite(surfaceMaterial.metallic) ||
+        !std::isfinite(surfaceMaterial.ambientOcclusion) ||
+        !std::isfinite(surfaceMaterial.heightScale) ||
+        !std::isfinite(surfaceMaterial.opacity) ||
+        !std::isfinite(surfaceMaterial.transmission)) {
+        return false;
+    }
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        prop.color = color;
+        prop.surfaceMaterial = surfaceMaterial;
+        prop.material = std::move(material);
+        markVersionedRenderPropDirty(prop);
+        return true;
+    }
+    return false;
+}
+
+bool Scene::setMovingPropRoom(std::uint64_t stableId, int room) {
+    if (stableId == 0 || room < 0 || room >= 10) return false;
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        if (prop.room != room) {
+            prop.room = room;
+            markVersionedRenderPropDirty(prop);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool Scene::setMovingPropGeometry(
     std::uint64_t stableId,
     std::vector<Vec3> vertices,
@@ -571,6 +677,11 @@ bool Scene::setMovingPropGeometry(
         prop.geometryContentFingerprint =
             renderGeometryContentFingerprint(prop);
         prop.hasGeometryContentFingerprint = true;
+        if (!prop.hasLegacyMutableAccess) {
+            prop.renderStateFingerprint = renderPropFingerprint(prop);
+            prop.hasRenderStateFingerprint = true;
+        }
+        markVersionedRenderPropDirty(prop);
         return true;
     }
     return false;
