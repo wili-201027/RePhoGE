@@ -11,6 +11,7 @@
 #include <memory>
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -43,10 +44,46 @@ struct DynamicGeometryStats {
 };
 
 class DynamicVirtualGeometry {
+    struct SharedMeshKey {
+        const RenderGeometrySnapshot* geometry = nullptr;
+        std::uint64_t revision = 0;
+        std::uint32_t clusterTriangles = 0;
+        std::uint32_t groupSize = 0;
+
+        friend bool operator==(const SharedMeshKey& a,
+                               const SharedMeshKey& b) noexcept {
+            return a.geometry == b.geometry &&
+                a.revision == b.revision &&
+                a.clusterTriangles == b.clusterTriangles &&
+                a.groupSize == b.groupSize;
+        }
+    };
+
+    struct SharedMeshKeyHash {
+        std::size_t operator()(const SharedMeshKey& key) const noexcept {
+            std::uint64_t hash = 0xD1A6C0DE9B137A51ull;
+            const auto mixValue = [&hash](std::uint64_t value) {
+                value ^= value >> 30;
+                value *= 0xBF58476D1CE4E5B9ull;
+                value ^= value >> 27;
+                value *= 0x94D049BB133111EBull;
+                value ^= value >> 31;
+                hash ^= value + 0x9E3779B97F4A7C15ull +
+                    (hash << 6) + (hash >> 2);
+            };
+            mixValue(static_cast<std::uint64_t>(
+                reinterpret_cast<std::uintptr_t>(key.geometry)));
+            mixValue(key.revision);
+            mixValue(key.clusterTriangles);
+            mixValue(key.groupSize);
+            return static_cast<std::size_t>(hash);
+        }
+    };
+
     struct Entry {
         std::uint64_t revision=0;
         std::shared_ptr<const RenderGeometrySnapshot> geometry;
-        vgeo::VirtualMesh mesh;
+        std::shared_ptr<const vgeo::VirtualMesh> mesh;
         vgeo::BuildOptions options;
         bool valid=false;
         std::uint64_t lastSelectionKey=0;
@@ -65,34 +102,63 @@ public:
            source.geometry->vertices.size()<3 ||
            source.geometry->indices.size()<3 ||
            source.geometry->indices.size()%3!=0 ||
-           source.geometry->revision!=source.geometryRevision)return false;
-        for(std::uint32_t index:source.geometry->indices)
-            if(index>=source.geometry->vertices.size())return false;
+           source.geometry->revision!=source.geometryRevision) return false;
+
         Entry& entry=entries_[source.stableId];
         if(entry.valid&&entry.revision==source.geometryRevision&&
            entry.geometry.get()==source.geometry.get()&&
            entry.options.clusterTriangles==options.clusterTriangles&&
-           entry.options.groupSize==options.groupSize)return false;
-        std::vector<vgeo::V3> converted;
-        converted.reserve(source.geometry->vertices.size());
-        for(const Vec3& vertex : source.geometry->vertices)
-            converted.push_back({static_cast<float>(vertex.x),
-                                 static_cast<float>(vertex.y),
-                                 static_cast<float>(vertex.z)});
-        vgeo::VirtualMesh mesh;
-        mesh.build(converted,source.geometry->indices,options);
-        if(mesh.clusters().empty())return false;
-        entry.mesh=std::move(mesh);
+           entry.options.groupSize==options.groupSize) return false;
+
+        // Multiple scene objects may share the same immutable geometry
+        // snapshot. Build its virtual hierarchy once and let each object keep
+        // independent camera selection/history state around the shared mesh.
+        const SharedMeshKey sharedKey{
+            source.geometry.get(), source.geometryRevision,
+            options.clusterTriangles, options.groupSize};
+        std::shared_ptr<const vgeo::VirtualMesh> sharedMesh;
+        auto shared=sharedMeshes_.find(sharedKey);
+        if(shared!=sharedMeshes_.end())
+            sharedMesh=shared->second.lock();
+
+        if(!sharedMesh) {
+            for(std::uint32_t index:source.geometry->indices)
+                if(index>=source.geometry->vertices.size()) return false;
+            std::vector<vgeo::V3> converted;
+            converted.reserve(source.geometry->vertices.size());
+            for(const Vec3& vertex : source.geometry->vertices)
+                converted.push_back({static_cast<float>(vertex.x),
+                                     static_cast<float>(vertex.y),
+                                     static_cast<float>(vertex.z)});
+            auto mesh=std::make_shared<vgeo::VirtualMesh>();
+            mesh->build(converted,source.geometry->indices,options);
+            if(mesh->clusters().empty()) return false;
+            sharedMesh=std::move(mesh);
+            sharedMeshes_[sharedKey]=sharedMesh;
+            ++rebuiltMeshes_;
+        }
+
+        entry.mesh=std::move(sharedMesh);
         entry.geometry=source.geometry;
         entry.revision=source.geometryRevision;
-        ++rebuiltMeshes_;
         entry.options=options;
         entry.valid=true;
         entry.lastSelectionKey=0;
         entry.selectedClusters.clear();
+        entry.selectionStats={};
+        ++entry.selectionRevision;
         entry.expandedValid=false;
         entry.expandedPositions.clear();
         entry.expandedIndices.clear();
+
+        // Weak entries cost only key storage. Prune expired keys periodically
+        // so pointer reuse cannot grow the lookup table without bound.
+        if(sharedMeshes_.size()>entries_.size()*2u+64u) {
+            for(auto it=sharedMeshes_.begin();it!=sharedMeshes_.end();) {
+                if(it->second.expired()) it=sharedMeshes_.erase(it);
+                else ++it;
+            }
+        }
         return true;
     }
 
@@ -109,8 +175,8 @@ public:
         if (!makeLocalView(source, view, localView)) return false;
         const std::uint64_t key=selectionKey(localView,triangleBudget);
         if(entry.lastSelectionKey!=key){
-            entry.mesh.select(localView,triangleBudget,entry.selectedClusters,
-                              entry.selectionStats);
+            entry.mesh->select(localView,triangleBudget,entry.selectedClusters,
+                               entry.selectionStats);
             entry.lastSelectionKey=key;
             ++entry.selectionRevision;
         }
@@ -120,7 +186,7 @@ public:
         out.selectedClusters=entry.selectedClusters;
         out.sourceIndices.clear();
         if (includeSourceIndices) {
-            entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
+            entry.mesh->appendIndices(entry.selectedClusters,out.sourceIndices);
         }
         out.stats=entry.selectionStats;
         out.valid=!out.selectedClusters.empty() &&
@@ -150,14 +216,14 @@ public:
         if (!selection.sourceIndices.empty()) {
             selectedSourceIndices = selection.sourceIndices;
         } else {
-            entry.mesh.appendIndices(selection.selectedClusters,
-                                     selectedSourceIndices);
+            entry.mesh->appendIndices(selection.selectedClusters,
+                                      selectedSourceIndices);
         }
         if (selectedSourceIndices.size() < 3 ||
             selectedSourceIndices.size() % 3 != 0) {
             return false;
         }
-        const auto& baseVertices = entry.mesh.positions();
+        const auto& baseVertices = entry.mesh->positions();
 
         // Reuse a generation-stamped remap table. A cache miss for a new LOD
         // should touch only selected source vertices, not zero the entire
@@ -217,7 +283,7 @@ public:
         addDouble(rotation.w);addDouble(rotation.x);addDouble(rotation.y);addDouble(rotation.z);
         key=mix(key,selection.selectionRevision);
         if(!entry.expandedValid || entry.expandedKey!=key) {
-            const auto& baseVertices=entry.mesh.positions();
+            const auto& baseVertices=entry.mesh->positions();
             std::vector<std::uint32_t> remap(baseVertices.size(),
                 std::numeric_limits<std::uint32_t>::max());
             std::vector<Vec3> expandedPositions;
@@ -249,14 +315,25 @@ public:
         return true;
     }
 
-    bool erase(std::uint64_t stableId){return entries_.erase(stableId)!=0;}
-    void clear(){entries_.clear();}
+    bool erase(std::uint64_t stableId){
+        const bool erased=entries_.erase(stableId)!=0;
+        if(sharedMeshes_.size()>entries_.size()*2u+64u) {
+            for(auto it=sharedMeshes_.begin();it!=sharedMeshes_.end();) {
+                if(it->second.expired()) it=sharedMeshes_.erase(it);
+                else ++it;
+            }
+        }
+        return erased;
+    }
+    void clear(){entries_.clear();sharedMeshes_.clear();}
     std::size_t size()const noexcept{return entries_.size();}
     DynamicGeometryStats stats()const noexcept{
         DynamicGeometryStats result;result.cachedMeshes=entries_.size();
         result.rebuiltMeshes=rebuiltMeshes_;
-        for(const auto& item:entries_)if(item.second.valid) {
-            result.sourceTriangles+=item.second.mesh.sourceTriangleCount();
+        std::unordered_set<const vgeo::VirtualMesh*> counted;
+        for(const auto& item:entries_)if(item.second.valid&&item.second.mesh) {
+            if(counted.insert(item.second.mesh.get()).second)
+                result.sourceTriangles+=item.second.mesh->sourceTriangleCount();
             result.selectedTriangles+=item.second.selectionStats.triangles;
         }
         return result;
@@ -356,6 +433,8 @@ private:
         h=mix(h,view.useFrustum?1:0);h=mix(h,budget);return h;
     }
     std::unordered_map<std::uint64_t,Entry> entries_;
+    std::unordered_map<SharedMeshKey,
+        std::weak_ptr<const vgeo::VirtualMesh>,SharedMeshKeyHash> sharedMeshes_;
     mutable std::vector<std::uint32_t> remapScratch_;
     mutable std::vector<std::uint32_t> remapStamps_;
     mutable std::uint32_t remapGeneration_=0;
