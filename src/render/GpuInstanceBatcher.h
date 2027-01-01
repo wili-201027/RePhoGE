@@ -33,6 +33,7 @@ struct GpuInstanceBatchKey {
                a.translucent == b.translucent &&
                a.geometryRevision == b.geometryRevision &&
                a.geometryIdentity == b.geometryIdentity &&
+               a.detailRevision == b.detailRevision &&
                a.uniqueIdentity == b.uniqueIdentity &&
                a.translucentOrder == b.translucentOrder;
     }
@@ -80,7 +81,9 @@ public:
         Frame& output,
         const std::array<Vec3, 10>* roomIndirectRadiance = nullptr,
         bool includeTranslucent = true,
-        std::uint32_t primitiveMask = 0xFFFFFFFFu);
+        std::uint32_t primitiveMask = 0xFFFFFFFFu,
+        const std::unordered_map<std::uint64_t, std::uint64_t>*
+            meshSelectionRevisions = nullptr);
 
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
@@ -95,7 +98,9 @@ private:
     };
 
     static GpuInstanceBatchKey makeKey(
-        const RenderPropSnapshot& prop, std::uint64_t sourceOrder);
+        const RenderPropSnapshot& prop,
+        std::uint64_t sourceOrder,
+        std::uint64_t detailRevision);
     static bool keyLess(const GpuInstanceBatchKey& a,
                         const GpuInstanceBatchKey& b) noexcept;
 
