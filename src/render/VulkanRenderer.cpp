@@ -6175,6 +6175,9 @@ struct VulkanRenderer::Impl {
         extra += " | INST " + std::to_string(gpuInstanceBatchStats.instances) +
             " B " + std::to_string(gpuInstanceBatchStats.batches) +
             " UP " + std::to_string(gpuInstanceUploadBytes / 1024u) + " KB";
+        extra += " | XFM H " +
+            std::to_string(gpuInstanceBatchStats.transformCacheHits) +
+            " R " + std::to_string(gpuInstanceBatchStats.transformRebuilds);
         if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
             std::string fog = lighting::fogTypeName(
                 static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
