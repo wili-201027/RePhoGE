@@ -140,5 +140,17 @@ int main() {
         }
     }
     assert(settledMoved);
+
+    // The first Vulkan instancing path accepts only opaque built-in primitives.
+    // Custom meshes and translucency remain on the existing renderer path.
+    GpuInstanceBatcher::Frame builtinsOnly;
+    InstanceTransformHistory builtinHistory;
+    batcher.build(snapshot, builtinHistory, builtinsOnly, nullptr, false, 0x0Fu);
+    assert(builtinsOnly.stats.instances == 3);
+    assert(builtinsOnly.stats.skippedUnsupported == 3);
+    for (const auto& batch : builtinsOnly.batches) {
+        assert(batch.key.primitive < 4);
+        assert(!batch.key.translucent);
+    }
     return 0;
 }
