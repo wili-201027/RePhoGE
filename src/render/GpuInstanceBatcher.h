@@ -24,6 +24,7 @@ struct GpuInstanceBatchKey {
     std::uint64_t geometryRevision = 0;
     std::uintptr_t geometryIdentity = 0;
     std::uint64_t uniqueIdentity = 0;
+    std::uint64_t translucentOrder = 0;
     std::string materialName;
 
     friend bool operator==(const GpuInstanceBatchKey& a,
@@ -34,6 +35,7 @@ struct GpuInstanceBatchKey {
                a.geometryRevision == b.geometryRevision &&
                a.geometryIdentity == b.geometryIdentity &&
                a.uniqueIdentity == b.uniqueIdentity &&
+               a.translucentOrder == b.translucentOrder &&
                a.materialName == b.materialName;
     }
 };
@@ -86,7 +88,8 @@ private:
         GpuRecord record{};
     };
 
-    static GpuInstanceBatchKey makeKey(const RenderPropSnapshot& prop);
+    static GpuInstanceBatchKey makeKey(
+        const RenderPropSnapshot& prop, std::uint64_t sourceOrder);
     static bool keyLess(const GpuInstanceBatchKey& a,
                         const GpuInstanceBatchKey& b);
 
