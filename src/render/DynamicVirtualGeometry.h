@@ -327,7 +327,7 @@ public:
     }
     void clear(){entries_.clear();sharedMeshes_.clear();}
     std::size_t size()const noexcept{return entries_.size();}
-    DynamicGeometryStats stats()const noexcept{
+    DynamicGeometryStats stats() const {
         DynamicGeometryStats result;result.cachedMeshes=entries_.size();
         result.rebuiltMeshes=rebuiltMeshes_;
         std::unordered_set<const vgeo::VirtualMesh*> counted;
