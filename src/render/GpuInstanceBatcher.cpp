@@ -46,10 +46,8 @@ bool GpuInstanceBatcher::keyLess(
     if (a.geometryIdentity != b.geometryIdentity)
         return a.geometryIdentity < b.geometryIdentity;
     if (a.uniqueIdentity != b.uniqueIdentity)
-        if (a.uniqueIdentity != b.uniqueIdentity)
         return a.uniqueIdentity < b.uniqueIdentity;
     return a.materialName < b.materialName;
-    return a.materialVariant < b.materialVariant;
 }
 
 const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
