@@ -4753,7 +4753,6 @@ struct VulkanRenderer::Impl {
             writeRenderInstanceDescriptor(frameIndex);
             destroyBuffer(old);
             renderInstanceUploadedCount[frameIndex] = 0;
-            renderInstanceUploadedCount[frameIndex] = 0;
         }
 
         Buffer& buffer = renderInstanceBuffers[frameIndex];
@@ -7780,11 +7779,11 @@ struct VulkanRenderer::Impl {
                 mirrorNormal, mirrorClipDistance, true,
                 reflectedPosition, 1u);
             drawVisibleRoomSections(mirrorViewProjection);
+            drawVisibleDynamicSections(mirrorViewProjection);
             drawVisibleInstancedPrimitives(
                 mirrorViewProjection, instancedPortalPipeline,
                 mirrorNormal, mirrorClipDistance, true,
                 reflectedPosition, 1u);
-            drawVisibleDynamicSections(mirrorViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -7890,11 +7889,11 @@ struct VulkanRenderer::Impl {
                 remotePosition,
                 portalPassIndex);
             drawVisibleRoomSections(remoteViewProjection);
+            drawVisibleDynamicSections(remoteViewProjection);
             drawVisibleInstancedPrimitives(
                 remoteViewProjection, instancedPortalPipeline,
                 clipNormal, clipDistance, true,
                 remotePosition, portalPassIndex);
-            drawVisibleDynamicSections(remoteViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
