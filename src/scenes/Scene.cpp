@@ -576,9 +576,17 @@ std::uint64_t Scene::addMovingProp(MovingTestProp prop) {
         nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
     }
 
-    if (prop.meshIndices.size() % 3 != 0) return 0;
+    if (prop.room < 0 || prop.room >= 10 ||
+        prop.meshIndices.size() % 3 != 0) return 0;
     for (const std::uint32_t index : prop.meshIndices) {
         if (index >= prop.meshVertices.size()) return 0;
+    }
+    if (prop.motionAmplitude == 0.0) {
+        prop.baseCenter = prop.center;
+    }
+    if (prop.geometrySnapshot &&
+        prop.geometrySnapshot->revision != prop.geometryRevision) {
+        return 0;
     }
     if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
         if (prop.geometryRevision == 0) prop.geometryRevision = 1;
@@ -624,6 +632,13 @@ bool Scene::setMovingPropTransform(
         prop.center = center;
         prop.size = size;
         prop.orientation = normalized;
+        const double motionOffset = std::sin(
+            simulationTime_ * prop.motionFrequency + prop.motionPhase) *
+            prop.motionAmplitude;
+        prop.baseCenter = Vec3(
+            center.x - prop.motionAxis.x * motionOffset,
+            center.y - prop.motionAxis.y * motionOffset,
+            center.z - prop.motionAxis.z * motionOffset);
         markVersionedRenderPropDirty(prop);
         return true;
     }
@@ -683,7 +698,8 @@ bool Scene::setMovingPropGeometry(
     std::uint64_t stableId,
     std::vector<Vec3> vertices,
     std::vector<std::uint32_t> indices) {
-    if (stableId == 0 || indices.size() % 3 != 0) return false;
+    if (stableId == 0 || vertices.size() < 3 ||
+        indices.size() < 3 || indices.size() % 3 != 0) return false;
     for (std::uint32_t index : indices)
         if (index >= vertices.size()) return false;
     for (MovingTestProp& prop : movingProps_) {
