@@ -32,6 +32,33 @@ Vec3 axisVector(const std::string& axis) {
     return Vec3();
 }
 
+std::uint64_t renderGeometryContentFingerprint(
+    const MovingTestProp& prop) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto addBytes = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    addBytes(&prop.meshVertices.size(), 0); // Keep the hash helper allocation-free.
+    const std::size_t vertexCount = prop.meshVertices.size();
+    const std::size_t indexCount = prop.meshIndices.size();
+    addBytes(&vertexCount, sizeof(vertexCount));
+    addBytes(&indexCount, sizeof(indexCount));
+    for (const Vec3& vertex : prop.meshVertices) {
+        addBytes(&vertex.x, sizeof(vertex.x));
+        addBytes(&vertex.y, sizeof(vertex.y));
+        addBytes(&vertex.z, sizeof(vertex.z));
+    }
+    if (!prop.meshIndices.empty()) {
+        addBytes(prop.meshIndices.data(),
+                 prop.meshIndices.size() * sizeof(prop.meshIndices.front()));
+    }
+    return hash;
+}
+
 std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
     // Hash only the compact render state. Large vertex/index arrays are
     // versioned through geometryRevision and immutable geometry snapshots,
@@ -64,9 +91,6 @@ std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
     add(prop.surfaceMaterial.opacity);
     add(prop.surfaceMaterial.transmission);
     add(prop.surfaceMaterial.alphaMasked);
-    add(prop.geometryRevision);
-    const auto* geometryIdentity = prop.geometrySnapshot.get();
-    add(reinterpret_cast<std::uintptr_t>(geometryIdentity));
     addBytes(prop.material.data(), prop.material.size());
     return hash;
 }
@@ -540,6 +564,9 @@ bool Scene::setMovingPropGeometry(
         geometry->vertices = prop.meshVertices;
         geometry->indices = prop.meshIndices;
         prop.geometrySnapshot = std::move(geometry);
+        prop.geometryContentFingerprint =
+            renderGeometryContentFingerprint(prop);
+        prop.hasGeometryContentFingerprint = true;
         return true;
     }
     return false;
@@ -587,6 +614,22 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.props.reserve(movingProps_.size());
     snapshot.movingObjects.reserve(movingProps_.size());
     for (MovingTestProp& prop : movingProps_) {
+        if (prop.hasLegacyMutableAccess) {
+            const std::uint64_t geometryFingerprint =
+                renderGeometryContentFingerprint(prop);
+            if (!prop.hasGeometryContentFingerprint) {
+                prop.geometryContentFingerprint = geometryFingerprint;
+                prop.hasGeometryContentFingerprint = true;
+            } else if (prop.geometryContentFingerprint != geometryFingerprint) {
+                ++prop.geometryRevision;
+                if (prop.geometryRevision == 0) ++prop.geometryRevision;
+                ++prop.instanceRevision;
+                if (prop.instanceRevision == 0) ++prop.instanceRevision;
+                prop.geometryContentFingerprint = geometryFingerprint;
+                prop.geometrySnapshot.reset();
+            }
+        }
+
         if (!prop.geometrySnapshot &&
             (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
             auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
