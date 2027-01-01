@@ -1072,8 +1072,17 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.skinningVertices = skinningVertices();
     snapshot.skinningPalette = skinningPalette_;
     snapshot.previousSkinningPalette = previousSkinningPalette_;
-    snapshot.physicsShowcaseMesh = physicsShowcase_.mesh();
-    snapshot.physicsShowcaseRoom = physicsShowcase_.room();
+    const bool editorLaboratory =
+        editorWorld_ && editorWorld_->name == "firstpersonmap";
+    const bool showPhysicsShowcase =
+        editorLaboratory ||
+        (!editorWorld_ && map_ == TestMap::OpenLighting);
+    if (showPhysicsShowcase) {
+        snapshot.physicsShowcaseMesh = physicsShowcase_.mesh();
+        snapshot.physicsShowcaseRoom = physicsShowcase_.room();
+    } else {
+        snapshot.physicsShowcaseRoom = -1;
+    }
 
     consumeGpuParticleFrameInput(snapshot.particleEmit, snapshot.particleUpdate);
     snapshot.hasParticleInput = true;
@@ -1089,7 +1098,12 @@ void Scene::update(double dt) {
         (map_ == TestMap::OpenLighting && !editorWorld_) || editorLaboratory;
     if (showcaseEnabled) physicsShowcase_.step(dt);
 
-    particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
+    const bool emitParticles =
+        particlesEnabled_ && ((!previewOnly_ && !editorWorld_) || editorLaboratory);
+    if (emitParticles)
+        particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
+    else
+        particlePendingDelta_ = 0.0;
     if (editorLaboratory) {
         // Keep GPU particles inside the VFX room in the FirstPerson laboratory.
         particleEmitTemplate_.origin[0] = 50.0f;
@@ -1103,8 +1117,10 @@ void Scene::update(double dt) {
             map_ == TestMap::OpenLighting ? -1.0f : -2.5f;
     }
     particleEmitTemplate_.lifeSpeed[3] = static_cast<float>(simulationTime_);
-    if (particlesEnabled_ && (!editorWorld_ || editorLaboratory))
+    if (emitParticles)
         particleSpawnAccumulator_ += 36.0 * dt;
+    else
+        particleSpawnAccumulator_ = 0.0;
 
     if (!skinningPalette_.empty()) {
         previousSkinningPalette_ = skinningPalette_;
