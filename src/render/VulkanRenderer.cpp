@@ -1935,7 +1935,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         default:
                             break;
                         }
-                    });
+                    }, prop.geometry);
 
             const Quat rotation = rotate
                 ? prop.orientation.normalized()
@@ -2077,7 +2077,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         builder.indexedMesh(
                             localVertices, prop.meshVertices(),
                             prop.meshIndices(), white);
-                    });
+                    }, prop.geometry);
                 const Quat rotation = prop.orientation.normalized();
                 const auto normalizeVector = [](const Vec3& v) {
                     const double lengthSquared =
