@@ -241,6 +241,7 @@ if(BUILD_TESTING)
     add_executable(GpuInstanceTableTests
         tests/GpuInstanceTableTests.cpp
         src/render/GpuInstanceTable.cpp
+        src/Systems/PortalSystem.cpp
     )
     target_include_directories(GpuInstanceTableTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME GpuInstanceTableTests COMMAND GpuInstanceTableTests)
