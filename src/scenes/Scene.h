@@ -17,7 +17,10 @@
 #include "core/InputSystem.h"
 #include "render/RenderSnapshot.h"
 #include <array>
+#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <functional>
 #include <memory>
 #include <string>
@@ -142,9 +145,29 @@ public:
     // Legacy compatibility API; returning a reference requires content
     // fingerprinting because callers may keep and mutate it later.
     MovingTestProp& spawnMovingProp(MovingTestProp prop) {
-        if (prop.stableId == 0) prop.stableId = nextStablePropId_++;
-        // Returning a mutable reference is a compatibility API. Track the
-        // geometry payload so retained references cannot stale immutable snapshots.
+        // Legacy API guarantees uniqueness so the render batcher can use the
+        // stable ID as temporal-history and resource-cache identity.
+        const auto idInUse = [&](std::uint64_t id) {
+            return std::any_of(movingProps_.begin(), movingProps_.end(),
+                [id](const MovingTestProp& existing) {
+                    return existing.stableId == id;
+                });
+        };
+        if (prop.stableId == 0 || idInUse(prop.stableId) ||
+            prop.stableId == std::numeric_limits<std::uint64_t>::max()) {
+            while (nextStablePropId_ == 0 ||
+                   nextStablePropId_ == std::numeric_limits<std::uint64_t>::max() ||
+                   idInUse(nextStablePropId_)) {
+                if (nextStablePropId_ ==
+                    std::numeric_limits<std::uint64_t>::max()) {
+                    throw std::overflow_error("Moving prop stable IDs exhausted");
+                }
+                ++nextStablePropId_;
+            }
+            prop.stableId = nextStablePropId_++;
+        } else {
+            nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
+        }
         prop.hasLegacyMutableAccess = true;
         movingProps_.push_back(std::move(prop));
         return movingProps_.back();
