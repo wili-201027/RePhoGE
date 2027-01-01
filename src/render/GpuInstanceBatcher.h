@@ -9,6 +9,7 @@
 #include <memory>
 #include <array>
 #include <unordered_set>
+#include <unordered_map>
 #include <vector>
 
 namespace rpge::render {
@@ -50,6 +51,8 @@ struct GpuInstanceBatchStats {
     std::size_t skippedInvalid = 0;
     std::size_t duplicateStableIds = 0;
     std::size_t skippedUnsupported = 0;
+    std::size_t transformCacheHits = 0;
+    std::size_t transformRebuilds = 0;
 };
 
 class GpuInstanceBatcher {
@@ -97,8 +100,15 @@ private:
                         const GpuInstanceBatchKey& b) noexcept;
 
     std::vector<Pending> pending_;
+    struct CachedTransform {
+        std::uint64_t revision = 0;
+        std::uint64_t lastSeenFrame = 0;
+        InstanceMatrix worldFromLocal{};
+    };
+
     std::vector<std::size_t> order_;
     std::unordered_set<std::uint64_t> seenStableIds_;
+    std::unordered_map<std::uint64_t, CachedTransform> transformCache_;
     std::unordered_set<const RenderGeometrySnapshot*> retainedGeometry_;
 };
 
