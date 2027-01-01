@@ -91,7 +91,7 @@ private:
     static GpuInstanceBatchKey makeKey(
         const RenderPropSnapshot& prop, std::uint64_t sourceOrder);
     static bool keyLess(const GpuInstanceBatchKey& a,
-                        const GpuInstanceBatchKey& b);
+                        const GpuInstanceBatchKey& b) noexcept;
 
     std::vector<Pending> pending_;
     std::unordered_set<std::uint64_t> seenStableIds_;
