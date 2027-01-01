@@ -5899,6 +5899,7 @@ struct VulkanRenderer::Impl {
         constexpr std::uint32_t DynamicTriangleBudget = 750000;
         // Partition scene props and lights once, instead of scanning every
         // object for every room and for both opaque/translucent passes.
+        meshTemplateCache.resetFrameCounters();
         buildDynamicSceneBuckets(
             snapshot, surfaceLighting, dynamicSceneBuckets);
 
@@ -5994,6 +5995,10 @@ struct VulkanRenderer::Impl {
         }
         extra += " F7 | FXAA ";
         extra += fxaaEnabled ? "ON F8" : "OFF F8";
+        const auto geometryCacheStats = meshTemplateCache.stats();
+        extra += " | GEO H " + std::to_string(geometryCacheStats.hits) +
+            " M " + std::to_string(geometryCacheStats.misses) +
+            " K " + std::to_string(geometryCacheStats.residentBytes / 1024u);
         if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
             std::string fog = lighting::fogTypeName(
                 static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
