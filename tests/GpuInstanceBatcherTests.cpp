@@ -160,5 +160,46 @@ int main() {
         assert(batch.key.primitive < 4);
         assert(!batch.key.translucent);
     }
+
+    // Shared immutable mesh data can batch only when its selected virtual LOD
+    // revision also matches. Different LODs must never share one indexed draw.
+    RenderSnapshot meshSnapshot;
+    meshSnapshot.frameId = 4;
+    auto sharedGeometry = std::make_shared<RenderGeometrySnapshot>();
+    sharedGeometry->revision = 9;
+    sharedGeometry->vertices = {
+        Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0),
+        Vec3(1,1,0), Vec3(2,0,0), Vec3(2,1,0)};
+    sharedGeometry->indices = {0,1,2, 2,1,3, 1,4,3, 3,4,5};
+    RenderPropSnapshot meshA = prop(101, 6, 2, 1.0f);
+    meshA.geometry = sharedGeometry;
+    meshA.geometryRevision = 9;
+    RenderPropSnapshot meshB = prop(102, 6, 2, 2.0f);
+    meshB.geometry = sharedGeometry;
+    meshB.geometryRevision = 9;
+    meshSnapshot.props = {meshA, meshB};
+
+    InstanceTransformHistory meshHistory;
+    GpuInstanceBatcher::Frame sameLod;
+    std::unordered_map<std::uint64_t, std::uint64_t> lodRevisions{
+        {101, 3}, {102, 3}};
+    batcher.build(
+        meshSnapshot, meshHistory, sameLod, nullptr, true,
+        0xFFFFFFFFu, &lodRevisions);
+    assert(sameLod.stats.instances == 2);
+    assert(sameLod.batches.size() == 1);
+    assert(sameLod.batches[0].key.detailRevision == 3);
+    assert(sameLod.batches[0].instanceCount == 2);
+
+    meshSnapshot.frameId = 5;
+    lodRevisions[102] = 4;
+    GpuInstanceBatcher::Frame differentLods;
+    batcher.build(
+        meshSnapshot, meshHistory, differentLods, nullptr, true,
+        0xFFFFFFFFu, &lodRevisions);
+    assert(differentLods.stats.instances == 2);
+    assert(differentLods.batches.size() == 2);
+    assert(differentLods.batches[0].key.detailRevision !=
+           differentLods.batches[1].key.detailRevision);
     return 0;
 }
