@@ -1083,25 +1083,36 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
 void Scene::update(double dt) {
     rebuildEditorSceneView();
     simulationTime_ += dt;
-    if (map_ == TestMap::OpenLighting || map_ == TestMap::EditorWorld) {
-        physicsShowcase_.step(dt);
-    }
+    const bool editorLaboratory =
+        editorWorld_ && editorWorld_->name == "firstpersonmap";
+    const bool showcaseEnabled =
+        (map_ == TestMap::OpenLighting && !editorWorld_) || editorLaboratory;
+    if (showcaseEnabled) physicsShowcase_.step(dt);
+
     particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
-    particleEmitTemplate_.origin[0] =
-        map_ == TestMap::OpenLighting ? 82.0f : 0.0f;
-    particleEmitTemplate_.origin[2] =
-        map_ == TestMap::OpenLighting ? -1.0f : -2.5f;
+    if (editorLaboratory) {
+        // Keep GPU particles inside the VFX room in the FirstPerson laboratory.
+        particleEmitTemplate_.origin[0] = 50.0f;
+        particleEmitTemplate_.origin[1] = 2.2f;
+        particleEmitTemplate_.origin[2] = 1.5f;
+    } else {
+        particleEmitTemplate_.origin[0] =
+            map_ == TestMap::OpenLighting ? 82.0f : 0.0f;
+        particleEmitTemplate_.origin[1] = 0.2f;
+        particleEmitTemplate_.origin[2] =
+            map_ == TestMap::OpenLighting ? -1.0f : -2.5f;
+    }
     particleEmitTemplate_.lifeSpeed[3] = static_cast<float>(simulationTime_);
-    if (particlesEnabled_ && !editorWorld_)
+    if (particlesEnabled_ && (!editorWorld_ || editorLaboratory))
         particleSpawnAccumulator_ += 36.0 * dt;
 
     if (!skinningPalette_.empty()) {
         previousSkinningPalette_ = skinningPalette_;
     }
     skinningPose_[0].t = Vec3(
-        map_ == TestMap::OpenLighting ? 82.0 : 2.1,
+        editorLaboratory ? 40.0 : map_ == TestMap::OpenLighting ? 82.0 : 2.1,
         0.0,
-        map_ == TestMap::OpenLighting ? -1.0 : -2.5);
+        editorLaboratory ? 0.0 : map_ == TestMap::OpenLighting ? -1.0 : -2.5);
     skinningPose_[1].r = Quat::fromAxisAngle(
         Vec3(0.0, 0.0, 1.0), std::sin(simulationTime_ * 1.2) * 0.35);
     if (!anim::buildSkinningPalette(
