@@ -6282,26 +6282,23 @@ struct VulkanRenderer::Impl {
                     key, std::move(entry));
                 if (!inserted.second) {
                     // try_emplace leaves the candidate unmoved when the key
-                    // already exists; never destroy the resident cache entry.
+                    // already exists; retire only the redundant candidate.
                     destroyBuffer(entry.vertices);
                     destroyBuffer(entry.indices);
                     found = inserted.first;
-                    ++dynamicGpuMeshCacheHits;
                 } else {
                     dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
                     found = inserted.first;
                     ++dynamicGpuMeshCacheMisses;
                 }
-            } else {
-                ++dynamicGpuMeshCacheHits;
-                found->second.preparedFrame = snapshot.frameId;
-                found->second.lastUsedSerial = std::max(
-                    found->second.lastUsedSerial, frameSerial);
             }
 
             DynamicGpuMeshEntry& entry = found->second;
+            // Do not trust the compact 64-bit LOD hash by itself. Compare the
+            // exact selected index stream before sharing a resident buffer.
             if (!entry.geometryLease ||
                 entry.geometryLease.get() != prop.geometry.get() ||
+                entry.selectedIndices != selection.sourceIndices ||
                 entry.indexCount == 0 ||
                 !resourceCatalog.markResourceUsed(
                     entry.vertices.catalogResource, frameSerial) ||
@@ -6310,6 +6307,16 @@ struct VulkanRenderer::Impl {
                 continue;
             }
 
+            entry.preparedFrame = snapshot.frameId;
+            entry.lastUsedSerial = std::max(entry.lastUsedSerial, frameSerial);
+            if (dynamicGpuMeshCacheHits <
+                std::numeric_limits<std::uint64_t>::max() &&
+                found->second.residentBytes != 0 &&
+                entry.preparedFrame == snapshot.frameId) {
+                // A just-created entry was already counted as a miss.
+                if (entry.lastUsedSerial < frameSerial)
+                    ++dynamicGpuMeshCacheHits;
+            }
             preparedDynamicMeshSelectionRevisions[prop.stableId] = detailRevision;
             gpuInstancedDynamicMeshIds.insert(prop.stableId);
         }
