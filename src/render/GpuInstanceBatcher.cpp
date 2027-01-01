@@ -50,37 +50,38 @@ bool GpuInstanceBatcher::keyLess(
     return a.materialName < b.materialName;
 }
 
-const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
+void GpuInstanceBatcher::build(
     const RenderSnapshot& snapshot,
     InstanceTransformHistory& history,
+    Frame& output,
     const std::array<Vec3, 10>* roomIndirectRadiance) {
-    frame_.instances.clear();
-    frame_.batches.clear();
-    frame_.geometryLeases.clear();
+    output.instances.clear();
+    output.batches.clear();
+    output.geometryLeases.clear();
     pending_.clear();
     seenStableIds_.clear();
     retainedGeometry_.clear();
-    frame_.frameId = snapshot.frameId;
-    frame_.stats = {};
-    frame_.stats.sourceProps = snapshot.props.size();
+    output.frameId = snapshot.frameId;
+    output.stats = {};
+    output.stats.sourceProps = snapshot.props.size();
 
     history.beginFrame();
     pending_.reserve(snapshot.props.size());
-    frame_.instances.reserve(snapshot.props.size());
-    frame_.batches.reserve(snapshot.props.size());
-    frame_.geometryLeases.reserve(snapshot.props.size());
+    output.instances.reserve(snapshot.props.size());
+    output.batches.reserve(snapshot.props.size());
+    output.geometryLeases.reserve(snapshot.props.size());
     seenStableIds_.reserve(snapshot.props.size());
     retainedGeometry_.reserve(snapshot.props.size());
 
     for (const RenderPropSnapshot& prop : snapshot.props) {
         if (prop.stableId == 0 ||
             prop.room < 0 || prop.room >= 10 ||
-            frame_.instances.size() >= UINT32_MAX) {
-            ++frame_.stats.skippedInvalid;
+            output.instances.size() >= UINT32_MAX) {
+            ++output.stats.skippedInvalid;
             continue;
         }
         if (!seenStableIds_.insert(prop.stableId).second) {
-            ++frame_.stats.duplicateStableIds;
+            ++output.stats.duplicateStableIds;
             continue;
         }
 
@@ -117,7 +118,7 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
         item.stableId = prop.stableId;
         if (prop.geometry &&
             retainedGeometry_.insert(prop.geometry.get()).second) {
-            frame_.geometryLeases.push_back(prop.geometry);
+            output.geometryLeases.push_back(prop.geometry);
         }
         auto& record = item.record;
         std::copy(current.begin(), current.end(), record.worldFromLocal);
@@ -166,23 +167,23 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
 
     for (const Pending& item : pending_) {
         const std::uint32_t slot =
-            static_cast<std::uint32_t>(frame_.instances.size());
-        frame_.instances.push_back(item.record);
+            static_cast<std::uint32_t>(output.instances.size());
+        output.instances.push_back(item.record);
 
-        if (frame_.batches.empty() ||
-            !(frame_.batches.back().key == item.key)) {
+        if (output.batches.empty() ||
+            !(output.batches.back().key == item.key)) {
             GpuInstanceBatch batch;
             batch.key = item.key;
             batch.firstInstance = slot;
             batch.instanceCount = 1;
-            frame_.batches.push_back(batch);
+            output.batches.push_back(batch);
         } else {
-            ++frame_.batches.back().instanceCount;
+            ++output.batches.back().instanceCount;
         }
     }
 
-    frame_.stats.instances = frame_.instances.size();
-    frame_.stats.batches = frame_.batches.size();
+    output.stats.instances = output.instances.size();
+    output.stats.batches = output.batches.size();
     return frame_;
 }
 
