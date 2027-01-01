@@ -23,6 +23,7 @@ struct GpuInstanceBatchKey {
     bool translucent = false;
     std::uint64_t geometryRevision = 0;
     std::uintptr_t geometryIdentity = 0;
+    std::uint64_t detailRevision = 0;
     std::uint64_t uniqueIdentity = 0;
     std::uint64_t translucentOrder = 0;
 
