@@ -89,7 +89,7 @@ void GpuInstanceBatcher::build(
     for (const RenderPropSnapshot& prop : snapshot.props) {
         if (prop.stableId == 0 ||
             prop.room < 0 || prop.room >= 10 ||
-            output.instances.size() >= UINT32_MAX) {
+            pending_.size() >= UINT32_MAX) {
             ++output.stats.skippedInvalid;
             continue;
         }
