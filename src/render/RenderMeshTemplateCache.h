@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <iterator>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -39,7 +40,7 @@ struct RenderMeshTemplateKeyHash {
             x ^= x >> 27; x *= 0x94D049BB133111EBull;
             return x ^ (x >> 31);
         };
-        const auto add = [&](std::uint64_t value) mutable {
+        const auto add = [&](std::uint64_t value) {
             h ^= mix(value + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2));
         };
         add(key.primitive);
