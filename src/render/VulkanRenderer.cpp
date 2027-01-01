@@ -6301,16 +6301,21 @@ struct VulkanRenderer::Impl {
             if (!entry.geometryLease ||
                 entry.geometryLease.get() != prop.geometry.get() ||
                 entry.selectedIndices != selection.sourceIndices ||
-                entry.indexCount == 0 ||
-                !resourceCatalog.markResourceUsed(
-                    entry.vertices.catalogResource, frameSerial) ||
-                !resourceCatalog.markResourceUsed(
-                    entry.indices.catalogResource, frameSerial)) {
+                entry.indexCount == 0) {
                 continue;
             }
 
-            entry.preparedFrame = snapshot.frameId;
+            // Mark both resources independently: if one handle is stale, the
+            // other may already have accepted this serial and must not be
+            // considered evictable before the pending submission completes.
+            const bool vertexMarked = resourceCatalog.markResourceUsed(
+                entry.vertices.catalogResource, frameSerial);
+            const bool indexMarked = resourceCatalog.markResourceUsed(
+                entry.indices.catalogResource, frameSerial);
             entry.lastUsedSerial = std::max(entry.lastUsedSerial, frameSerial);
+            if (!vertexMarked || !indexMarked) continue;
+
+            entry.preparedFrame = snapshot.frameId;
             if (cacheHit &&
                 dynamicGpuMeshCacheHits <
                     std::numeric_limits<std::uint64_t>::max()) {
