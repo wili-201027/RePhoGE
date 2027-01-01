@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <array>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -23,7 +24,7 @@ struct GpuInstanceBatchKey {
     std::uint64_t geometryRevision = 0;
     std::uintptr_t geometryIdentity = 0;
     std::uint64_t uniqueIdentity = 0;
-    std::uint64_t materialVariant = 0;
+    std::string materialName;
 
     friend bool operator==(const GpuInstanceBatchKey& a,
                            const GpuInstanceBatchKey& b) noexcept {
@@ -33,7 +34,7 @@ struct GpuInstanceBatchKey {
                a.geometryRevision == b.geometryRevision &&
                a.geometryIdentity == b.geometryIdentity &&
                a.uniqueIdentity == b.uniqueIdentity &&
-               a.materialVariant == b.materialVariant;
+               a.materialName == b.materialName;
     }
 };
 
@@ -65,8 +66,10 @@ public:
 
     // Build on the render-preparation thread. Call commitSubmittedFrame only
     // after the corresponding Vulkan submission succeeds.
-    const Frame& build(const RenderSnapshot& snapshot,
-                       InstanceTransformHistory& history);
+    const Frame& build(
+        const RenderSnapshot& snapshot,
+        InstanceTransformHistory& history,
+        const std::array<Vec3, 10>* roomIndirectRadiance = nullptr);
 
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
