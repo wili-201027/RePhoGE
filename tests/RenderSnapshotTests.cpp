@@ -6,6 +6,7 @@
 #include <cmath>
 #include <memory>
 #include <thread>
+#include <stdexcept>
 
 using namespace rpge::render;
 
@@ -168,12 +169,25 @@ int main() {
 
     const auto versionedFrame0 = versionedScene.buildRenderSnapshot(120);
     const auto versionedFrame1 = versionedScene.buildRenderSnapshot(121);
-    assert(versionedFrame0.props.size() == 1);
-    assert(versionedFrame1.props[0].instanceRevision ==
-           versionedFrame0.props[0].instanceRevision);
+    const auto findPropByStableId = [](const RenderSnapshot& frame,
+                                       std::uint64_t stableId)
+        -> const RenderPropSnapshot& {
+        for (const RenderPropSnapshot& prop : frame.props) {
+            if (prop.stableId == stableId) return prop;
+        }
+        throw std::logic_error("Expected stable ID is missing from render snapshot");
+    };
+    // The rejected versioned duplicate is not inserted, while the legacy
+    // API remaps its duplicate ID and therefore contributes a second prop.
+    assert(versionedFrame0.props.size() == 2);
+    assert(versionedFrame1.props.size() == 2);
+    assert(findPropByStableId(versionedFrame0, remappedLegacy.stableId).stableId ==
+           remappedLegacy.stableId);
+    assert(findPropByStableId(versionedFrame1, versionedId).instanceRevision ==
+           findPropByStableId(versionedFrame0, versionedId).instanceRevision);
 
     const std::uint64_t initialVersionedRevision =
-        versionedFrame1.props[0].instanceRevision;
+        findPropByStableId(versionedFrame1, versionedId).instanceRevision;
     assert(versionedScene.setMovingPropTransform(
         versionedId, Vec3(1.0,2.0,3.0), Vec3(2.0,2.0,2.0),
         Quat::fromAxisAngle(Vec3(0,1,0),0.25)));
