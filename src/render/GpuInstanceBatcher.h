@@ -52,6 +52,7 @@ struct GpuInstanceBatchStats {
     std::size_t batches = 0;
     std::size_t skippedInvalid = 0;
     std::size_t duplicateStableIds = 0;
+    std::size_t skippedUnsupported = 0;
 };
 
 class GpuInstanceBatcher {
@@ -75,7 +76,9 @@ public:
         const RenderSnapshot& snapshot,
         InstanceTransformHistory& history,
         Frame& output,
-        const std::array<Vec3, 10>* roomIndirectRadiance = nullptr);
+        const std::array<Vec3, 10>* roomIndirectRadiance = nullptr,
+        bool includeTranslucent = true,
+        std::uint32_t primitiveMask = 0xFFFFFFFFu);
 
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
