@@ -32,8 +32,7 @@ GpuInstanceTable::SyncStats GpuInstanceTable::syncFromSnapshot(
             const std::uint32_t slot = prior->second;
             auto& packed = gpu_[slot];
             InstanceMatrix current{};
-            std::copy(std::begin(packed.worldFromLocal),
-                      std::end(packed.worldFromLocal), current.begin());
+            std::copy_n(packed.worldFromLocal, current.size(), current.begin());
             if (std::memcmp(packed.previousWorldFromLocal, current.data(),
                             sizeof(packed.previousWorldFromLocal)) != 0) {
                 std::copy(current.begin(), current.end(),
