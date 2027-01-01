@@ -6,6 +6,7 @@
 #include <cmath>
 #include <memory>
 #include <thread>
+#include <filesystem>
 #include <stdexcept>
 
 using namespace rpge::render;
@@ -358,5 +359,122 @@ int main() {
     drainQueue.close();
     assert(drainQueue.waitAcquire()->frameId == 20);
     assert(!drainQueue.waitAcquire());
+
+#ifdef REPHOGE_PROJECT_CONTENT_DIR
+    // The real FirstPerson showcase must load through the same World parser
+    // used by the editor and produce a substantial, renderable snapshot.
+    Scene editorPreview(true);
+    editorPreview.setPreviewOnly(true);
+    const std::filesystem::path firstPersonPath =
+        std::filesystem::path(REPHOGE_PROJECT_CONTENT_DIR) /
+        "Levels" / "FirstPersonMap.world";
+    assert(std::filesystem::exists(firstPersonPath));
+    assert(editorPreview.loadEditorWorld(firstPersonPath.string()));
+    assert(editorPreview.hasEditorWorld());
+    assert(editorPreview.editorObjectCount() >= 120);
+    const auto firstPersonFrame =
+        editorPreview.buildRenderSnapshot(2000);
+    assert(firstPersonFrame.mapId ==
+           static_cast<std::uint32_t>(TestMap::EditorWorld));
+    assert(firstPersonFrame.props.size() >= 100);
+    assert(!firstPersonFrame.activeEnvironment.lights.empty());
+    assert(firstPersonFrame.physicsShowcaseRoom == 8);
+    assert(!firstPersonFrame.physicsShowcaseMesh.empty());
+
+    // Selection must preserve stable IDs and geometry leases for every
+    // unaffected object; only the selected item's appearance revision changes.
+    const std::string selectedName = "Room0Floor";
+    const std::uint64_t selectedId = firstPersonFrame.props[0].stableId;
+    const auto findById = [](const RenderSnapshot& frame, std::uint64_t id)
+        -> const RenderPropSnapshot* {
+        for (const RenderPropSnapshot& prop : frame.props)
+            if (prop.stableId == id) return &prop;
+        return nullptr;
+    };
+    assert(selectedId != 0);
+    const RenderPropSnapshot* originalSelected =
+        findById(firstPersonFrame, selectedId);
+    assert(originalSelected);
+    std::uint64_t unaffectedId = 0;
+    for (const RenderPropSnapshot& prop : firstPersonFrame.props) {
+        if (prop.stableId != selectedId) {
+            unaffectedId = prop.stableId;
+            break;
+        }
+    }
+    assert(unaffectedId != 0);
+    const RenderPropSnapshot* originalUnaffected =
+        findById(firstPersonFrame, unaffectedId);
+    assert(originalUnaffected);
+    const std::uint64_t unaffectedRevision =
+        originalUnaffected->instanceRevision;
+    const auto originalGeometry = originalUnaffected->geometry;
+
+    editorPreview.setEditorSelection(selectedName);
+    const auto selectedFrame = editorPreview.buildRenderSnapshot(2001);
+    const RenderPropSnapshot* selectedAfter =
+        findById(selectedFrame, selectedId);
+    const RenderPropSnapshot* unaffectedAfter =
+        findById(selectedFrame, unaffectedId);
+    assert(selectedAfter && unaffectedAfter);
+    assert(selectedAfter->stableId == selectedId);
+    assert(selectedAfter->instanceRevision >
+           originalSelected->instanceRevision);
+    assert(unaffectedAfter->instanceRevision == unaffectedRevision);
+    assert(unaffectedAfter->geometry == originalGeometry);
+
+    // Editor preview advances authored motion and physicsx, without running
+    // the gameplay physics/chemistry loop.
+    std::uint64_t movingPropId = 0;
+    Vec3 previewMoverBefore;
+    for (const MovingTestProp& prop : editorPreview.movingProps()) {
+        if (prop.motionAmplitude > 0.0) {
+            movingPropId = prop.stableId;
+            previewMoverBefore = prop.center;
+            break;
+        }
+    }
+    assert(movingPropId != 0);
+    editorPreview.update(1.0 / 30.0);
+    const auto animatedFrame = editorPreview.buildRenderSnapshot(2002);
+    assert(!animatedFrame.physicsShowcaseMesh.empty());
+    bool movingPropAdvanced = false;
+    for (const RenderPropSnapshot& prop : animatedFrame.props) {
+        if (prop.stableId != movingPropId) continue;
+        movingPropAdvanced =
+            prop.center.x != previewMoverBefore.x ||
+            prop.center.y != previewMoverBefore.y ||
+            prop.center.z != previewMoverBefore.z;
+        break;
+    }
+    assert(movingPropAdvanced);
+
+    // A normal project world must not inherit FirstPerson showcase systems.
+    Scene ordinaryPreview(true);
+    ordinaryPreview.setPreviewOnly(true);
+    const std::filesystem::path ordinaryWorldPath =
+        std::filesystem::path(REPHOGE_PROJECT_CONTENT_DIR) /
+        "Levels" / "ThirdPersonMap.world";
+    assert(std::filesystem::exists(ordinaryWorldPath));
+    assert(ordinaryPreview.loadEditorWorld(ordinaryWorldPath.string()));
+    const auto ordinaryFrame0 =
+        ordinaryPreview.buildRenderSnapshot(2100);
+    assert(ordinaryFrame0.mapId ==
+           static_cast<std::uint32_t>(TestMap::EditorWorld));
+    assert(ordinaryFrame0.physicsShowcaseRoom == -1);
+    assert(ordinaryFrame0.physicsShowcaseMesh.empty());
+    assert(ordinaryFrame0.skinningVertices.empty());
+    assert(std::string(ordinaryPreview.zoneName()) == "EDITOR SCENE");
+    ordinaryPreview.update(1.0 / 30.0);
+    const auto ordinaryFrame1 =
+        ordinaryPreview.buildRenderSnapshot(2101);
+    assert(ordinaryFrame1.physicsShowcaseRoom == -1);
+    assert(ordinaryFrame1.physicsShowcaseMesh.empty());
+    assert(ordinaryFrame1.particleEmit.count == 0);
+
+    // Built-in demo maps keep their original names and behavior.
+    Scene demoScene;
+    assert(std::string(demoScene.zoneName()) == "PORTAL A");
+#endif
     return 0;
 }

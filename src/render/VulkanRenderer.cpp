@@ -1011,6 +1011,79 @@ bool roomIntersectsFrustum(int room, const Mat4& viewProjection) {
         minimums[room], maximums[room], viewProjection);
 }
 
+struct RenderRoomBounds {
+    Vec3 minimum{
+        std::numeric_limits<double>::max(),
+        std::numeric_limits<double>::max(),
+        std::numeric_limits<double>::max()};
+    Vec3 maximum{
+        -std::numeric_limits<double>::max(),
+        -std::numeric_limits<double>::max(),
+        -std::numeric_limits<double>::max()};
+    bool valid = false;
+};
+
+std::array<RenderRoomBounds, MAX_RENDER_ROOMS> buildSnapshotRoomBounds(
+    const rpge::render::RenderSnapshot& snapshot) {
+    std::array<RenderRoomBounds, MAX_RENDER_ROOMS> bounds{};
+    const auto include = [&](int room, const Vec3& center, const Vec3& extent) {
+        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) return;
+        RenderRoomBounds& target = bounds[static_cast<std::size_t>(room)];
+        target.minimum.x = std::min(target.minimum.x, center.x - extent.x);
+        target.minimum.y = std::min(target.minimum.y, center.y - extent.y);
+        target.minimum.z = std::min(target.minimum.z, center.z - extent.z);
+        target.maximum.x = std::max(target.maximum.x, center.x + extent.x);
+        target.maximum.y = std::max(target.maximum.y, center.y + extent.y);
+        target.maximum.z = std::max(target.maximum.z, center.z + extent.z);
+        target.valid = true;
+    };
+
+    for (const rpge::render::RenderPropSnapshot& prop : snapshot.props) {
+        const double radius = std::max(
+            0.5, 0.5 * std::sqrt(
+                prop.size.x * prop.size.x +
+                prop.size.y * prop.size.y +
+                prop.size.z * prop.size.z));
+        const double motion = std::max(0.0, prop.motionAmplitude);
+        const Vec3 extent(radius + motion, radius + motion, radius + motion);
+        include(prop.room, prop.center, extent);
+    }
+    for (const rpge::render::RenderMovingLightSnapshot& light :
+         snapshot.movingLightData) {
+        const double motion = std::max(0.0, light.motionAmplitude);
+        const Vec3 extent(1.0 + motion, 1.0 + motion, 1.0 + motion);
+        include(light.room, light.position, extent);
+    }
+    for (const lighting::LightRenderData& light :
+         snapshot.activeEnvironment.lights) {
+        if (light.type == lighting::LightType::Sun) continue;
+        const double radius = std::max(1.0, light.cutoffRadius);
+        include(light.room, light.position, Vec3(radius, radius, radius));
+    }
+    if (snapshot.physicsShowcaseRoom >= 0 &&
+        snapshot.physicsShowcaseRoom < static_cast<int>(MAX_RENDER_ROOMS)) {
+        for (const physicsx::RenderVertex& vertex : snapshot.physicsShowcaseMesh) {
+            include(snapshot.physicsShowcaseRoom,
+                Vec3(vertex.position[0], vertex.position[1], vertex.position[2]),
+                Vec3(0.01, 0.01, 0.01));
+        }
+    }
+    return bounds;
+}
+
+bool roomIntersectsSnapshotFrustum(
+    int room,
+    const Mat4& viewProjection,
+    const rpge::render::RenderSnapshot& snapshot,
+    const std::array<RenderRoomBounds, MAX_RENDER_ROOMS>& dynamicBounds) {
+    if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) return false;
+    if (snapshot.mapId != static_cast<std::uint32_t>(TestMap::EditorWorld))
+        return roomIntersectsFrustum(room, viewProjection);
+    const RenderRoomBounds& bounds = dynamicBounds[static_cast<std::size_t>(room)];
+    return bounds.valid && boundsIntersectFrustum(
+        bounds.minimum, bounds.maximum, viewProjection);
+}
+
 void appendLightingTriangle(
     std::vector<LightingTriangle>& triangles,
     const Vec3& a,
@@ -1694,19 +1767,26 @@ double environmentMediumTransmittance(
 std::vector<TFFSELDirectLight> buildLightingSources(
     const SurfaceLightingState& lighting,
     const rpge::render::RenderSnapshot& snapshot) {
-    std::vector<TFFSELDirectLight> lights = lighting.staticLights;
-    lights.insert(
-        lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
-    const TFFSELDirectLight lightA = lights.front();
-    const TFFSELDirectLight lightB = lights[1];
-    lights.push_back({
-        lighting.context.portals->mapPosition(lightA.position, 0),
-        lightA.color, 2.4, 1, 1
-    });
-    lights.push_back({
-        lighting.context.portals->mapPosition(lightB.position, 1),
-        lightB.color, 2.4, 0, 0
-    });
+    const bool editorWorld =
+        snapshot.mapId == static_cast<std::uint32_t>(TestMap::EditorWorld);
+    std::vector<TFFSELDirectLight> lights;
+    if (!editorWorld) {
+        lights = lighting.staticLights;
+        lights.insert(
+            lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
+        if (lights.size() >= 2 && lighting.context.portals) {
+            const TFFSELDirectLight lightA = lights.front();
+            const TFFSELDirectLight lightB = lights[1];
+            lights.push_back({
+                lighting.context.portals->mapPosition(lightA.position, 0),
+                lightA.color, 2.4, 1, 1
+            });
+            lights.push_back({
+                lighting.context.portals->mapPosition(lightB.position, 1),
+                lightB.color, 2.4, 0, 0
+            });
+        }
+    }
     for (const lighting::LightRenderData& source :
          snapshot.environmentLights) {
         lights.push_back(toDirectLight(source));
@@ -1715,11 +1795,13 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
         });
-        if (source.room == 3) {
+        // Portal bounce lights belong to the built-in demo. Authored editor
+        // worlds must respect the room assigned to each light in the asset.
+        if (!editorWorld && source.room == 3) {
             lights.push_back({
                 source.position, source.color, source.energy * 0.75, 4, -4
             });
-        } else if (source.room == 5) {
+        } else if (!editorWorld && source.room == 5) {
             lights.push_back({
                 source.position, source.color, source.energy * 0.75, 4, -5
             });
@@ -1732,7 +1814,9 @@ void updateLightingContext(
     SurfaceLightingState& lighting,
     const rpge::render::RenderSnapshot& snapshot,
     bool rebuildDynamicTriangles) {
-    lighting.context.occluders = lighting.staticOccluders;
+    lighting.context.occluders.clear();
+    if (snapshot.mapId != static_cast<std::uint32_t>(TestMap::EditorWorld))
+        lighting.context.occluders = lighting.staticOccluders;
     std::vector<LightingTriangle> dynamicTriangles;
     if (rebuildDynamicTriangles) {
         dynamicTriangles.reserve(snapshot.props.size() * 12);
@@ -1884,16 +1968,18 @@ void buildDynamicSceneBuckets(
 
     for (const auto& light : snapshot.environmentLights) {
         if (light.type == lighting::LightType::Sun) continue;
-        const int room = roomForPosition(light.position);
+        const int room = light.room;
         if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
         buckets.emissiveEnvironmentLights[room].push_back(&light);
     }
 
-    for (const auto& light : lighting.staticLights) {
-        if (light.portalIndex != -1) continue;
-        const int room = roomForPosition(light.position);
-        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
-        buckets.emissiveStaticLights[room].push_back(&light);
+    if (snapshot.mapId != static_cast<std::uint32_t>(TestMap::EditorWorld)) {
+        for (const auto& light : lighting.staticLights) {
+            if (light.portalIndex != -1) continue;
+            const int room = light.targetRoom;
+            if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+            buckets.emissiveStaticLights[room].push_back(&light);
+        }
     }
 }
 
@@ -7796,6 +7882,7 @@ struct VulkanRenderer::Impl {
         const Vec3 cameraPosition(
             snapshot.cameraPosition[0], snapshot.cameraPosition[1], snapshot.cameraPosition[2]);
         const CameraFrame camera = cameraFrameFromRotation(snapshot.cameraRotation);
+        const auto snapshotRoomBounds = buildSnapshotRoomBounds(snapshot);
         const VkExtent2D projection = cameraProjectionExtent();
         const std::uint32_t readIdx = static_cast<std::uint32_t>(
             taaFrameCounter % VulkanTaauPass::HISTORY_COUNT);
@@ -7948,8 +8035,9 @@ struct VulkanRenderer::Impl {
         };
         const auto drawVisibleDynamicSections = [&](const Mat4& viewProjection) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
-                if (!roomIntersectsFrustum(
-                        static_cast<int>(room), viewProjection)) {
+                if (!roomIntersectsSnapshotFrustum(
+                        static_cast<int>(room), viewProjection,
+                        snapshot, snapshotRoomBounds)) {
                     continue;
                 }
                 const Buffer& buffer = dynamicBuffers[currentFrame][room];
@@ -7983,7 +8071,9 @@ struct VulkanRenderer::Impl {
                 if (batch.instanceCount == 0 || batch.key.translucent) continue;
                 const std::size_t room = static_cast<std::size_t>(batch.key.room);
                 if (room >= MAX_RENDER_ROOMS ||
-                    !roomIntersectsFrustum(batch.key.room, viewProjection)) {
+                    !roomIntersectsSnapshotFrustum(
+                        batch.key.room, viewProjection, snapshot,
+                        snapshotRoomBounds)) {
                     continue;
                 }
 
@@ -8043,8 +8133,9 @@ struct VulkanRenderer::Impl {
         const auto drawVisibleTranslucentSections =
             [&](const Mat4& viewProjection) {
                 for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
-                    if (!roomIntersectsFrustum(
-                            static_cast<int>(room), viewProjection)) {
+                    if (!roomIntersectsSnapshotFrustum(
+                            static_cast<int>(room), viewProjection,
+                            snapshot, snapshotRoomBounds)) {
                         continue;
                     }
                     const Buffer& buffer =
@@ -8067,13 +8158,14 @@ struct VulkanRenderer::Impl {
         pushConstants(
             commandBuffer, mainViewProjection, Vec3(), 0.0, false,
             cameraPosition, 0u);
-        if (gpuCullEnabled) {
+        const bool editorWorld =
+            snapshot.mapId == static_cast<std::uint32_t>(TestMap::EditorWorld);
+        if (!editorWorld && gpuCullEnabled) {
             drawGpuCulledRoomSections(commandBuffer, currentFrame);
-            drawVisibleDynamicSections(mainViewProjection);
-        } else {
+        } else if (!editorWorld) {
             drawVisibleRoomSections(mainViewProjection);
-            drawVisibleDynamicSections(mainViewProjection);
         }
+        drawVisibleDynamicSections(mainViewProjection);
         drawVisibleInstancedPrimitives(
             mainViewProjection, instancedPipeline, Vec3(), 0.0, false,
             cameraPosition, 0u);
@@ -8087,7 +8179,7 @@ struct VulkanRenderer::Impl {
             cameraPosition, 0u);
         drawVisibleTranslucentSections(mainViewProjection);
 
-        if (glassBuffer.vertexCount > 0) {
+        if (!editorWorld && glassBuffer.vertexCount > 0) {
             vkCmdBindPipeline(
                 commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
             bindBuffer(commandBuffer, glassBuffer);
