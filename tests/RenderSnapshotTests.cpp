@@ -193,15 +193,15 @@ int main() {
         Quat::fromAxisAngle(Vec3(0,1,0),0.25)));
     const auto versionedTransformFrame =
         versionedScene.buildRenderSnapshot(122);
-    assert(versionedTransformFrame.props[0].instanceRevision ==
+    assert(findPropByStableId(versionedTransformFrame, versionedId).instanceRevision ==
            initialVersionedRevision + 1);
     assert(versionedScene.setMovingPropTransform(
         versionedId, Vec3(1.0,2.0,3.0), Vec3(2.0,2.0,2.0),
         Quat::fromAxisAngle(Vec3(0,1,0),0.25)));
     const auto versionedTransformStable =
         versionedScene.buildRenderSnapshot(123);
-    assert(versionedTransformStable.props[0].instanceRevision ==
-           versionedTransformFrame.props[0].instanceRevision);
+    assert(findPropByStableId(versionedTransformStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedTransformFrame, versionedId).instanceRevision);
 
     SurfaceMaterial versionedMaterial;
     versionedMaterial.roughness = 0.42f;
@@ -210,24 +210,24 @@ int main() {
         versionedId,versionedColor,versionedMaterial,"Materials/Versioned.mat"));
     const auto versionedAppearanceFrame =
         versionedScene.buildRenderSnapshot(124);
-    assert(versionedAppearanceFrame.props[0].instanceRevision ==
-           versionedTransformStable.props[0].instanceRevision + 1);
-    assert(versionedAppearanceFrame.props[0].color[1] == 0.4f);
-    assert(versionedAppearanceFrame.props[0].surfaceMaterial.roughness == 0.42f);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedTransformStable, versionedId).instanceRevision + 1);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).color[1] == 0.4f);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).surfaceMaterial.roughness == 0.42f);
     const auto versionedAppearanceStable =
         versionedScene.buildRenderSnapshot(125);
-    assert(versionedAppearanceStable.props[0].instanceRevision ==
-           versionedAppearanceFrame.props[0].instanceRevision);
+    assert(findPropByStableId(versionedAppearanceStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedAppearanceFrame, versionedId).instanceRevision);
 
     assert(versionedScene.setMovingPropRoom(versionedId,4));
     const auto versionedRoomFrame=versionedScene.buildRenderSnapshot(126);
-    assert(versionedRoomFrame.props[0].room==4);
-    assert(versionedRoomFrame.props[0].instanceRevision ==
-           versionedAppearanceStable.props[0].instanceRevision + 1);
+    assert(findPropByStableId(versionedRoomFrame, versionedId).room==4);
+    assert(findPropByStableId(versionedRoomFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedAppearanceStable, versionedId).instanceRevision + 1);
     assert(versionedScene.setMovingPropRoom(versionedId,4));
     const auto versionedRoomStable=versionedScene.buildRenderSnapshot(127);
-    assert(versionedRoomStable.props[0].instanceRevision ==
-           versionedRoomFrame.props[0].instanceRevision);
+    assert(findPropByStableId(versionedRoomStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedRoomFrame, versionedId).instanceRevision);
 
     const std::vector<Vec3> versionedVertices{
         Vec3(0,0,0),Vec3(1,0,0),Vec3(0,1,0)};
@@ -235,15 +235,15 @@ int main() {
     assert(versionedScene.setMovingPropGeometry(
         versionedId,versionedVertices,versionedIndices));
     const auto versionedGeometryFrame=versionedScene.buildRenderSnapshot(128);
-    assert(versionedGeometryFrame.props[0].geometry);
-    assert(versionedGeometryFrame.props[0].geometryRevision==1);
-    assert(versionedGeometryFrame.props[0].instanceRevision ==
-           versionedRoomStable.props[0].instanceRevision + 1);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).geometry);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).geometryRevision==1);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedRoomStable, versionedId).instanceRevision + 1);
     const auto versionedGeometryStable=versionedScene.buildRenderSnapshot(129);
-    assert(versionedGeometryStable.props[0].geometry ==
-           versionedGeometryFrame.props[0].geometry);
-    assert(versionedGeometryStable.props[0].instanceRevision ==
-           versionedGeometryFrame.props[0].instanceRevision);
+    assert(findPropByStableId(versionedGeometryStable, versionedId).geometry ==
+           findPropByStableId(versionedGeometryFrame, versionedId).geometry);
+    assert(findPropByStableId(versionedGeometryStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedGeometryFrame, versionedId).instanceRevision);
     assert(!versionedScene.setMovingPropGeometry(
         versionedId,versionedVertices,{0,1,99}));
     assert(versionedScene.addMovingProp(MovingTestProp{}) != 0);
