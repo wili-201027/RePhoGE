@@ -241,7 +241,7 @@ public:
         return movingLights_;
     }
     const std::vector<anim::SkinVertex>& skinningVertices() const {
-        if (editorWorld_) {
+        if (editorWorld_ && editorWorld_->name != "firstpersonmap") {
             static const std::vector<anim::SkinVertex> empty;
             return empty;
         }
