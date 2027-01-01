@@ -2,8 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <functional>
-#include <string_view>
+#include <numeric>
 
 namespace rpge::render {
 
@@ -80,6 +79,7 @@ void GpuInstanceBatcher::build(
     output.batches.clear();
     output.geometryLeases.clear();
     pending_.clear();
+    order_.clear();
     seenStableIds_.clear();
     retainedGeometry_.clear();
     output.frameId = snapshot.frameId;
@@ -88,6 +88,7 @@ void GpuInstanceBatcher::build(
 
     history.beginFrame();
     pending_.reserve(snapshot.props.size());
+    order_.reserve(snapshot.props.size());
     output.instances.reserve(snapshot.props.size());
     output.instanceStableIds.reserve(snapshot.props.size());
     output.instanceRevisions.reserve(snapshot.props.size());
@@ -201,14 +202,22 @@ void GpuInstanceBatcher::build(
         pending_.push_back(std::move(item));
     }
 
-    std::sort(pending_.begin(), pending_.end(),
-        [](const Pending& a, const Pending& b) {
+    // Sort compact indices instead of Pending records: each Pending carries a
+    // 208-byte GPU payload, so moving it repeatedly during std::sort wastes CPU
+    // bandwidth. The scratch vector retains capacity across frames.
+    order_.resize(pending_.size());
+    std::iota(order_.begin(), order_.end(), std::size_t{0});
+    std::sort(order_.begin(), order_.end(),
+        [this](std::size_t lhs, std::size_t rhs) {
+            const Pending& a = pending_[lhs];
+            const Pending& b = pending_[rhs];
             if (keyLess(a.key, b.key)) return true;
             if (keyLess(b.key, a.key)) return false;
             return a.stableId < b.stableId;
         });
 
-    for (const Pending& item : pending_) {
+    for (const std::size_t pendingIndex : order_) {
+        const Pending& item = pending_[pendingIndex];
         const std::uint32_t slot =
             static_cast<std::uint32_t>(output.instances.size());
         output.instances.push_back(item.record);
@@ -221,7 +230,7 @@ void GpuInstanceBatcher::build(
             batch.key = item.key;
             batch.firstInstance = slot;
             batch.instanceCount = 1;
-            output.batches.push_back(batch);
+            output.batches.push_back(std::move(batch));
         } else {
             ++output.batches.back().instanceCount;
         }
