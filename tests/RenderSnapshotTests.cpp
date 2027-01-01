@@ -217,6 +217,46 @@ int main() {
     assert(versionedScene.addMovingProp(MovingTestProp{}) != 0);
     assert(!versionedScene.setMovingPropTransform(
         999999,Vec3(),Vec3(1,1,1),Quat::identity()));
+
+    // Engine-driven animation increments the transform revision once per
+    // simulation change, and snapshot publication must not increment it again.
+    Scene animatedVersionedScene;
+    MovingTestProp animatedProp;
+    animatedProp.baseCenter = animatedProp.center = Vec3(0.0,0.0,0.0);
+    animatedProp.motionAxis = Vec3(1.0,0.0,0.0);
+    animatedProp.motionAmplitude = 1.0;
+    animatedProp.motionFrequency = 1.0;
+    const std::uint64_t animatedId =
+        animatedVersionedScene.addMovingProp(std::move(animatedProp));
+    assert(animatedId != 0);
+    const auto animatedInitial =
+        animatedVersionedScene.buildRenderSnapshot(130);
+    animatedVersionedScene.update(0.25);
+    const auto animatedFirst =
+        animatedVersionedScene.buildRenderSnapshot(131);
+    assert(animatedFirst.props[0].center.x > animatedInitial.props[0].center.x);
+    assert(animatedFirst.props[0].instanceRevision ==
+           animatedInitial.props[0].instanceRevision + 1);
+    const auto animatedStable =
+        animatedVersionedScene.buildRenderSnapshot(132);
+    assert(animatedStable.props[0].instanceRevision ==
+           animatedFirst.props[0].instanceRevision);
+
+    // Updating a versioned transform on an animated object moves the base
+    // position but preserves its current sinusoidal offset on the next tick.
+    const double currentAnimatedX = animatedStable.props[0].center.x;
+    assert(animatedVersionedScene.setMovingPropTransform(
+        animatedId, Vec3(5.0,0.0,0.0), Vec3(1.0,1.0,1.0),
+        Quat::identity()));
+    const auto afterAnimatedSetter =
+        animatedVersionedScene.buildRenderSnapshot(133);
+    assert(afterAnimatedSetter.props[0].center.x == 5.0);
+    animatedVersionedScene.update(0.0);
+    const auto afterZeroTick =
+        animatedVersionedScene.buildRenderSnapshot(134);
+    assert(std::abs(afterZeroTick.props[0].center.x -
+                    afterAnimatedSetter.props[0].center.x) < 1e-9);
+    assert(currentAnimatedX > 0.0);
     // Snapshot copies share leases, so a resource cannot be evicted until
     // the final in-flight snapshot copy has been released.
     RenderResourceManager snapshotResources(64, 0);
