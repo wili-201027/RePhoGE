@@ -6160,15 +6160,8 @@ struct VulkanRenderer::Impl {
             if (!dynamicGeometry.select(source, view, triangleBudget, selection))
                 continue;
 
-            std::vector<Vec3> localPositions;
-            std::vector<std::uint32_t> localIndices;
-            if (!dynamicGeometry.extractSelectedLocalGeometry(
-                    source, selection, localPositions, localIndices) ||
-                localIndices.size() < 3 ||
-                localIndices.size() % 3 != 0) {
-                continue;
-            }
-
+            // The selected index sequence is the stable LOD identity. A cache
+            // hit avoids rebuilding the compact local vertex/index payload.
             const std::uint64_t detailRevision =
                 dynamicSelectionFingerprint(selection.sourceIndices);
             DynamicGpuMeshKey key;
@@ -6179,6 +6172,15 @@ struct VulkanRenderer::Impl {
 
             auto found = dynamicGpuMeshCache.find(key);
             if (found == dynamicGpuMeshCache.end()) {
+                std::vector<Vec3> localPositions;
+                std::vector<std::uint32_t> localIndices;
+                if (!dynamicGeometry.extractSelectedLocalGeometry(
+                        source, selection, localPositions, localIndices) ||
+                    localIndices.size() < 3 ||
+                    localIndices.size() % 3 != 0) {
+                    continue;
+                }
+
                 std::vector<Vertex> localVertices;
                 builder.indexedMesh(
                     localVertices, localPositions, localIndices, white);
@@ -6260,22 +6262,36 @@ struct VulkanRenderer::Impl {
                 }
 
                 entry.indexCount = static_cast<std::uint32_t>(gpuIndices.size());
-                entry.residentBytes = static_cast<std::size_t>(
-                    entry.vertices.size + entry.indices.size);
+                const VkDeviceSize residentAllocationBytes =
+                    entry.vertices.allocationSize + entry.indices.allocationSize;
+                if (residentAllocationBytes > dynamicGpuMeshCacheBudgetBytes ||
+                    residentAllocationBytes >
+                        dynamicGpuMeshCacheBudgetBytes - dynamicGpuMeshCacheBytes) {
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    continue;
+                }
+                entry.residentBytes =
+                    static_cast<std::size_t>(residentAllocationBytes);
                 entry.geometryLease = prop.geometry;
                 entry.selectedIndices = selection.sourceIndices;
                 entry.preparedFrame = snapshot.frameId;
                 entry.lastUsedSerial = frameSerial;
 
-                auto inserted = dynamicGpuMeshCache.emplace(key, std::move(entry));
+                auto inserted = dynamicGpuMeshCache.try_emplace(
+                    key, std::move(entry));
                 if (!inserted.second) {
-                    destroyBuffer(inserted.first->second.vertices);
-                    destroyBuffer(inserted.first->second.indices);
-                    continue;
+                    // try_emplace leaves the candidate unmoved when the key
+                    // already exists; never destroy the resident cache entry.
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    found = inserted.first;
+                    ++dynamicGpuMeshCacheHits;
+                } else {
+                    dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
+                    found = inserted.first;
+                    ++dynamicGpuMeshCacheMisses;
                 }
-                dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
-                found = inserted.first;
-                ++dynamicGpuMeshCacheMisses;
             } else {
                 ++dynamicGpuMeshCacheHits;
                 found->second.preparedFrame = snapshot.frameId;
