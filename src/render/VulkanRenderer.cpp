@@ -1969,8 +1969,9 @@ std::vector<Vertex> buildDynamicSceneMesh(
                     std::abs(prop.size.x), std::abs(prop.size.z));
                 effectiveScale = Vec3(radial, std::abs(prop.size.y), radial);
                 rotate = false;
-            } else if (primitive == DynamicPrimitive::Triangle ||
-                       primitive == DynamicPrimitive::Polygon) {
+            } else if ((primitive == DynamicPrimitive::Triangle ||
+                        primitive == DynamicPrimitive::Polygon) &&
+                       (prop.geometry || !prop.meshVertices().empty())) {
                 key.stableId = prop.stableId;
                 key.geometryRevision = prop.geometryRevision;
                 key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
@@ -1980,9 +1981,12 @@ std::vector<Vertex> buildDynamicSceneMesh(
             break;
         }
         case DynamicPrimitive::Mesh: {
-            bool usedVirtualGeometry = false;
-            if (prop.stableId != 0 && prop.meshVertices().size() >= 3 &&
-                prop.meshIndices().size() >= 3 && prop.meshIndices().size() % 3 == 0) {
+            std::vector<std::uint32_t> selectedIndices;
+            bool selectedVirtualLod = false;
+            if (prop.stableId != 0 && prop.geometry &&
+                prop.meshVertices().size() >= 3 &&
+                prop.meshIndices().size() >= 3 &&
+                prop.meshIndices().size() % 3 == 0) {
                 DynamicMeshSource source;
                 source.stableId = prop.stableId;
                 source.geometryRevision = prop.geometryRevision;
@@ -1992,30 +1996,86 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 source.geometry = prop.geometry;
                 dynamicGeometry.buildOrUpdate(source);
                 DynamicMeshSelection selection;
-                std::vector<Vec3> worldPositions;
-                std::vector<std::uint32_t> selectedIndices;
                 if (dynamicGeometry.select(
-                        source, dynamicView, dynamicTriangleBudget, selection) &&
-                    dynamicGeometry.expandWorld(
-                        source, selection, worldPositions, selectedIndices)) {
-                    for (std::size_t i = 0; i + 2 < selectedIndices.size(); i += 3) {
-                        builder.triangle(
-                            vertices,
-                            worldPositions[selectedIndices[i]],
-                            worldPositions[selectedIndices[i + 1]],
-                            worldPositions[selectedIndices[i + 2]],
-                            prop.color);
-                    }
-                    usedVirtualGeometry = !selectedIndices.empty();
+                        source, dynamicView, dynamicTriangleBudget, selection)) {
+                    selectedIndices = std::move(selection.sourceIndices);
+                    selectedVirtualLod = !selectedIndices.empty();
                 }
             }
-            if (!usedVirtualGeometry) {
-                std::vector<Vec3> points;
-                points.reserve(prop.meshVertices().size());
-                for (const Vec3& vertex : prop.meshVertices())
-                    points.push_back(transformLocal(vertex));
-                builder.indexedMesh(vertices, points, prop.meshIndices(), prop.color);
-            }
+
+            rpge::render::RenderMeshTemplateKey key;
+            key.primitive = prop.primitive;
+            key.stableId = prop.stableId;
+            key.geometryRevision = prop.geometryRevision;
+            key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                prop.geometry.get());
+            key.detailRevision = selectedVirtualLod
+                ? dynamicGeometrySelectionRevision(prop.stableId)
+                : 0u;
+
+            const auto localTemplate = meshTemplateCache.getOrCreate(
+                key, [&](std::vector<Vertex>& localVertices) {
+                    const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+                    if (selectedVirtualLod) {
+                        for (std::size_t i = 0; i + 2 < selectedIndices.size(); i += 3) {
+                            const std::uint32_t a = selectedIndices[i];
+                            const std::uint32_t b = selectedIndices[i + 1];
+                            const std::uint32_t d = selectedIndices[i + 2];
+                            if (a >= prop.meshVertices().size() ||
+                                b >= prop.meshVertices().size() ||
+                                d >= prop.meshVertices().size()) continue;
+                            builder.triangle(
+                                localVertices, prop.meshVertices()[a],
+                                prop.meshVertices()[b], prop.meshVertices()[d],
+                                white);
+                        }
+                    } else {
+                        builder.indexedMesh(
+                            localVertices, prop.meshVertices(),
+                            prop.meshIndices(), white);
+                    }
+                });
+            (void)localTemplate;
+
+            // Append the immutable local-space template using the same
+            // inverse-transpose normal transform as every other primitive.
+            const auto appendTemplate = [&](const Vec3& effectiveScale) {
+                const Quat rotation = prop.orientation.normalized();
+                const auto normalizeVector = [](const Vec3& v) {
+                    const double lengthSquared =
+                        v.x * v.x + v.y * v.y + v.z * v.z;
+                    if (lengthSquared <= 1e-20) return Vec3(0.0, 1.0, 0.0);
+                    const double invLength = 1.0 / std::sqrt(lengthSquared);
+                    return Vec3(v.x * invLength, v.y * invLength, v.z * invLength);
+                };
+                for (const Vertex& sourceVertex : *localTemplate) {
+                    Vertex target = sourceVertex;
+                    const Vec3 localPosition(
+                        sourceVertex.position[0] * effectiveScale.x,
+                        sourceVertex.position[1] * effectiveScale.y,
+                        sourceVertex.position[2] * effectiveScale.z);
+                    const Vec3 worldOffset = rotation.rotate(localPosition);
+                    target.position[0] = static_cast<float>(prop.center.x + worldOffset.x);
+                    target.position[1] = static_cast<float>(prop.center.y + worldOffset.y);
+                    target.position[2] = static_cast<float>(prop.center.z + worldOffset.z);
+                    const Vec3 localNormal(
+                        std::abs(effectiveScale.x) > 1e-12
+                            ? sourceVertex.normal[0] / effectiveScale.x : 0.0,
+                        std::abs(effectiveScale.y) > 1e-12
+                            ? sourceVertex.normal[1] / effectiveScale.y : 0.0,
+                        std::abs(effectiveScale.z) > 1e-12
+                            ? sourceVertex.normal[2] / effectiveScale.z : 0.0);
+                    const Vec3 worldNormal = normalizeVector(rotation.rotate(localNormal));
+                    target.normal[0] = static_cast<float>(worldNormal.x);
+                    target.normal[1] = static_cast<float>(worldNormal.y);
+                    target.normal[2] = static_cast<float>(worldNormal.z);
+                    target.color[0] *= prop.color[0];
+                    target.color[1] *= prop.color[1];
+                    target.color[2] *= prop.color[2];
+                    vertices.push_back(target);
+                }
+            };
+            appendTemplate(prop.size);
             break;
         }
         }
