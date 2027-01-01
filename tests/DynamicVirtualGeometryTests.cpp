@@ -75,22 +75,37 @@ int main(){
         {{ 0.0f, 0.0f, 1.0f, 2.0f}},
         {{ 0.0f, 0.0f,-1.0f, 3.0f}}
     }};
-    vgeo::View worldFrustumView=localFrustumView;
-    worldFrustumView.frustum={{
-        {{ 1.0f, 0.0f, 0.0f, 0.0f}},
-        {{-1.0f, 0.0f, 0.0f,10.0f}},
-        {{ 0.0f, 1.0f, 0.0f, 2.0f}},
-        {{ 0.0f,-1.0f, 0.0f, 8.0f}},
-        {{ 0.0f, 0.0f, 1.0f, 8.0f}},
-        {{ 0.0f, 0.0f,-1.0f, 2.0f}}
-    }};
     rpge::render::DynamicMeshSource frustumSource=source;
     frustumSource.position=Vec3(5.0,3.0,-4.0);
     frustumSource.scale=Vec3(2.0,2.0,2.0);
+    frustumSource.orientation=Quat::fromAxisAngle(
+        Vec3(0.0,1.0,0.0),0.7);
+    vgeo::View worldFrustumView=localFrustumView;
+    worldFrustumView.frustum={};
+    for(std::size_t planeIndex=0;
+        planeIndex<localFrustumView.frustum.size();++planeIndex) {
+        const auto& localPlane=localFrustumView.frustum[planeIndex];
+        const Vec3 localNormal(
+            localPlane[0],localPlane[1],localPlane[2]);
+        const Vec3 worldNormal=frustumSource.orientation.rotate(localNormal);
+        const double worldD=2.0*localPlane[3]-
+            worldNormal.x*frustumSource.position.x-
+            worldNormal.y*frustumSource.position.y-
+            worldNormal.z*frustumSource.position.z;
+        worldFrustumView.frustum[planeIndex]={
+            static_cast<float>(worldNormal.x),
+            static_cast<float>(worldNormal.y),
+            static_cast<float>(worldNormal.z),
+            static_cast<float>(worldD)};
+    }
+    const Vec3 localCamera(
+        view.cameraPosition.x,view.cameraPosition.y,view.cameraPosition.z);
+    const Vec3 cameraOffset=frustumSource.orientation.rotate(
+        Vec3(localCamera.x*2.0,localCamera.y*2.0,localCamera.z*2.0));
     worldFrustumView.cameraPosition={
-        static_cast<float>(frustumSource.position.x+2.0*view.cameraPosition.x),
-        static_cast<float>(frustumSource.position.y+2.0*view.cameraPosition.y),
-        static_cast<float>(frustumSource.position.z+2.0*view.cameraPosition.z)};
+        static_cast<float>(frustumSource.position.x+cameraOffset.x),
+        static_cast<float>(frustumSource.position.y+cameraOffset.y),
+        static_cast<float>(frustumSource.position.z+cameraOffset.z)};
     rpge::render::DynamicMeshSelection localFrustumSelection;
     rpge::render::DynamicMeshSelection worldFrustumSelection;
     assert(cache.select(source,localFrustumView,0,localFrustumSelection));
