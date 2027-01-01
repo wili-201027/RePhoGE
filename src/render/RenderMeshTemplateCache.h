@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <memory>
 #include <iterator>
+#include <list>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -73,7 +74,8 @@ public:
         const RenderMeshTemplateKey& key, Factory&& factory) {
         auto found = entries_.find(key);
         if (found != entries_.end()) {
-            found->second.lastUse = ++clock_;
+            lru_.splice(lru_.begin(), lru_, found->second.lruPosition);
+            found->second.lruPosition = lru_.begin();
             ++stats_.hits;
             return found->second.vertices;
         }
@@ -83,44 +85,54 @@ public:
         std::forward<Factory>(factory)(*vertices);
         ++stats_.builds;
 
-        const std::size_t bytes = vertices->size() * sizeof(VertexArray::value_type);
+        // Count allocated vector capacity, not only initialized vertices.
+        const std::size_t bytes =
+            vertices->capacity() * sizeof(VertexArray::value_type);
         if (byteBudget_ == 0 || bytes > byteBudget_) return vertices;
 
-        while (!entries_.empty() && residentBytes_ > byteBudget_ - bytes) {
-            auto oldest = entries_.begin();
-            for (auto it = std::next(entries_.begin()); it != entries_.end(); ++it) {
-                if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        while (!lru_.empty() && residentBytes_ > byteBudget_ - bytes) {
+            const RenderMeshTemplateKey& oldestKey = lru_.back();
+            auto oldest = entries_.find(oldestKey);
+            if (oldest != entries_.end()) {
+                residentBytes_ -= oldest->second.bytes;
+                entries_.erase(oldest);
             }
-            residentBytes_ -= oldest->second.bytes;
-            entries_.erase(oldest);
+            lru_.pop_back();
             ++stats_.evictions;
         }
 
+        lru_.push_front(key);
         Entry entry;
         entry.vertices = vertices;
         entry.bytes = bytes;
-        entry.lastUse = ++clock_;
-        entries_.emplace(key, std::move(entry));
+        entry.lruPosition = lru_.begin();
+        try {
+            entries_.emplace(key, std::move(entry));
+        } catch (...) {
+            lru_.pop_front();
+            throw;
+        }
         residentBytes_ += bytes;
         return vertices;
     }
 
     void clear() noexcept {
         entries_.clear();
+        lru_.clear();
         residentBytes_ = 0;
-        clock_ = 0;
         stats_ = {};
     }
 
     void setByteBudget(std::size_t bytes) {
         byteBudget_ = bytes;
-        while (!entries_.empty() && residentBytes_ > byteBudget_) {
-            auto oldest = entries_.begin();
-            for (auto it = std::next(entries_.begin()); it != entries_.end(); ++it) {
-                if (it->second.lastUse < oldest->second.lastUse) oldest = it;
+        while (!lru_.empty() && residentBytes_ > byteBudget_) {
+            const RenderMeshTemplateKey& oldestKey = lru_.back();
+            auto oldest = entries_.find(oldestKey);
+            if (oldest != entries_.end()) {
+                residentBytes_ -= oldest->second.bytes;
+                entries_.erase(oldest);
             }
-            residentBytes_ -= oldest->second.bytes;
-            entries_.erase(oldest);
+            lru_.pop_back();
             ++stats_.evictions;
         }
     }
@@ -146,14 +158,14 @@ private:
     struct Entry {
         std::shared_ptr<const VertexArray> vertices;
         std::size_t bytes = 0;
-        std::uint64_t lastUse = 0;
+        std::list<RenderMeshTemplateKey>::iterator lruPosition;
     };
 
     std::unordered_map<RenderMeshTemplateKey, Entry, RenderMeshTemplateKeyHash>
         entries_;
+    std::list<RenderMeshTemplateKey> lru_;
     std::size_t byteBudget_ = 0;
     std::size_t residentBytes_ = 0;
-    std::uint64_t clock_ = 0;
     RenderMeshTemplateStats stats_;
 };
 
