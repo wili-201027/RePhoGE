@@ -92,6 +92,36 @@ int main() {
     assert(firstGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry == secondGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry->revision == 1);
+
+    // Revisions also detect edits made through a mutable reference retained
+    // after mutableMovingProps() returned it; publishing an unchanged state
+    // does not spuriously bump the revision.
+    Scene mutableScene;
+    MovingTestProp mutableProp;
+    mutableProp.stableId = 9002;
+    MovingTestProp& retainedProp = mutableScene.spawnMovingProp(
+        std::move(mutableProp));
+    const auto mutableFrame0 = mutableScene.buildRenderSnapshot(110);
+    const std::uint64_t initialRevision =
+        mutableFrame0.props[0].instanceRevision;
+    const auto mutableFrame1 = mutableScene.buildRenderSnapshot(111);
+    assert(mutableFrame1.props[0].instanceRevision == initialRevision);
+
+    retainedProp.color[0] = 0.25f;
+    const auto mutableFrame2 = mutableScene.buildRenderSnapshot(112);
+    assert(mutableFrame2.props[0].instanceRevision > initialRevision);
+    const std::uint64_t colorRevision =
+        mutableFrame2.props[0].instanceRevision;
+
+    retainedProp.surfaceMaterial.roughness = 0.31f;
+    retainedProp.room = 3;
+    const auto mutableFrame3 = mutableScene.buildRenderSnapshot(113);
+    assert(mutableFrame3.props[0].instanceRevision > colorRevision);
+    assert(mutableFrame3.props[0].room == 3);
+    assert(mutableFrame3.props[0].surfaceMaterial.roughness == 0.31f);
+    const auto mutableFrame4 = mutableScene.buildRenderSnapshot(114);
+    assert(mutableFrame4.props[0].instanceRevision ==
+           mutableFrame3.props[0].instanceRevision);
     // Snapshot copies share leases, so a resource cannot be evicted until
     // the final in-flight snapshot copy has been released.
     RenderResourceManager snapshotResources(64, 0);
