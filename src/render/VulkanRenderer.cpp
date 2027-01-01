@@ -1800,12 +1800,25 @@ struct DynamicSceneBuckets {
         emissiveEnvironmentLights;
     std::array<std::vector<const TFFSELDirectLight*>, MAX_RENDER_ROOMS>
         emissiveStaticLights;
+
+    void clear() noexcept {
+        for (auto& room : opaqueProps) room.clear();
+        for (auto& room : translucentProps) room.clear();
+        for (auto& room : movingLights) room.clear();
+        for (auto& room : emissiveEnvironmentLights) room.clear();
+        for (auto& room : emissiveStaticLights) room.clear();
+    }
 };
 
-DynamicSceneBuckets buildDynamicSceneBuckets(
+void buildDynamicSceneBuckets(
     const rpge::render::RenderSnapshot& snapshot,
-    const SurfaceLightingState& lighting) {
-    DynamicSceneBuckets buckets;
+    const SurfaceLightingState& lighting,
+    DynamicSceneBuckets& buckets) {
+    for (auto& room : buckets.opaqueProps) room.clear();
+    for (auto& room : buckets.translucentProps) room.clear();
+    for (auto& room : buckets.movingLights) room.clear();
+    for (auto& room : buckets.emissiveEnvironmentLights) room.clear();
+    for (auto& room : buckets.emissiveStaticLights) room.clear();
     for (const auto& prop : snapshot.props) {
         if (prop.room < 0 ||
             prop.room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
@@ -1834,7 +1847,6 @@ DynamicSceneBuckets buildDynamicSceneBuckets(
         if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
         buckets.emissiveStaticLights[room].push_back(&light);
     }
-    return buckets;
 }
 
 std::vector<Vertex> buildDynamicSceneMesh(
@@ -1879,14 +1891,6 @@ std::vector<Vertex> buildDynamicSceneMesh(
     for (const rpge::render::RenderPropSnapshot* propPointer : movingProps) {
         const rpge::render::RenderPropSnapshot& prop = *propPointer;
         const std::size_t firstVertex = vertices.size();
-        const auto transformLocal = [&prop](const Vec3& local) {
-            const Vec3 scaled(local.x * prop.size.x, local.y * prop.size.y,
-                              local.z * prop.size.z);
-            const Vec3 rotated = prop.orientation.rotate(scaled);
-            return Vec3(prop.center.x + rotated.x,
-                        prop.center.y + rotated.y,
-                        prop.center.z + rotated.z);
-        };
         const DynamicPrimitive primitive =
             static_cast<DynamicPrimitive>(prop.primitive);
         const auto appendLocalTemplate = [&](const rpge::render::RenderMeshTemplateKey& key,
@@ -2473,6 +2477,7 @@ struct VulkanRenderer::Impl {
     DynamicVirtualGeometry dynamicGeometry;
     rpge::render::RenderMeshTemplateCache meshTemplateCache{
         32u * 1024u * 1024u};
+    DynamicSceneBuckets dynamicSceneBuckets;
     PortalSystem previousPortals;       // pose de los portales en el fotograma anterior
     bool hasPreviousPortals = false;
     float previousCameraCompensationX = 0.0f;
@@ -5894,8 +5899,8 @@ struct VulkanRenderer::Impl {
         constexpr std::uint32_t DynamicTriangleBudget = 750000;
         // Partition scene props and lights once, instead of scanning every
         // object for every room and for both opaque/translucent passes.
-        const DynamicSceneBuckets dynamicBuckets =
-            buildDynamicSceneBuckets(snapshot, surfaceLighting);
+        buildDynamicSceneBuckets(
+            snapshot, surfaceLighting, dynamicSceneBuckets);
 
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             if (roomBufferRevisions[frameIndex][room] !=
@@ -5914,7 +5919,7 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    dynamicBuckets, surfaceLighting, static_cast<int>(room), false,
+                    dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), false,
                     objectMotion, dynamicGeometry, meshTemplateCache,
                     dynamicView, DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
@@ -5970,6 +5975,9 @@ struct VulkanRenderer::Impl {
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
+        // Keep vector capacities for the next frame, but discard pointers into
+        // this snapshot before its shared ownership can be released.
+        dynamicSceneBuckets.clear();
     }
 
     void updateOverlay(
