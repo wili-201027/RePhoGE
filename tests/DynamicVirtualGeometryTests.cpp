@@ -45,6 +45,8 @@ int main(){
     transformedSource.orientation=Quat::fromAxisAngle(
         Vec3(0.0,1.0,0.0),0.7);
     assert(cache.buildOrUpdate(transformedSource));
+    // Same immutable source and build options reuse the CPU hierarchy.
+    assert(cache.stats().rebuiltMeshes==3);
     vgeo::View transformedWorldView=view;
     const Vec3 localEye(
         view.cameraPosition.x,view.cameraPosition.y,view.cameraPosition.z);
@@ -191,7 +193,7 @@ int main(){
     revised->indices={0,1,4,1,2,4,2,3,4,3,0,4};
     source.geometryRevision=2;source.geometry=revised;
     assert(cache.buildOrUpdate(source));
-    assert(cache.stats().rebuiltMeshes==5);
+    assert(cache.stats().rebuiltMeshes==4);
     assert(cache.size()==1);
     assert(cache.erase(source.stableId));
 }
