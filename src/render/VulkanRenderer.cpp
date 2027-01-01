@@ -2272,6 +2272,7 @@ struct VulkanRenderer::Impl {
         VkBuffer handle = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        VkDeviceSize allocationSize = 0;
         std::uint32_t vertexCount = 0;
         void* mapped = nullptr;
         rpge::render::ResourceHandle catalogResource;
@@ -4653,47 +4654,61 @@ struct VulkanRenderer::Impl {
     Buffer createVertexBuffer(
         const std::vector<Vertex>& vertices,
         const std::string& catalogKey = {}) {
-        // Empty editor worlds intentionally have no portal/mirror/glass mesh.
-        // Represent absent optional geometry with an empty Buffer; draw sites
-        // must check vertexCount before binding it.
         if (vertices.empty()) return {};
+        if (vertices.size() > std::numeric_limits<std::uint32_t>::max())
+            throw std::length_error("Vertex buffer exceeds Vulkan draw limits");
 
         Buffer buffer;
-        buffer.size = static_cast<VkDeviceSize>(vertices.size() * sizeof(Vertex));
+        buffer.size = static_cast<VkDeviceSize>(
+            vertices.size() * sizeof(Vertex));
         buffer.vertexCount = static_cast<std::uint32_t>(vertices.size());
 
-        VkBufferCreateInfo bufferInfo = {};
+        VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = buffer.size;
         bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        checkVk(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer.handle), "vkCreateBuffer");
-
-        VkMemoryRequirements requirements = {};
-        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
-        VkMemoryAllocateInfo allocation = {};
-        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = findMemoryType(
-            requirements.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        checkVk(
-            vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
-            "vkAllocateMemory(vertex buffer)");
-        checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0), "vkBindBufferMemory");
+        checkVk(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer.handle),
+                "vkCreateBuffer(vertex buffer)");
 
         void* mapped = nullptr;
-        checkVk(
-            vkMapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped),
-            "vkMapMemory(vertex buffer)");
-        std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
-        vkUnmapMemory(device, buffer.memory);
-        if (!catalogKey.empty()) {
-            buffer.catalogResource = resourceCatalog.adoptBuffer(
-                catalogKey,
-                buffer.handle,
-                buffer.memory,
-                static_cast<std::uint64_t>(requirements.size));
+        try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+            buffer.allocationSize = requirements.size;
+
+            VkMemoryAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = findMemoryType(
+                requirements.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(vertex buffer)");
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(vertex buffer)");
+            checkVk(vkMapMemory(
+                        device, buffer.memory, 0, buffer.size, 0, &mapped),
+                    "vkMapMemory(vertex buffer)");
+            std::memcpy(
+                mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
+            vkUnmapMemory(device, buffer.memory);
+            mapped = nullptr;
+
+            if (!catalogKey.empty()) {
+                buffer.catalogResource = resourceCatalog.adoptBuffer(
+                    catalogKey, buffer.handle, buffer.memory,
+                    static_cast<std::uint64_t>(requirements.size));
+            }
+        } catch (...) {
+            if (mapped != nullptr && buffer.memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device, buffer.memory);
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
         }
         return buffer;
     }
@@ -4702,6 +4717,9 @@ struct VulkanRenderer::Impl {
         const std::vector<std::uint32_t>& indices,
         const std::string& catalogKey = {}) {
         if (indices.empty()) return {};
+        if (indices.size() > std::numeric_limits<std::uint32_t>::max())
+            throw std::length_error("Index buffer exceeds Vulkan draw limits");
+
         Buffer buffer;
         buffer.size = static_cast<VkDeviceSize>(
             indices.size() * sizeof(std::uint32_t));
@@ -4715,36 +4733,45 @@ struct VulkanRenderer::Impl {
         checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
                 "vkCreateBuffer(index buffer)");
 
-        VkMemoryRequirements requirements{};
-        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
-        VkMemoryAllocateInfo allocation{};
-        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = findMemoryType(
-            requirements.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        void* mapped = nullptr;
         try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+            buffer.allocationSize = requirements.size;
+
+            VkMemoryAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = findMemoryType(
+                requirements.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
             checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
                     "vkAllocateMemory(index buffer)");
-            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+            checkVk(vkBindBufferMemory(
+                        device, buffer.handle, buffer.memory, 0),
                     "vkBindBufferMemory(index buffer)");
-            void* mapped = nullptr;
-            checkVk(vkMapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped),
+            checkVk(vkMapMemory(
+                        device, buffer.memory, 0, buffer.size, 0, &mapped),
                     "vkMapMemory(index buffer)");
-            std::memcpy(mapped, indices.data(), static_cast<std::size_t>(buffer.size));
+            std::memcpy(
+                mapped, indices.data(), static_cast<std::size_t>(buffer.size));
             vkUnmapMemory(device, buffer.memory);
+            mapped = nullptr;
+
+            if (!catalogKey.empty()) {
+                buffer.catalogResource = resourceCatalog.adoptBuffer(
+                    catalogKey, buffer.handle, buffer.memory,
+                    static_cast<std::uint64_t>(requirements.size));
+            }
         } catch (...) {
+            if (mapped != nullptr && buffer.memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device, buffer.memory);
             if (buffer.memory != VK_NULL_HANDLE)
                 vkFreeMemory(device, buffer.memory, nullptr);
             if (buffer.handle != VK_NULL_HANDLE)
                 vkDestroyBuffer(device, buffer.handle, nullptr);
             throw;
-        }
-        if (!catalogKey.empty()) {
-            buffer.catalogResource = resourceCatalog.adoptBuffer(
-                catalogKey, buffer.handle, buffer.memory,
-                static_cast<std::uint64_t>(requirements.size));
         }
         return buffer;
     }
@@ -6475,6 +6502,7 @@ struct VulkanRenderer::Impl {
             buffer.handle = VK_NULL_HANDLE;
             buffer.memory = VK_NULL_HANDLE;
             buffer.size = 0;
+            buffer.allocationSize = 0;
             buffer.vertexCount = 0;
             return;
         }
@@ -6491,6 +6519,7 @@ struct VulkanRenderer::Impl {
             buffer.memory = VK_NULL_HANDLE;
         }
         buffer.size = 0;
+        buffer.allocationSize = 0;
         buffer.vertexCount = 0;
     }
 
