@@ -123,6 +123,15 @@ void GpuInstanceBatcher::build(
             ++output.stats.skippedUnsupported;
             continue;
         }
+        // Dynamic Mesh instances are admitted only when the caller prepared
+        // a valid immutable LOD selection for this stable object in this frame.
+        if (prop.primitive == 6u &&
+            (!meshSelectionRevisions ||
+             meshSelectionRevisions->find(prop.stableId) ==
+                 meshSelectionRevisions->end())) {
+            ++output.stats.skippedUnsupported;
+            continue;
+        }
         if (!seenStableIds_.insert(prop.stableId).second) {
             ++output.stats.duplicateStableIds;
             continue;
