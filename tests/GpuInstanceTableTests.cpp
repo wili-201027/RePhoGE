@@ -79,6 +79,9 @@ int main() {
     assert(packed->pbrProperties[0] == 0.35f);
     assert(packed->pbrProperties[1] == 0.8f);
     assert(packed->indirectRoom[3] == 4.0f);
+    // Initial insertion is dirty for every frame slot; consume that baseline
+    // before checking that an unchanged snapshot produces no further upload.
+    assert(!sceneTable.consumeDirtyRanges().empty());
 
     GpuInstanceTable::commitSubmittedFrame(history);
 
