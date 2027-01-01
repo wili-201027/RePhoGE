@@ -2672,6 +2672,14 @@ struct VulkanRenderer::Impl {
             vkDeviceWaitIdle(device);
             completedGpuSerial = std::max(
                 completedGpuSerial, lastSubmittedGpuSerial);
+            for (auto& item : dynamicGpuMeshCache) {
+                destroyBuffer(item.second.vertices);
+                destroyBuffer(item.second.indices);
+            }
+            dynamicGpuMeshCache.clear();
+            dynamicGpuMeshCacheBytes = 0;
+            preparedDynamicMeshSelectionRevisions.clear();
+            gpuInstancedDynamicMeshIds.clear();
             for (FrameSync& frame : frames) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) {
                     vkDestroySemaphore(device, frame.imageAvailable, nullptr);
@@ -4793,7 +4801,8 @@ struct VulkanRenderer::Impl {
             frame,
             &surfaceLighting.roomIndirectRadiance,
             false,
-            0x0Fu);
+            0x4Fu,
+            &preparedDynamicMeshSelectionRevisions);
         gpuInstanceBatchStats = frame.stats;
 
         const std::size_t required = frame.instances.size();
@@ -6436,6 +6445,10 @@ struct VulkanRenderer::Impl {
         extra += " | XFM H " +
             std::to_string(gpuInstanceBatchStats.transformCacheHits) +
             " R " + std::to_string(gpuInstanceBatchStats.transformRebuilds);
+        extra += " | VGM H " + std::to_string(dynamicGpuMeshCacheHits) +
+            " M " + std::to_string(dynamicGpuMeshCacheMisses) +
+            " E " + std::to_string(dynamicGpuMeshCacheEvictions) +
+            " MB " + std::to_string(dynamicGpuMeshCacheBytes / (1024u * 1024u));
         if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
             std::string fog = lighting::fogTypeName(
                 static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
@@ -7902,33 +7915,59 @@ struct VulkanRenderer::Impl {
                 clipEnabled, viewCameraPosition, passIndex);
 
             std::uint32_t boundPrimitive = std::numeric_limits<std::uint32_t>::max();
+            VkBuffer boundVertexBuffer = VK_NULL_HANDLE;
+            VkBuffer boundIndexBuffer = VK_NULL_HANDLE;
             for (const auto& batch : frameInstances.batches) {
-                if (batch.instanceCount == 0 ||
-                    batch.key.translucent ||
-                    batch.key.primitive >= builtinInstancedVertexBuffers.size()) {
-                    continue;
-                }
+                if (batch.instanceCount == 0 || batch.key.translucent) continue;
                 const std::size_t room = static_cast<std::size_t>(batch.key.room);
                 if (room >= MAX_RENDER_ROOMS ||
                     !roomIntersectsFrustum(batch.key.room, viewProjection)) {
                     continue;
                 }
 
-                const std::uint32_t primitive = batch.key.primitive;
-                const Buffer& vertexBuffer = builtinInstancedVertexBuffers[primitive];
-                const Buffer& indexBuffer = builtinInstancedIndexBuffers[primitive];
-                const std::uint32_t indexCount =
-                    builtinInstancedIndexCounts[primitive];
-                if (vertexBuffer.handle == VK_NULL_HANDLE ||
-                    indexBuffer.handle == VK_NULL_HANDLE || indexCount == 0) {
+                const Buffer* vertexBuffer = nullptr;
+                const Buffer* indexBuffer = nullptr;
+                std::uint32_t indexCount = 0;
+                if (batch.key.primitive <
+                    builtinInstancedVertexBuffers.size()) {
+                    const std::uint32_t primitive = batch.key.primitive;
+                    vertexBuffer = &builtinInstancedVertexBuffers[primitive];
+                    indexBuffer = &builtinInstancedIndexBuffers[primitive];
+                    indexCount = builtinInstancedIndexCounts[primitive];
+                } else if (batch.key.primitive ==
+                           static_cast<std::uint8_t>(DynamicPrimitive::Mesh)) {
+                    const DynamicGpuMeshKey key{
+                        batch.key.geometryIdentity,
+                        batch.key.geometryRevision,
+                        batch.key.detailRevision};
+                    const auto found = dynamicGpuMeshCache.find(key);
+                    if (found == dynamicGpuMeshCache.end() ||
+                        found->second.preparedFrame !=
+                            gpuInstanceFrames[currentFrame].frameId) {
+                        continue;
+                    }
+                    vertexBuffer = &found->second.vertices;
+                    indexBuffer = &found->second.indices;
+                    indexCount = found->second.indexCount;
+                } else {
                     continue;
                 }
 
-                if (boundPrimitive != primitive) {
-                    bindBuffer(commandBuffer, vertexBuffer);
+                if (!vertexBuffer || !indexBuffer ||
+                    vertexBuffer->handle == VK_NULL_HANDLE ||
+                    indexBuffer->handle == VK_NULL_HANDLE || indexCount == 0) {
+                    continue;
+                }
+
+                if (boundPrimitive != batch.key.primitive ||
+                    boundVertexBuffer != vertexBuffer->handle ||
+                    boundIndexBuffer != indexBuffer->handle) {
+                    bindBuffer(commandBuffer, *vertexBuffer);
                     vkCmdBindIndexBuffer(
-                        commandBuffer, indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
-                    boundPrimitive = primitive;
+                        commandBuffer, indexBuffer->handle, 0, VK_INDEX_TYPE_UINT32);
+                    boundPrimitive = batch.key.primitive;
+                    boundVertexBuffer = vertexBuffer->handle;
+                    boundIndexBuffer = indexBuffer->handle;
                 }
                 vkCmdDrawIndexed(
                     commandBuffer,
