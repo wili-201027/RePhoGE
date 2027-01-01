@@ -66,16 +66,18 @@ public:
 
     // Build on the render-preparation thread. Call commitSubmittedFrame only
     // after the corresponding Vulkan submission succeeds.
-    const Frame& build(
+    // output is caller-owned per-frame-slot storage. Reuse it only after the
+    // fence for the prior submission using that slot has completed; its
+    // geometryLeases then retain immutable mesh data until the slot is reused.
+    void build(
         const RenderSnapshot& snapshot,
         InstanceTransformHistory& history,
+        Frame& output,
         const std::array<Vec3, 10>* roomIndirectRadiance = nullptr);
 
     static void commitSubmittedFrame(InstanceTransformHistory& history) {
         history.commitFrame();
     }
-
-    const Frame& frame() const noexcept { return frame_; }
 
 private:
     struct Pending {
@@ -84,11 +86,10 @@ private:
         GpuRecord record{};
     };
 
-    static GpuInstanceBatchKey makeKey(const RenderPropSnapshot& prop) noexcept;
+    static GpuInstanceBatchKey makeKey(const RenderPropSnapshot& prop);
     static bool keyLess(const GpuInstanceBatchKey& a,
-                        const GpuInstanceBatchKey& b) noexcept;
+                        const GpuInstanceBatchKey& b);
 
-    Frame frame_;
     std::vector<Pending> pending_;
     std::unordered_set<std::uint64_t> seenStableIds_;
     std::unordered_set<const RenderGeometrySnapshot*> retainedGeometry_;
