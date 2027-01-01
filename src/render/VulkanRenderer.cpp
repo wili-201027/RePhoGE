@@ -2019,10 +2019,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
             } else if ((primitive == DynamicPrimitive::Triangle ||
                         primitive == DynamicPrimitive::Polygon) &&
                        (prop.geometry || !prop.meshVertices().empty())) {
-                key.stableId = prop.stableId;
                 key.geometryRevision = prop.geometryRevision;
                 key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
                     prop.geometry.get());
+                if (!prop.geometry) key.stableId = prop.stableId;
             }
             appendLocalTemplate(key, effectiveScale, rotate);
             break;
@@ -2067,10 +2067,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
             if (!usedVirtualGeometry) {
                 rpge::render::RenderMeshTemplateKey key;
                 key.primitive = prop.primitive;
-                key.stableId = prop.stableId;
                 key.geometryRevision = prop.geometryRevision;
                 key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
                     prop.geometry.get());
+                if (!prop.geometry) key.stableId = prop.stableId;
                 const auto localTemplate = meshTemplateCache.getOrCreate(
                     key, [&](std::vector<Vertex>& localVertices) {
                         const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
