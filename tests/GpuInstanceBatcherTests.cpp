@@ -146,8 +146,8 @@ int main() {
     GpuInstanceBatcher::Frame builtinsOnly;
     InstanceTransformHistory builtinHistory;
     batcher.build(snapshot, builtinHistory, builtinsOnly, nullptr, false, 0x0Fu);
-    assert(builtinsOnly.stats.instances == 3);
-    assert(builtinsOnly.stats.skippedUnsupported == 3);
+    assert(builtinsOnly.stats.instances == 4);
+    assert(builtinsOnly.stats.skippedUnsupported == 2);
     for (const auto& batch : builtinsOnly.batches) {
         assert(batch.key.primitive < 4);
         assert(!batch.key.translucent);
