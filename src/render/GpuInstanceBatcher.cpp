@@ -43,9 +43,6 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         key.uniqueIdentity = prop.stableId;
     }
 
-    // A material asset name can select a descriptor/pipeline variant.
-    // Keep the full identity (rather than a hash) to avoid accidental collisions.
-    key.materialName = prop.material;
     return key;
 }
 
@@ -67,7 +64,7 @@ bool GpuInstanceBatcher::keyLess(
         return a.geometryIdentity < b.geometryIdentity;
     if (a.uniqueIdentity != b.uniqueIdentity)
         return a.uniqueIdentity < b.uniqueIdentity;
-    return a.materialName < b.materialName;
+    return false;
 }
 
 void GpuInstanceBatcher::build(
@@ -78,6 +75,8 @@ void GpuInstanceBatcher::build(
     bool includeTranslucent,
     std::uint32_t primitiveMask) {
     output.instances.clear();
+    output.instanceStableIds.clear();
+    output.instanceRevisions.clear();
     output.batches.clear();
     output.geometryLeases.clear();
     pending_.clear();
@@ -90,6 +89,8 @@ void GpuInstanceBatcher::build(
     history.beginFrame();
     pending_.reserve(snapshot.props.size());
     output.instances.reserve(snapshot.props.size());
+    output.instanceStableIds.reserve(snapshot.props.size());
+    output.instanceRevisions.reserve(snapshot.props.size());
     output.batches.reserve(snapshot.props.size());
     output.geometryLeases.reserve(snapshot.props.size());
     seenStableIds_.reserve(snapshot.props.size());
@@ -149,6 +150,7 @@ void GpuInstanceBatcher::build(
         Pending item;
         item.key = makeKey(prop, currentOrder);
         item.stableId = prop.stableId;
+        item.instanceRevision = prop.instanceRevision;
         if (prop.geometry &&
             retainedGeometry_.insert(prop.geometry.get()).second) {
             output.geometryLeases.push_back(prop.geometry);
@@ -210,6 +212,8 @@ void GpuInstanceBatcher::build(
         const std::uint32_t slot =
             static_cast<std::uint32_t>(output.instances.size());
         output.instances.push_back(item.record);
+        output.instanceStableIds.push_back(item.stableId);
+        output.instanceRevisions.push_back(item.instanceRevision);
 
         if (output.batches.empty() ||
             !(output.batches.back().key == item.key)) {
