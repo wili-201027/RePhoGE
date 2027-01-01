@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <memory>
 
 using namespace rpge::render;
 
@@ -27,22 +28,34 @@ int main() {
     snapshot.props.push_back(prop(4, 1, 0, 4.0f));
     snapshot.props.push_back(prop(5, 0, 0, 5.0f, 0.5f));
     snapshot.props.push_back(prop(1, 0, 0, 99.0f)); // duplicate stable ID
+    snapshot.props.push_back(prop(6, 0, 0, 6.0f, 0.3f));
+
+    auto oldGeometry = std::make_shared<RenderGeometrySnapshot>();
+    oldGeometry->revision = 1;
+    oldGeometry->vertices = {Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0)};
+    oldGeometry->indices = {0,1,2};
+    snapshot.props[3].geometry = oldGeometry;
 
     GpuInstanceBatcher batcher;
     InstanceTransformHistory history;
-    const auto& frame = batcher.build(snapshot, history);
-    assert(frame.stats.sourceProps == 6);
-    assert(frame.stats.instances == 5);
-    assert(frame.stats.batches == 4);
-    assert(frame.stats.duplicateStableIds == 1);
-    assert(frame.stats.skippedInvalid == 0);
+    GpuInstanceBatcher::Frame frame0;
+    batcher.build(snapshot, history, frame0);
+
+    assert(frame0.frameId == 1);
+    assert(frame0.stats.sourceProps == 7);
+    assert(frame0.stats.instances == 6);
+    assert(frame0.stats.batches == 5);
+    assert(frame0.stats.duplicateStableIds == 1);
+    assert(frame0.stats.skippedInvalid == 0);
+    assert(frame0.geometryLeases.size() == 1);
+    assert(frame0.geometryLeases[0] == oldGeometry);
 
     std::size_t covered = 0;
     bool sawTwoBoxInstances = false;
-    bool sawTranslucent = false;
-    for (const auto& batch : frame.batches) {
+    std::vector<std::uint32_t> translucentFirstInstances;
+    for (const auto& batch : frame0.batches) {
         assert(batch.instanceCount > 0);
-        assert(batch.firstInstance + batch.instanceCount <= frame.instances.size());
+        assert(batch.firstInstance + batch.instanceCount <= frame0.instances.size());
         covered += batch.instanceCount;
         if (batch.key.primitive == 0 && batch.key.room == 0 &&
             !batch.key.translucent) {
@@ -51,18 +64,19 @@ int main() {
         }
         if (batch.key.primitive == 0 && batch.key.room == 0 &&
             batch.key.translucent) {
+            // Transparent draws remain separate and retain source submission order.
             assert(batch.instanceCount == 1);
-            sawTranslucent = true;
+            translucentFirstInstances.push_back(batch.firstInstance);
         }
     }
-    assert(covered == frame.instances.size());
-    assert(sawTwoBoxInstances && sawTranslucent);
+    assert(covered == frame0.instances.size());
+    assert(sawTwoBoxInstances);
+    assert(translucentFirstInstances.size() == 2);
+    assert(translucentFirstInstances[0] < translucentFirstInstances[1]);
 
-    // Every built range is contiguous and firstInstance directly indexes the
-    // matching SSBO records, including after sorting by geometry key.
-    for (const auto& batch : frame.batches) {
+    for (const auto& batch : frame0.batches) {
         for (std::uint32_t i = 0; i < batch.instanceCount; ++i) {
-            const auto& record = frame.instances[batch.firstInstance + i];
+            const auto& record = frame0.instances[batch.firstInstance + i];
             assert(record.worldFromLocal[15] == 1.0f);
             assert(record.previousWorldFromLocal[15] == 1.0f);
             assert(record.indirectRoom[3] ==
@@ -70,17 +84,35 @@ int main() {
         }
     }
 
+    // Frame 0 is retained as in-flight storage. The next build must not alter
+    // its data or release its geometry leases.
     GpuInstanceBatcher::commitSubmittedFrame(history);
     snapshot.props[0].center = Vec3(7.0, 0.0, 0.0);
     ++snapshot.props[0].instanceRevision;
     snapshot.frameId = 2;
-    const auto& next = batcher.build(snapshot, history);
+
+    auto newGeometry = std::make_shared<RenderGeometrySnapshot>();
+    newGeometry->revision = 2;
+    newGeometry->vertices = {Vec3(0,0,0), Vec3(2,0,0), Vec3(0,2,0)};
+    newGeometry->indices = {0,1,2};
+    snapshot.props[3].geometry = newGeometry;
+    oldGeometry.reset();
+
+    GpuInstanceBatcher::Frame frame1;
+    batcher.build(snapshot, history, frame1);
+    assert(frame1.frameId == 2);
+    assert(frame1.geometryLeases.size() == 1);
+    assert(frame1.geometryLeases[0] == newGeometry);
+    assert(frame0.geometryLeases.size() == 1);
+    assert(frame0.geometryLeases[0]->revision == 1);
+    assert(frame0.instances.size() == 6); // untouched by construction of frame 1
+
     bool foundMoved = false;
-    for (const auto& batch : next.batches) {
+    for (const auto& batch : frame1.batches) {
         if (batch.key.primitive != 0 || batch.key.room != 0 ||
             batch.key.translucent) continue;
         for (std::uint32_t i = 0; i < batch.instanceCount; ++i) {
-            const auto& record = next.instances[batch.firstInstance + i];
+            const auto& record = frame1.instances[batch.firstInstance + i];
             if (record.worldFromLocal[12] == 7.0f) {
                 assert(record.previousWorldFromLocal[12] == 1.0f);
                 foundMoved = true;
@@ -92,13 +124,15 @@ int main() {
     GpuInstanceBatcher::commitSubmittedFrame(history);
     snapshot.props[0].center = Vec3(7.0, 0.0, 0.0);
     snapshot.frameId = 3;
-    const auto& settled = batcher.build(snapshot, history);
+    GpuInstanceBatcher::Frame frame0Reused;
+    batcher.build(snapshot, history, frame0Reused);
+
     bool settledMoved = false;
-    for (const auto& batch : settled.batches) {
+    for (const auto& batch : frame0Reused.batches) {
         if (batch.key.primitive != 0 || batch.key.room != 0 ||
             batch.key.translucent) continue;
         for (std::uint32_t i = 0; i < batch.instanceCount; ++i) {
-            const auto& record = settled.instances[batch.firstInstance + i];
+            const auto& record = frame0Reused.instances[batch.firstInstance + i];
             if (record.worldFromLocal[12] == 7.0f) {
                 assert(record.previousWorldFromLocal[12] == 7.0f);
                 settledMoved = true;
