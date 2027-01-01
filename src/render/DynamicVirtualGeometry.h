@@ -29,6 +29,7 @@ struct DynamicMeshSelection {
     std::uint64_t stableId=0;
     std::uint64_t geometryRevision=0;
     std::uint64_t selectionRevision=0;
+    std::vector<std::uint32_t> selectedClusters;
     std::vector<std::uint32_t> sourceIndices;
     vgeo::SelectionStats stats;
     bool valid=false;
@@ -96,7 +97,8 @@ public:
     }
 
     bool select(const DynamicMeshSource& source,const vgeo::View& view,
-                std::uint32_t triangleBudget,DynamicMeshSelection& out) {
+                std::uint32_t triangleBudget,DynamicMeshSelection& out,
+                bool includeSourceIndices=true) {
         auto found=entries_.find(source.stableId);
         if(!source.geometry || found==entries_.end()||!found->second.valid||
            found->second.revision!=source.geometryRevision ||
@@ -115,10 +117,14 @@ public:
         out.stableId=source.stableId;
         out.geometryRevision=source.geometryRevision;
         out.selectionRevision=entry.selectionRevision;
+        out.selectedClusters=entry.selectedClusters;
         out.sourceIndices.clear();
-        entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
+        if (includeSourceIndices) {
+            entry.mesh.appendIndices(entry.selectedClusters,out.sourceIndices);
+        }
         out.stats=entry.selectionStats;
-        out.valid=!out.sourceIndices.empty();
+        out.valid=!out.selectedClusters.empty() &&
+            (!includeSourceIndices || !out.sourceIndices.empty());
         return out.valid;
     }
 
@@ -135,11 +141,22 @@ public:
             selection.stableId != source.stableId ||
             selection.geometryRevision != source.geometryRevision ||
             selection.selectionRevision != found->second.selectionRevision ||
-            selection.sourceIndices.size() % 3 != 0) {
+            selection.selectedClusters != found->second.selectedClusters) {
             return false;
         }
 
         const Entry& entry = found->second;
+        std::vector<std::uint32_t> selectedSourceIndices;
+        if (!selection.sourceIndices.empty()) {
+            selectedSourceIndices = selection.sourceIndices;
+        } else {
+            entry.mesh.appendIndices(selection.selectedClusters,
+                                     selectedSourceIndices);
+        }
+        if (selectedSourceIndices.size() < 3 ||
+            selectedSourceIndices.size() % 3 != 0) {
+            return false;
+        }
         const auto& baseVertices = entry.mesh.positions();
 
         // Reuse a generation-stamped remap table. A cache miss for a new LOD
@@ -156,9 +173,9 @@ public:
         positions.clear();
         indices.clear();
         positions.reserve(std::min(baseVertices.size(),
-                                    selection.sourceIndices.size()));
-        indices.reserve(selection.sourceIndices.size());
-        for (const std::uint32_t sourceIndex : selection.sourceIndices) {
+                                    selectedSourceIndices.size()));
+        indices.reserve(selectedSourceIndices.size());
+        for (const std::uint32_t sourceIndex : selectedSourceIndices) {
             if (sourceIndex >= baseVertices.size()) return false;
             if (remapStamps_[sourceIndex] != remapGeneration_) {
                 if (positions.size() >= std::numeric_limits<std::uint32_t>::max())
