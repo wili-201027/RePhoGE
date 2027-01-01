@@ -1769,21 +1769,23 @@ std::vector<TFFSELDirectLight> buildLightingSources(
     const rpge::render::RenderSnapshot& snapshot) {
     const bool editorWorld =
         snapshot.mapId == static_cast<std::uint32_t>(TestMap::EditorWorld);
-    std::vector<TFFSELDirectLight> lights = lighting.staticLights;
-    lights.insert(
-        lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
-    if (lights.size() >= 2 && lighting.context.portals &&
-        snapshot.mapId != static_cast<std::uint32_t>(TestMap::EditorWorld)) {
-        const TFFSELDirectLight lightA = lights.front();
-        const TFFSELDirectLight lightB = lights[1];
-        lights.push_back({
-            lighting.context.portals->mapPosition(lightA.position, 0),
-            lightA.color, 2.4, 1, 1
-        });
-        lights.push_back({
-            lighting.context.portals->mapPosition(lightB.position, 1),
-            lightB.color, 2.4, 0, 0
-        });
+    std::vector<TFFSELDirectLight> lights;
+    if (!editorWorld) {
+        lights = lighting.staticLights;
+        lights.insert(
+            lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
+        if (lights.size() >= 2 && lighting.context.portals) {
+            const TFFSELDirectLight lightA = lights.front();
+            const TFFSELDirectLight lightB = lights[1];
+            lights.push_back({
+                lighting.context.portals->mapPosition(lightA.position, 0),
+                lightA.color, 2.4, 1, 1
+            });
+            lights.push_back({
+                lighting.context.portals->mapPosition(lightB.position, 1),
+                lightB.color, 2.4, 0, 0
+            });
+        }
     }
     for (const lighting::LightRenderData& source :
          snapshot.environmentLights) {
