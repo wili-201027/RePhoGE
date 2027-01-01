@@ -36,6 +36,32 @@ int main(){
     assert(selection.selectionRevision!=0);
     assert(cache.stats().selectedTriangles==selection.stats.triangles);
 
+    // LOD selection is invariant under a uniform object transform when the
+    // world camera is transformed by the same rotation, translation and scale.
+    rpge::render::DynamicMeshSource transformedSource=source;
+    transformedSource.stableId=45;
+    transformedSource.position=Vec3(10.0,3.0,-4.0);
+    transformedSource.scale=Vec3(2.0,2.0,2.0);
+    transformedSource.orientation=Quat::fromAxisAngle(
+        Vec3(0.0,1.0,0.0),0.7);
+    assert(cache.buildOrUpdate(transformedSource));
+    vgeo::View transformedWorldView=view;
+    const Vec3 localEye(
+        view.cameraPosition.x,view.cameraPosition.y,view.cameraPosition.z);
+    const Vec3 worldEyeOffset=transformedSource.orientation.rotate(
+        Vec3(localEye.x*2.0,localEye.y*2.0,localEye.z*2.0));
+    transformedWorldView.cameraPosition={
+        static_cast<float>(transformedSource.position.x+worldEyeOffset.x),
+        static_cast<float>(transformedSource.position.y+worldEyeOffset.y),
+        static_cast<float>(transformedSource.position.z+worldEyeOffset.z)};
+    rpge::render::DynamicMeshSelection localSelection;
+    rpge::render::DynamicMeshSelection transformedSelection;
+    assert(cache.select(source,view,0,localSelection));
+    assert(cache.select(
+        transformedSource,transformedWorldView,0,transformedSelection));
+    assert(localSelection.sourceIndices==transformedSelection.sourceIndices);
+    assert(localSelection.stats.triangles==transformedSelection.stats.triangles);
+
     // The GPU path consumes compact local positions and triangle indices.
     // Every emitted index must address the compact array, and each unique
     // source index must appear exactly once in first-use order.
