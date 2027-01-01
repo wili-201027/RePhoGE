@@ -1892,6 +1892,12 @@ std::vector<Vertex> buildDynamicSceneMesh(
         : buckets.opaqueProps[room];
     for (const rpge::render::RenderPropSnapshot* propPointer : movingProps) {
         const rpge::render::RenderPropSnapshot& prop = *propPointer;
+        // Opaque built-in primitives are emitted by the indexed instancing path.
+        // Keep translucent primitives here to preserve the existing sorted blend path.
+        if (!translucent && prop.primitive <=
+                static_cast<std::uint8_t>(DynamicPrimitive::Cone)) {
+            continue;
+        }
         const std::size_t firstVertex = vertices.size();
         const DynamicPrimitive primitive =
             static_cast<DynamicPrimitive>(prop.primitive);
@@ -5417,6 +5423,44 @@ struct VulkanRenderer::Impl {
             sceneMesh.mirrors, "geometry/static/mirrors");
         glassBuffer = createVertexBuffer(
             sceneMesh.glass, "geometry/static/glass");
+
+        // One local-space vertex/index pair per built-in primitive is shared by
+        // every object and every frame. Object transforms live only in the SSBO.
+        MeshBuilder instancedBuilder;
+        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+        for (std::size_t primitive = 0; primitive < builtinInstancedVertexBuffers.size(); ++primitive) {
+            std::vector<Vertex> vertices;
+            switch (primitive) {
+            case 0:
+                instancedBuilder.orientedBox(
+                    vertices, Vec3(), Vec3(1.0, 1.0, 1.0),
+                    Quat::identity(), white);
+                break;
+            case 1:
+                instancedBuilder.sphere(vertices, Vec3(), 0.5, white, 20, 12);
+                break;
+            case 2:
+                instancedBuilder.cylinder(vertices, Vec3(), 0.5, 1.0, white, 20);
+                break;
+            case 3:
+                instancedBuilder.cone(vertices, Vec3(), 0.5, 1.0, white, 20);
+                break;
+            default:
+                break;
+            }
+            if (vertices.empty()) continue;
+            std::vector<std::uint32_t> indices(vertices.size());
+            std::iota(indices.begin(), indices.end(), 0u);
+            builtinInstancedVertexBuffers[primitive] = createVertexBuffer(
+                vertices, "geometry/instanced/primitive/" +
+                    std::to_string(primitive) + "/vertices");
+            builtinInstancedIndexBuffers[primitive] = createIndexBuffer(
+                indices, "geometry/instanced/primitive/" +
+                    std::to_string(primitive) + "/indices");
+            builtinInstancedIndexCounts[primitive] =
+                static_cast<std::uint32_t>(indices.size());
+        }
+
         for (std::size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 const std::size_t count =
