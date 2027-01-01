@@ -128,13 +128,22 @@ int main(){
     std::vector<std::uint32_t> localIndices;
     assert(cache.extractSelectedLocalGeometry(
         source,selection,localPositions,localIndices));
-    assert(localIndices.size()==selection.sourceIndices.size());
+    assert(localIndices.size()==
+           static_cast<std::size_t>(selection.stats.triangles)*3u);
     assert(!localPositions.empty());
     assert(localPositions.size()<=localIndices.size());
+
+    // Compare the GPU cluster-only selection against the CPU expansion of
+    // the same selected clusters.
+    rpge::render::DynamicMeshSelection expandedSelection;
+    assert(cache.select(source,view,0,expandedSelection,true));
+    assert(expandedSelection.selectedClusters==selection.selectedClusters);
+    assert(expandedSelection.sourceIndices.size()==localIndices.size());
+
     std::unordered_map<std::uint32_t,std::uint32_t> compactRemap;
     std::uint32_t nextCompact=0;
-    for(std::size_t n=0;n<selection.sourceIndices.size();++n) {
-        const std::uint32_t sourceIndex=selection.sourceIndices[n];
+    for(std::size_t n=0;n<expandedSelection.sourceIndices.size();++n) {
+        const std::uint32_t sourceIndex=expandedSelection.sourceIndices[n];
         auto inserted=compactRemap.emplace(sourceIndex,nextCompact);
         if(inserted.second) ++nextCompact;
         assert(localIndices[n]==inserted.first->second);
