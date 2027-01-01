@@ -15,7 +15,9 @@ float instanceHashUnit(float x, float y, float z) noexcept {
 }
 
 GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
-    const RenderPropSnapshot& prop, std::uint64_t sourceOrder) {
+    const RenderPropSnapshot& prop,
+    std::uint64_t sourceOrder,
+    std::uint64_t detailRevision) {
     GpuInstanceBatchKey key;
     key.primitive = prop.primitive;
     key.room = prop.room;
@@ -30,6 +32,7 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         key.geometryRevision = prop.geometryRevision;
         key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
             prop.geometry.get());
+        key.detailRevision = detailRevision;
         // Shared immutable geometry may batch across multiple objects. If the
         // snapshot has no immutable payload, isolate the object by stable ID.
         if (!prop.geometry) key.uniqueIdentity = prop.stableId;
@@ -61,6 +64,8 @@ bool GpuInstanceBatcher::keyLess(
         return a.geometryRevision < b.geometryRevision;
     if (a.geometryIdentity != b.geometryIdentity)
         return a.geometryIdentity < b.geometryIdentity;
+    if (a.detailRevision != b.detailRevision)
+        return a.detailRevision < b.detailRevision;
     if (a.uniqueIdentity != b.uniqueIdentity)
         return a.uniqueIdentity < b.uniqueIdentity;
     return false;
@@ -72,7 +77,9 @@ void GpuInstanceBatcher::build(
     Frame& output,
     const std::array<Vec3, 10>* roomIndirectRadiance,
     bool includeTranslucent,
-    std::uint32_t primitiveMask) {
+    std::uint32_t primitiveMask,
+    const std::unordered_map<std::uint64_t, std::uint64_t>*
+        meshSelectionRevisions) {
     output.instances.clear();
     output.instanceStableIds.clear();
     output.instanceRevisions.clear();
@@ -164,7 +171,13 @@ void GpuInstanceBatcher::build(
         history.stageMatrix(prop.stableId, current);
 
         Pending item;
-        item.key = makeKey(prop, currentOrder);
+        std::uint64_t detailRevision = 0;
+        if (meshSelectionRevisions && prop.primitive == 6u) {
+            const auto selection = meshSelectionRevisions->find(prop.stableId);
+            if (selection != meshSelectionRevisions->end())
+                detailRevision = selection->second;
+        }
+        item.key = makeKey(prop, currentOrder, detailRevision);
         item.stableId = prop.stableId;
         item.instanceRevision = prop.instanceRevision;
         if (prop.geometry &&
