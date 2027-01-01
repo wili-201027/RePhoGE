@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <stdexcept>
+#include <unordered_set>
 #include <GLFW/glfw3.h>
 
 namespace {
@@ -56,6 +57,37 @@ std::uint64_t renderGeometryContentFingerprint(
         addBytes(prop.meshIndices.data(),
                  prop.meshIndices.size() * sizeof(prop.meshIndices.front()));
     }
+    return hash;
+}
+
+std::uint64_t editorObjectFingerprint(const WorldGeometryObject& object,
+                                         bool selected) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto addBytes = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    const auto add = [&addBytes](const auto& value) {
+        addBytes(&value, sizeof(value));
+    };
+    const auto addString = [&addBytes](const std::string& value) {
+        addBytes(value.data(), value.size());
+    };
+    addString(object.type);
+    add(object.position.x); add(object.position.y); add(object.position.z);
+    add(object.size.x); add(object.size.y); add(object.size.z);
+    add(object.color.x); add(object.color.y); add(object.color.z);
+    add(object.room); add(object.yaw);
+    add(object.roughness); add(object.metallic); add(object.ambientOcclusion);
+    add(object.opacity); add(object.transmission); add(object.emissive);
+    add(object.energy);
+    addString(object.material);
+    addString(object.motionAxis);
+    add(object.motionAmplitude); add(object.motionFrequency); add(object.motionPhase);
+    add(selected);
     return hash;
 }
 
@@ -389,9 +421,67 @@ bool Scene::loadEditorWorld(const std::string& path) {
     editorWorldPath_ = path;
     editorEnvironment_ = &editorWorld_->environment;
     selectedEditorObject_.clear();
+    editorPropStableIds_.clear();
+    editorPropRevisions_.clear();
+    editorPropFingerprints_.clear();
+    editorLightStableIds_.clear();
     map_ = TestMap::EditorWorld;
-    cameraPosition_ = Vec3(0.0, 2.2, 8.0);
-    cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
+
+    // Frame the actual loaded world instead of assuming that every level is
+    // authored around the origin. This also makes newly created empty-ish
+    // scenes usable immediately in the native editor viewport.
+    Vec3 minimum(std::numeric_limits<double>::max(),
+                 std::numeric_limits<double>::max(),
+                 std::numeric_limits<double>::max());
+    Vec3 maximum(-std::numeric_limits<double>::max(),
+                 -std::numeric_limits<double>::max(),
+                 -std::numeric_limits<double>::max());
+    bool hasBounds = false;
+    const auto includeBounds = [&](const Vec3& center, const Vec3& halfExtent) {
+        minimum.x = std::min(minimum.x, center.x - halfExtent.x);
+        minimum.y = std::min(minimum.y, center.y - halfExtent.y);
+        minimum.z = std::min(minimum.z, center.z - halfExtent.z);
+        maximum.x = std::max(maximum.x, center.x + halfExtent.x);
+        maximum.y = std::max(maximum.y, center.y + halfExtent.y);
+        maximum.z = std::max(maximum.z, center.z + halfExtent.z);
+        hasBounds = true;
+    };
+    for (const auto& object : editorWorld_->geometryObjects()) {
+        const Vec3 halfExtent(
+            std::max(0.5, std::abs(object->size.x) * 0.5),
+            std::max(0.5, std::abs(object->size.y) * 0.5),
+            std::max(0.5, std::abs(object->size.z) * 0.5));
+        includeBounds(object->position, halfExtent);
+    }
+    for (const auto& light : editorWorld_->environment.gatherLights()) {
+        includeBounds(light.position, Vec3(0.5, 0.5, 0.5));
+    }
+    if (hasBounds) {
+        const Vec3 center(
+            (minimum.x + maximum.x) * 0.5,
+            (minimum.y + maximum.y) * 0.5,
+            (minimum.z + maximum.z) * 0.5);
+        const double radius = std::max({
+            (maximum.x - minimum.x) * 0.5,
+            (maximum.y - minimum.y) * 0.5,
+            (maximum.z - minimum.z) * 0.5,
+            1.0});
+        // The native renderer uses a finite far plane. Do not place the
+        // initial camera beyond it for large showcase maps; frame a useful
+        // local overview and let the editor camera dolly/orbit through the rest.
+        const double distance = std::min(45.0, std::max(6.0, radius * 0.70));
+        cameraPosition_ = Vec3(center.x, center.y + radius * 0.12,
+                               maximum.z + distance);
+        const Vec3 forward(
+            center.x - cameraPosition_.x,
+            center.y - cameraPosition_.y,
+            center.z - cameraPosition_.z);
+        const auto angles = cameraAnglesFromForward(forward, cameraUp_);
+        cameraRotation_ = cameraOrientation(angles.first, angles.second, cameraUp_);
+    } else {
+        cameraPosition_ = Vec3(0.0, 2.2, 8.0);
+        cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
+    }
     firstMouseSample_ = true;
     pendingMouseDeltaX_ = pendingMouseDeltaY_ = 0.0;
     rebuildEditorSceneView();
@@ -405,6 +495,10 @@ bool Scene::unloadEditorWorld() {
     selectedEditorObject_.clear();
     editorEnvironment_ = nullptr;
     editorWorldRevision_ = 0;
+    editorPropStableIds_.clear();
+    editorPropRevisions_.clear();
+    editorPropFingerprints_.clear();
+    editorLightStableIds_.clear();
     movingProps_.clear();
     movingLights_.clear();
     map_ = TestMap::PortalRooms;
@@ -482,9 +576,17 @@ void Scene::rebuildEditorSceneView() {
 
     movingProps_.clear();
     movingLights_.clear();
+    std::unordered_set<std::string> activePropNames;
+    std::unordered_set<std::string> activeLightNames;
     for (const auto& owned : editorWorld_->geometryObjects()) {
         const WorldGeometryObject& object = *owned;
         if (object.type == "MovingLight") {
+            activeLightNames.insert(object.name);
+            auto stable = editorLightStableIds_.find(object.name);
+            if (stable == editorLightStableIds_.end()) {
+                stable = editorLightStableIds_.emplace(
+                    object.name, nextStableLightId_++).first;
+            }
             MovingTestLight light;
             light.position = light.basePosition = object.position;
             light.color = object.color;
@@ -494,18 +596,41 @@ void Scene::rebuildEditorSceneView() {
             light.motionAmplitude = object.motionAmplitude;
             light.motionFrequency = object.motionFrequency;
             light.motionPhase = object.motionPhase;
-            light.stableId = nextStableLightId_++;
+            light.stableId = stable->second;
             movingLights_.push_back(light);
             continue;
         }
 
+        activePropNames.insert(object.name);
+        auto stable = editorPropStableIds_.find(object.name);
+        if (stable == editorPropStableIds_.end()) {
+            stable = editorPropStableIds_.emplace(
+                object.name, nextStablePropId_++).first;
+        }
+
+        const bool selected = object.name == selectedEditorObject_;
+        const std::uint64_t fingerprint =
+            editorObjectFingerprint(object, selected);
+        auto revision = editorPropRevisions_.find(object.name);
+        auto previousFingerprint = editorPropFingerprints_.find(object.name);
+        if (revision == editorPropRevisions_.end()) {
+            revision = editorPropRevisions_.emplace(object.name, 1).first;
+            editorPropFingerprints_[object.name] = fingerprint;
+        } else if (previousFingerprint == editorPropFingerprints_.end() ||
+                   previousFingerprint->second != fingerprint) {
+            ++revision->second;
+            if (revision->second == 0) ++revision->second;
+            editorPropFingerprints_[object.name] = fingerprint;
+        }
+
         MovingTestProp prop;
-        prop.stableId = nextStablePropId_++;
+        prop.stableId = stable->second;
+        prop.instanceRevision = revision->second;
         prop.center = prop.baseCenter = object.position;
         prop.size = object.size;
         if (object.type == "Plane" && prop.size.y > 0.05)
             prop.size.y = 0.05;
-        const Vec3 tint = object.name == selectedEditorObject_
+        const Vec3 tint = selected
             ? Vec3(1.0, 0.62, 0.12) : object.color;
         prop.color = {static_cast<float>(tint.x),
                       static_cast<float>(tint.y),
@@ -522,13 +647,20 @@ void Scene::rebuildEditorSceneView() {
                    object.type == "Torus" || object.type == "Capsule" ||
                    object.type == "Octahedron") {
             prop.primitive = DynamicPrimitive::Mesh;
-            buildEditorShapeMesh(object.type, prop.meshVertices, prop.meshIndices);
-            prop.geometryRevision = editorWorldRevision_ + 1;
-            auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
-            geometry->revision = prop.geometryRevision;
-            geometry->vertices = std::move(prop.meshVertices);
-            geometry->indices = std::move(prop.meshIndices);
-            prop.geometrySnapshot = std::move(geometry);
+            auto geometry = editorGeometryTemplates_.find(object.type);
+            if (geometry == editorGeometryTemplates_.end()) {
+                std::vector<Vec3> vertices;
+                std::vector<std::uint32_t> indices;
+                buildEditorShapeMesh(object.type, vertices, indices);
+                auto immutable = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+                immutable->revision = 1;
+                immutable->vertices = std::move(vertices);
+                immutable->indices = std::move(indices);
+                geometry = editorGeometryTemplates_.emplace(
+                    object.type, std::move(immutable)).first;
+            }
+            prop.geometryRevision = 1;
+            prop.geometrySnapshot = geometry->second;
         }
         prop.orientation = Quat::fromAxisAngle(
             Vec3(0.0, 1.0, 0.0),
@@ -549,9 +681,35 @@ void Scene::rebuildEditorSceneView() {
         prop.material = object.material;
         movingProps_.push_back(std::move(prop));
     }
+
+    // Drop identities only for objects that were actually removed. Selection
+    // changes and edits to unrelated objects therefore keep temporal history.
+    for (auto it = editorPropStableIds_.begin(); it != editorPropStableIds_.end();) {
+        if (activePropNames.find(it->first) == activePropNames.end())
+            it = editorPropStableIds_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = editorLightStableIds_.begin(); it != editorLightStableIds_.end();) {
+        if (activeLightNames.find(it->first) == activeLightNames.end())
+            it = editorLightStableIds_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = editorPropRevisions_.begin(); it != editorPropRevisions_.end();) {
+        if (activePropNames.find(it->first) == activePropNames.end())
+            it = editorPropRevisions_.erase(it);
+        else
+            ++it;
+    }
+    for (auto it = editorPropFingerprints_.begin(); it != editorPropFingerprints_.end();) {
+        if (activePropNames.find(it->first) == activePropNames.end())
+            it = editorPropFingerprints_.erase(it);
+        else
+            ++it;
+    }
     editorWorldRevision_ = revision;
 }
-
 namespace {
 void markVersionedRenderPropDirty(MovingTestProp& prop) {
     ++prop.instanceRevision;
@@ -898,7 +1056,8 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     };
     snapshot.activeEnvironment = copyEnvironment(environment(map_));
     snapshot.openLightingEnvironment = copyEnvironment(environment(TestMap::OpenLighting));
-    snapshot.environmentLights = snapshot.openLightingEnvironment.lights;
+    // The active world is authoritative for editor preview and standalone maps.
+    snapshot.environmentLights = snapshot.activeEnvironment.lights;
     snapshot.portalSystem = portals;
     snapshot.mirrorSurface = mirrorSurface();
     snapshot.mapId = static_cast<std::uint32_t>(map_);
@@ -923,9 +1082,8 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
 
 void Scene::update(double dt) {
     rebuildEditorSceneView();
-    if (previewOnly_) return;
     simulationTime_ += dt;
-    if (map_ == TestMap::OpenLighting && !editorWorld_) {
+    if (map_ == TestMap::OpenLighting || map_ == TestMap::EditorWorld) {
         physicsShowcase_.step(dt);
     }
     particlePendingDelta_ = std::min(particlePendingDelta_ + dt, 0.25);
@@ -987,6 +1145,10 @@ void Scene::update(double dt) {
             light.basePosition.y + light.motionAxis.y * offset,
             light.basePosition.z + light.motionAxis.z * offset);
     }
+
+    // Preview advances authored motion and the isolated physics showcase,
+    // but does not advance gameplay rigid bodies, chemistry or game hooks.
+    if (previewOnly_) return;
 
     std::vector<RigidBody*> bodies = {&bodyA, &bodyB};
     physics.step(bodies, dt);
@@ -1112,7 +1274,8 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
     if (!teleported) {
         cameraPosition_.y = std::max(0.2, std::min(2.8, cameraPosition_.y));
         const double xBoundaries[] = {
-            5.0, 10.0, 15.0, 20.0, 25.0, 35.0, 45.0, 55.0};
+            5.0, 10.0, 15.0, 20.0, 25.0, 35.0, 45.0, 55.0,
+            60.0, 100.0};
         for (double boundary : xBoundaries) {
             const double doorCenter =
                 boundary == 10.0 || boundary == 15.0 || boundary == 35.0
@@ -1122,7 +1285,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
                     ? -2.0
                     : 0.0);
             if (previousPosition.x < boundary && cameraPosition_.x >= boundary) {
-                const bool openDoor = boundary > 5.0 && boundary < 55.0 &&
+                const bool openDoor = boundary > 5.0 && boundary < 110.0 &&
                     crossesDoorway(
                         previousPosition.x, cameraPosition_.x, boundary,
                         previousPosition.z, cameraPosition_.z,
@@ -1131,7 +1294,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
                 if (!openDoor) cameraPosition_.x = boundary - 0.05;
             } else if (previousPosition.x > boundary &&
                        cameraPosition_.x <= boundary) {
-                const bool openDoor = boundary > 5.0 && boundary < 55.0 &&
+                const bool openDoor = boundary > 5.0 && boundary < 110.0 &&
                     crossesDoorway(
                         previousPosition.x, cameraPosition_.x, boundary,
                         previousPosition.z, cameraPosition_.z,
@@ -1195,7 +1358,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
                 cameraPosition_.z = clamp(cameraPosition_.z, -4.95, 4.95);
             }
         }
-        cameraPosition_.x = clamp(cameraPosition_.x, -4.95, 54.95);
+        cameraPosition_.x = clamp(cameraPosition_.x, -4.95, 109.95);
     }
 }
 
@@ -1218,13 +1381,14 @@ const char* Scene::zoneName() const {
         cameraPosition_.x < 35.0) {
         return "SOUTH ROUTE";
     }
-    if (cameraPosition_.x < 5.0) return "PORTAL A";
-    if (cameraPosition_.x < 15.0) return "PORTAL B";
-    if (cameraPosition_.x < 25.0) return "TFF SHADOWS";
-    if (cameraPosition_.x < 35.0) return "TEST HUB";
-    if (cameraPosition_.x < 45.0) return "RED + BLUE MIX";
-    if (cameraPosition_.x < 55.0) return "MOVING SHADOWS";
-    return "PATH TRACING";
+    if (cameraPosition_.x < 5.0) return "GEOMETRY RENDERING";
+    if (cameraPosition_.x < 15.0) return "MATERIALS PBR";
+    if (cameraPosition_.x < 25.0) return "LIGHTING TFFSEL";
+    if (cameraPosition_.x < 35.0) return "PHYSICS COLLISION";
+    if (cameraPosition_.x < 45.0) return "ANIMATION SKINNING";
+    if (cameraPosition_.x < 55.0) return "PARTICLES VFX";
+    if (cameraPosition_.x < 100.0) return "AI NAV PROCEDURAL";
+    return "INTEGRATED SYSTEMS";
 }
 
 const char* Scene::debugViewName() const {
