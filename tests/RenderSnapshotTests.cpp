@@ -82,6 +82,7 @@ int main() {
     assert(dynamicCopy.props[0].geometry == dynamicSource.props[0].geometry);
 
     Scene geometryScene;
+    geometryScene.mutableMovingProps().clear();
     MovingTestProp geometryProp;
     geometryProp.stableId = 9001;
     geometryProp.primitive = DynamicPrimitive::Mesh;
@@ -117,6 +118,7 @@ int main() {
     // after mutableMovingProps() returned it; publishing an unchanged state
     // does not spuriously bump the revision.
     Scene mutableScene;
+    mutableScene.mutableMovingProps().clear();
     MovingTestProp mutableProp;
     mutableProp.stableId = 9002;
     MovingTestProp& retainedProp = mutableScene.spawnMovingProp(
@@ -146,6 +148,7 @@ int main() {
     // Versioned props do not expose mutable references, so stable snapshots
     // reuse the same revisions without scanning the full mesh payload.
     Scene versionedScene;
+    versionedScene.mutableMovingProps().clear();
     MovingTestProp versionedProp;
     versionedProp.primitive = DynamicPrimitive::Mesh;
     const std::uint64_t versionedId =
@@ -224,6 +227,7 @@ int main() {
     // Engine-driven animation increments the transform revision once per
     // simulation change, and snapshot publication must not increment it again.
     Scene animatedVersionedScene;
+    animatedVersionedScene.mutableMovingProps().clear();
     MovingTestProp animatedProp;
     animatedProp.baseCenter = animatedProp.center = Vec3(0.0,0.0,0.0);
     animatedProp.motionAxis = Vec3(1.0,0.0,0.0);
