@@ -39,4 +39,33 @@
         <GradientStop Color="#7560D8" Offset="1" />
     </LinearGradientBrush>
     <SolidColorBrush x:Key="ViewportBrush" Color="#0B0E14" />
+    <DrawingBrush x:Key="GraphGridBrush"
+                  TileMode="Tile"
+                  Viewport="0,0,32,32"
+                  ViewportUnits="Absolute"
+                  Viewbox="0,0,32,32"
+                  ViewboxUnits="Absolute"
+                  Stretch="Fill">
+        <DrawingBrush.Drawing>
+            <DrawingGroup>
+                <GeometryDrawing Brush="#0B0E14">
+                    <GeometryDrawing.Geometry>
+                        <RectangleGeometry Rect="0,0,32,32" />
+                    </GeometryDrawing.Geometry>
+                </GeometryDrawing>
+                <GeometryDrawing>
+                    <GeometryDrawing.Geometry>
+                        <GeometryGroup>
+                            <LineGeometry StartPoint="32,0" EndPoint="0,0" />
+                            <LineGeometry StartPoint="0,0" EndPoint="0,32" />
+                        </GeometryGroup>
+                    </GeometryDrawing.Geometry>
+                    <GeometryDrawing.Pen>
+                        <Pen Brush="#303B4C" Thickness="0.8" />
+                    </GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingGroup>
+        </DrawingBrush.Drawing>
+    </DrawingBrush>
+
 </ResourceDictionary>
