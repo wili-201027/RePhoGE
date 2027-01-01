@@ -4698,9 +4698,32 @@ struct VulkanRenderer::Impl {
         if (frameIndex >= renderInstanceBuffers.size())
             throw std::out_of_range("Invalid render instance frame slot");
 
-        gpuInstanceSyncStats = gpuInstanceTable.syncFromSnapshot(
-            snapshot, gpuInstanceTransformHistory);
-        const std::size_t required = gpuInstanceTable.size();
+        // The current frame fence has been waited in draw(), so its mapped
+        // SSBO can be safely updated. Translucent/custom props stay on the
+        // existing path; only opaque box/sphere/cylinder/cone instances enter.
+        auto& frame = gpuInstanceFrames[frameIndex];
+        gpuInstanceBatcher.build(
+            snapshot,
+            gpuInstancedTransformHistory,
+            frame,
+            &surfaceLighting.roomIndirectRadiance,
+            false,
+            0x0Fu);
+        gpuInstanceBatchStats = frame.stats;
+
+        const std::size_t required = frame.instances.size();
+        if (required > std::numeric_limits<std::uint32_t>::max())
+            throw std::runtime_error("Instanced draw count exceeds 32-bit Vulkan limits");
+
+        const VkDeviceSize requiredBytes =
+            static_cast<VkDeviceSize>(required) *
+            sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+        VkPhysicalDeviceProperties deviceProperties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+        if (requiredBytes > deviceProperties.limits.maxStorageBufferRange)
+            throw std::runtime_error(
+                "Instanced SSBO exceeds maxStorageBufferRange on this device");
+
         if (required > renderInstanceCapacity[frameIndex]) {
             std::uint32_t capacity = std::max<std::uint32_t>(
                 256u, renderInstanceCapacity[frameIndex]);
@@ -4711,6 +4734,12 @@ struct VulkanRenderer::Impl {
                 }
                 capacity *= 2u;
             }
+            const VkDeviceSize capacityBytes =
+                static_cast<VkDeviceSize>(capacity) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            if (capacityBytes > deviceProperties.limits.maxStorageBufferRange)
+                capacity = static_cast<std::uint32_t>(required);
+
             Buffer replacement = createRenderInstanceStorageBuffer(
                 static_cast<VkDeviceSize>(capacity) *
                 sizeof(VulkanRendererInternal::GpuRenderInstanceData));
@@ -4720,27 +4749,50 @@ struct VulkanRenderer::Impl {
             writeRenderInstanceDescriptor(frameIndex);
             destroyBuffer(old);
             renderInstanceUploadedCount[frameIndex] = 0;
-            renderInstanceUploadedRevision[frameIndex] = 0;
         }
 
-        const auto plan = gpuInstanceTable.planUpload(
-            renderInstanceUploadedRevision[frameIndex],
-            renderInstanceUploadedCount[frameIndex]);
         Buffer& buffer = renderInstanceBuffers[frameIndex];
-        if (!buffer.mapped && !plan.ranges.empty())
+        if (required != 0 && buffer.mapped == nullptr)
             throw std::runtime_error("Render instance buffer is not persistently mapped");
-        for (const auto& range : plan.ranges) {
-            if (range.byteOffset > buffer.size ||
-                range.byteSize > buffer.size - range.byteOffset)
-                throw std::runtime_error("Render instance upload exceeds buffer capacity");
-            const auto* source = reinterpret_cast<const std::uint8_t*>(
-                gpuInstanceTable.data()) + range.byteOffset;
-            std::memcpy(static_cast<std::uint8_t*>(buffer.mapped) + range.byteOffset,
-                        source, range.byteSize);
-            gpuInstanceUploadBytes += range.byteSize;
+
+        // The buffer is frame-local. Compare against its last completed use and
+        // memcpy only dirty contiguous record ranges; static instances therefore
+        // stop generating upload traffic after their temporal history settles.
+        const auto* source = frame.instances.data();
+        auto* destination =
+            static_cast<VulkanRendererInternal::GpuRenderInstanceData*>(buffer.mapped);
+        std::size_t index = 0;
+        while (index < required) {
+            while (index < required &&
+                   index < renderInstanceUploadedCount[frameIndex] &&
+                   std::memcmp(&destination[index], &source[index],
+                       sizeof(VulkanRendererInternal::GpuRenderInstanceData)) == 0) {
+                ++index;
+            }
+            if (index == required) break;
+            const std::size_t first = index++;
+            while (index < required) {
+                const bool unchanged =
+                    index < renderInstanceUploadedCount[frameIndex] &&
+                    std::memcmp(&destination[index], &source[index],
+                        sizeof(VulkanRendererInternal::GpuRenderInstanceData)) == 0;
+                if (unchanged) break;
+                ++index;
+            }
+            const std::size_t count = index - first;
+            const VkDeviceSize offset =
+                static_cast<VkDeviceSize>(first) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            const VkDeviceSize bytes =
+                static_cast<VkDeviceSize>(count) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            std::memcpy(
+                static_cast<std::uint8_t*>(buffer.mapped) + offset,
+                source + first,
+                static_cast<std::size_t>(bytes));
+            gpuInstanceUploadBytes += bytes;
         }
-        renderInstanceUploadedRevision[frameIndex] = plan.revision;
-        renderInstanceUploadedCount[frameIndex] = plan.instanceCount;
+        renderInstanceUploadedCount[frameIndex] = required;
     }
 
     void writeRenderInstanceDescriptor(std::size_t frameIndex) {
