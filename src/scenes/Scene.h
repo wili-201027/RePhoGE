@@ -24,6 +24,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 struct GLFWwindow;
@@ -351,6 +352,11 @@ private:
     std::string editorWorldPath_;
     std::string selectedEditorObject_;
     std::uint64_t editorWorldRevision_ = 0;
+    std::unordered_map<std::string, std::uint64_t> editorPropStableIds_;
+    std::unordered_map<std::string, std::uint64_t> editorPropRevisions_;
+    std::unordered_map<std::string, std::uint64_t> editorPropFingerprints_;
+    std::unordered_map<std::string, std::uint64_t> editorLightStableIds_;
+    std::unordered_map<std::string, std::shared_ptr<const rpge::render::RenderGeometrySnapshot>> editorGeometryTemplates_;
     lighting::Environment* editorEnvironment_ = nullptr;
     lighting::Environment emptyEnvironment_;
     bool previewOnly_ = false;
