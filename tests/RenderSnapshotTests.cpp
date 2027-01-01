@@ -85,13 +85,30 @@ int main() {
     geometryProp.meshVertices = {Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0)};
     geometryProp.meshIndices = {0,1,2};
     geometryProp.geometryRevision = 1;
-    geometryScene.spawnMovingProp(std::move(geometryProp));
+    MovingTestProp& retainedGeometryProp =
+        geometryScene.spawnMovingProp(std::move(geometryProp));
     const auto firstGeometryFrame = geometryScene.buildRenderSnapshot(100);
     const auto secondGeometryFrame = geometryScene.buildRenderSnapshot(101);
     assert(firstGeometryFrame.props.size() == 1);
     assert(firstGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry == secondGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry->revision == 1);
+
+    // A caller may retain the legacy mutable reference. In-place mesh edits
+    // must publish a new immutable geometry lease and preserve old snapshots.
+    retainedGeometryProp.meshVertices[0].x = 0.25;
+    const auto changedGeometryFrame = geometryScene.buildRenderSnapshot(102);
+    assert(changedGeometryFrame.props[0].geometry);
+    assert(changedGeometryFrame.props[0].geometry != firstGeometryFrame.props[0].geometry);
+    assert(changedGeometryFrame.props[0].geometryRevision == 2);
+    assert(changedGeometryFrame.props[0].instanceRevision >
+           firstGeometryFrame.props[0].instanceRevision);
+    assert(changedGeometryFrame.props[0].geometry->vertices[0].x == 0.25);
+    assert(firstGeometryFrame.props[0].geometry->vertices[0].x == 0.0);
+    const auto stableGeometryFrame = geometryScene.buildRenderSnapshot(103);
+    assert(stableGeometryFrame.props[0].geometry ==
+           changedGeometryFrame.props[0].geometry);
+    assert(stableGeometryFrame.props[0].geometryRevision == 2);
 
     // Revisions also detect edits made through a mutable reference retained
     // after mutableMovingProps() returned it; publishing an unchanged state
