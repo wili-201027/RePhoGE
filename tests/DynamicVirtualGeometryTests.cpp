@@ -118,6 +118,47 @@ int main(){
     assert(localFrustumSelection.stats.triangles==
            worldFrustumSelection.stats.triangles);
 
+    // Non-uniform scale uses max/min as a conservative projected-error
+    // multiplier and minScale for near-plane conversion.
+    rpge::render::DynamicMeshSource nonUniformSource=source;
+    nonUniformSource.position=Vec3(3.0,-2.0,5.0);
+    nonUniformSource.scale=Vec3(0.5,2.0,1.0);
+    vgeo::View nonUniformWorldView=localFrustumView;
+    nonUniformWorldView.focalPixels=view.focalPixels*4.0f;
+    nonUniformWorldView.nearPlane=view.nearPlane/0.5f;
+    nonUniformWorldView.cameraPosition={
+        static_cast<float>(nonUniformSource.position.x+
+            nonUniformSource.scale.x*view.cameraPosition.x),
+        static_cast<float>(nonUniformSource.position.y+
+            nonUniformSource.scale.y*view.cameraPosition.y),
+        static_cast<float>(nonUniformSource.position.z+
+            nonUniformSource.scale.z*view.cameraPosition.z)};
+    nonUniformWorldView.frustum={};
+    for(std::size_t planeIndex=0;
+        planeIndex<localFrustumView.frustum.size();++planeIndex) {
+        const auto& localPlane=localFrustumView.frustum[planeIndex];
+        const double nx=localPlane[0]/nonUniformSource.scale.x;
+        const double ny=localPlane[1]/nonUniformSource.scale.y;
+        const double nz=localPlane[2]/nonUniformSource.scale.z;
+        const double d=localPlane[3]-
+            localPlane[0]*nonUniformSource.position.x/nonUniformSource.scale.x-
+            localPlane[1]*nonUniformSource.position.y/nonUniformSource.scale.y-
+            localPlane[2]*nonUniformSource.position.z/nonUniformSource.scale.z;
+        const double norm=std::sqrt(nx*nx+ny*ny+nz*nz);
+        nonUniformWorldView.frustum[planeIndex]={
+            static_cast<float>(nx/norm),static_cast<float>(ny/norm),
+            static_cast<float>(nz/norm),static_cast<float>(d/norm)};
+    }
+    rpge::render::DynamicMeshSelection localNonUniformSelection;
+    rpge::render::DynamicMeshSelection worldNonUniformSelection;
+    assert(cache.select(source,localFrustumView,0,localNonUniformSelection));
+    assert(cache.select(
+        nonUniformSource,nonUniformWorldView,0,worldNonUniformSelection));
+    assert(localNonUniformSelection.sourceIndices==
+           worldNonUniformSelection.sourceIndices);
+    assert(localNonUniformSelection.stats.triangles==
+           worldNonUniformSelection.stats.triangles);
+
     // The GPU path consumes compact local positions and triangle indices.
     // Every emitted index must address the compact array, and each unique
     // source index must appear exactly once in first-use order.
