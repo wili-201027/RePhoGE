@@ -1789,8 +1789,56 @@ void setPositionDelta(
     }
 }
 
-std::vector<Vertex> buildDynamicSceneMesh(
+struct DynamicSceneBuckets {
+    std::array<std::vector<const rpge::render::RenderPropSnapshot*>, MAX_RENDER_ROOMS>
+        opaqueProps;
+    std::array<std::vector<const rpge::render::RenderPropSnapshot*>, MAX_RENDER_ROOMS>
+        translucentProps;
+    std::array<std::vector<const rpge::render::RenderMovingLightSnapshot*>, MAX_RENDER_ROOMS>
+        movingLights;
+    std::array<std::vector<const lighting::LightRenderData*>, MAX_RENDER_ROOMS>
+        emissiveEnvironmentLights;
+    std::array<std::vector<const TFFSELDirectLight*>, MAX_RENDER_ROOMS>
+        emissiveStaticLights;
+};
+
+DynamicSceneBuckets buildDynamicSceneBuckets(
     const rpge::render::RenderSnapshot& snapshot,
+    const SurfaceLightingState& lighting) {
+    DynamicSceneBuckets buckets;
+    for (const auto& prop : snapshot.props) {
+        if (prop.room < 0 ||
+            prop.room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        const bool translucent = prop.surfaceMaterial.opacity < 0.999f ||
+            prop.surfaceMaterial.transmission > 0.0f;
+        (translucent ? buckets.translucentProps[prop.room]
+                     : buckets.opaqueProps[prop.room]).push_back(&prop);
+    }
+
+    for (const auto& light : snapshot.movingLightData) {
+        if (light.room < 0 ||
+            light.room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.movingLights[light.room].push_back(&light);
+    }
+
+    for (const auto& light : snapshot.environmentLights) {
+        if (light.type == lighting::LightType::Sun) continue;
+        const int room = roomForPosition(light.position);
+        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.emissiveEnvironmentLights[room].push_back(&light);
+    }
+
+    for (const auto& light : lighting.staticLights) {
+        if (light.portalIndex != -1) continue;
+        const int room = roomForPosition(light.position);
+        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.emissiveStaticLights[room].push_back(&light);
+    }
+    return buckets;
+}
+
+std::vector<Vertex> buildDynamicSceneMesh(
+    const DynamicSceneBuckets& buckets,
     const SurfaceLightingState& lighting,
     int room,
     bool translucent,
@@ -1801,40 +1849,35 @@ std::vector<Vertex> buildDynamicSceneMesh(
     std::uint32_t dynamicTriangleBudget) {
     std::vector<Vertex> vertices;
     MeshBuilder builder;
+    if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS))
+        return vertices;
     if (!translucent) {
-        for (const lighting::LightRenderData& light :
-             snapshot.environmentLights) {
-            if (light.type == lighting::LightType::Sun) continue;
-            if (roomForPosition(light.position) != room) continue;
+        for (const lighting::LightRenderData* light :
+             buckets.emissiveEnvironmentLights[room]) {
             const std::array<float, 3> color = {
-                static_cast<float>(light.color.x),
-                static_cast<float>(light.color.y),
-                static_cast<float>(light.color.z)
+                static_cast<float>(light->color.x),
+                static_cast<float>(light->color.y),
+                static_cast<float>(light->color.z)
             };
             builder.box(
-                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+                vertices, light->position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
-        for (const TFFSELDirectLight& light : lighting.staticLights) {
-            if (light.portalIndex != -1) continue;
-            if (roomForPosition(light.position) != room) continue;
+        for (const TFFSELDirectLight* light :
+             buckets.emissiveStaticLights[room]) {
             const std::array<float, 3> color = {
-                static_cast<float>(light.color.x),
-                static_cast<float>(light.color.y),
-                static_cast<float>(light.color.z)
+                static_cast<float>(light->color.x),
+                static_cast<float>(light->color.y),
+                static_cast<float>(light->color.z)
             };
             builder.box(
-                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+                vertices, light->position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
     }
-    const std::vector<rpge::render::RenderPropSnapshot>& movingProps = snapshot.props;
-    for (std::size_t propIndex = 0; propIndex < movingProps.size();
-         ++propIndex) {
-        const rpge::render::RenderPropSnapshot& prop = movingProps[propIndex];
-        if (prop.room != room) continue;
-        const bool propIsTranslucent =
-            prop.surfaceMaterial.opacity < 0.999f ||
-            prop.surfaceMaterial.transmission > 0.0f;
-        if (propIsTranslucent != translucent) continue;
+    const auto& movingProps = translucent
+        ? buckets.translucentProps[room]
+        : buckets.opaqueProps[room];
+    for (const rpge::render::RenderPropSnapshot* propPointer : movingProps) {
+        const rpge::render::RenderPropSnapshot& prop = *propPointer;
         const std::size_t firstVertex = vertices.size();
         const auto transformLocal = [&prop](const Vec3& local) {
             const Vec3 scaled(local.x * prop.size.x, local.y * prop.size.y,
@@ -2107,12 +2150,9 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
     }
     if (!translucent) {
-        const std::vector<rpge::render::RenderMovingLightSnapshot>& movingLights =
-            snapshot.movingLightData;
-        for (std::size_t lightIndex = 0; lightIndex < movingLights.size();
-             ++lightIndex) {
-            const rpge::render::RenderMovingLightSnapshot& light = movingLights[lightIndex];
-            if (light.room != room) continue;
+        for (const rpge::render::RenderMovingLightSnapshot* lightPointer :
+             buckets.movingLights[room]) {
+            const rpge::render::RenderMovingLightSnapshot& light = *lightPointer;
             const std::array<float, 3> color = {
                 static_cast<float>(light.color.x),
                 static_cast<float>(light.color.y),
@@ -5852,6 +5892,10 @@ struct VulkanRenderer::Impl {
         dynamicView.pixelErrorThreshold = 1.0f;
         dynamicView.nearPlane = CAMERA_NEAR_PLANE;
         constexpr std::uint32_t DynamicTriangleBudget = 750000;
+        // Partition scene props and lights once, instead of scanning every
+        // object for every room and for both opaque/translucent passes.
+        const DynamicSceneBuckets dynamicBuckets =
+            buildDynamicSceneBuckets(snapshot, surfaceLighting);
 
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             if (roomBufferRevisions[frameIndex][room] !=
@@ -5870,7 +5914,7 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    snapshot, surfaceLighting, static_cast<int>(room), false,
+                    dynamicBuckets, surfaceLighting, static_cast<int>(room), false,
                     objectMotion, dynamicGeometry, meshTemplateCache,
                     dynamicView, DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
@@ -5920,7 +5964,7 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    snapshot, surfaceLighting, static_cast<int>(room), true,
+                    dynamicBuckets, surfaceLighting, static_cast<int>(room), true,
                     objectMotion, dynamicGeometry, meshTemplateCache,
                     dynamicView, DynamicTriangleBudget);
             updateVertexBuffer(
