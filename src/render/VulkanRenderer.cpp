@@ -1,5 +1,6 @@
 #define GLFW_INCLUDE_VULKAN
 #include "render/GpuInstanceTable.h"
+#include "render/RenderMeshTemplateCache.h"
 #include <GLFW/glfw3.h>
 #include <vulkan/vulkan.h>
 
@@ -1795,6 +1796,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
     bool translucent,
     const ObjectMotionHistory& motion,
     DynamicVirtualGeometry& dynamicGeometry,
+    rpge::render::RenderMeshTemplateCache& meshTemplateCache,
     const vgeo::View& dynamicView,
     std::uint32_t dynamicTriangleBudget) {
     std::vector<Vertex> vertices;
@@ -1842,46 +1844,139 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         prop.center.y + rotated.y,
                         prop.center.z + rotated.z);
         };
-        switch (static_cast<DynamicPrimitive>(prop.primitive)) {
-        case DynamicPrimitive::Box:
-            builder.orientedBox(vertices, prop.center, prop.size,
-                                prop.orientation, prop.color);
-            break;
-        case DynamicPrimitive::Sphere: {
-            const double radius = 0.5 * std::max({
-                std::abs(prop.size.x), std::abs(prop.size.y), std::abs(prop.size.z)});
-            builder.sphere(vertices, prop.center, radius, prop.color, 20, 12);
-            break;
-        }
-        case DynamicPrimitive::Cylinder:
-            builder.cylinder(vertices, prop.center,
-                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
-                std::abs(prop.size.y), prop.color, 20);
-            break;
-        case DynamicPrimitive::Cone:
-            builder.cone(vertices, prop.center,
-                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
-                std::abs(prop.size.y), prop.color, 20);
-            break;
-        case DynamicPrimitive::Triangle: {
-            if (prop.meshVertices().size() >= 3) {
-                builder.triangle(vertices, transformLocal(prop.meshVertices()[0]),
-                    transformLocal(prop.meshVertices()[1]),
-                    transformLocal(prop.meshVertices()[2]), prop.color);
-            } else {
-                const Vec3 a = transformLocal(Vec3(-0.5, -0.5, 0.0));
-                const Vec3 b = transformLocal(Vec3( 0.5, -0.5, 0.0));
-                const Vec3 d = transformLocal(Vec3( 0.0,  0.5, 0.0));
-                builder.triangle(vertices, a, b, d, prop.color);
+        const DynamicPrimitive primitive =
+            static_cast<DynamicPrimitive>(prop.primitive);
+        const auto appendLocalTemplate = [&](const rpge::render::RenderMeshTemplateKey& key,
+                                              const Vec3& effectiveScale,
+                                              bool rotate) {
+            const std::shared_ptr<const rpge::render::RenderMeshTemplateCache::VertexArray>
+                meshTemplate = meshTemplateCache.getOrCreate(key,
+                    [&](std::vector<Vertex>& localVertices) {
+                        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+                        switch (primitive) {
+                        case DynamicPrimitive::Box:
+                            builder.orientedBox(
+                                localVertices, Vec3(), Vec3(1.0, 1.0, 1.0),
+                                Quat::identity(), white);
+                            break;
+                        case DynamicPrimitive::Sphere:
+                            builder.sphere(localVertices, Vec3(), 0.5, white, 20, 12);
+                            break;
+                        case DynamicPrimitive::Cylinder:
+                            builder.cylinder(localVertices, Vec3(), 0.5, 1.0, white, 20);
+                            break;
+                        case DynamicPrimitive::Cone:
+                            builder.cone(localVertices, Vec3(), 0.5, 1.0, white, 20);
+                            break;
+                        case DynamicPrimitive::Triangle:
+                            if (prop.meshVertices().size() >= 3) {
+                                builder.triangle(localVertices,
+                                    prop.meshVertices()[0],
+                                    prop.meshVertices()[1],
+                                    prop.meshVertices()[2], white);
+                            } else {
+                                builder.triangle(localVertices,
+                                    Vec3(-0.5, -0.5, 0.0),
+                                    Vec3( 0.5, -0.5, 0.0),
+                                    Vec3( 0.0,  0.5, 0.0), white);
+                            }
+                            break;
+                        case DynamicPrimitive::Polygon:
+                            builder.polygon(
+                                localVertices, prop.meshVertices(), white);
+                            break;
+                        default:
+                            break;
+                        }
+                    });
+
+            const Quat rotation = rotate
+                ? prop.orientation.normalized()
+                : Quat::identity();
+            const auto normalizeVector = [](const Vec3& v) {
+                const double lengthSquared =
+                    v.x * v.x + v.y * v.y + v.z * v.z;
+                if (lengthSquared <= 1e-20) return Vec3(0.0, 1.0, 0.0);
+                const double invLength = 1.0 / std::sqrt(lengthSquared);
+                return Vec3(v.x * invLength, v.y * invLength, v.z * invLength);
+            };
+
+            for (const Vertex& source : *meshTemplate) {
+                Vertex target = source;
+                const Vec3 localPosition(
+                    source.position[0] * effectiveScale.x,
+                    source.position[1] * effectiveScale.y,
+                    source.position[2] * effectiveScale.z);
+                const Vec3 worldOffset = rotation.rotate(localPosition);
+                target.position[0] = static_cast<float>(prop.center.x + worldOffset.x);
+                target.position[1] = static_cast<float>(prop.center.y + worldOffset.y);
+                target.position[2] = static_cast<float>(prop.center.z + worldOffset.z);
+
+                // Inverse-transpose normal transform for non-uniform scale.
+                const Vec3 localNormal(
+                    std::abs(effectiveScale.x) > 1e-12
+                        ? source.normal[0] / effectiveScale.x : 0.0,
+                    std::abs(effectiveScale.y) > 1e-12
+                        ? source.normal[1] / effectiveScale.y : 0.0,
+                    std::abs(effectiveScale.z) > 1e-12
+                        ? source.normal[2] / effectiveScale.z : 0.0);
+                const Vec3 worldNormal = normalizeVector(rotation.rotate(localNormal));
+                target.normal[0] = static_cast<float>(worldNormal.x);
+                target.normal[1] = static_cast<float>(worldNormal.y);
+                target.normal[2] = static_cast<float>(worldNormal.z);
+
+                target.color[0] *= prop.color[0];
+                target.color[1] *= prop.color[1];
+                target.color[2] *= prop.color[2];
+
+                const Vec3 localTextureOrigin(
+                    source.textureOrigin[0] * effectiveScale.x,
+                    source.textureOrigin[1] * effectiveScale.y,
+                    source.textureOrigin[2] * effectiveScale.z);
+                const Vec3 worldTextureOffset = rotation.rotate(localTextureOrigin);
+                target.textureOrigin[0] = static_cast<float>(
+                    prop.center.x + worldTextureOffset.x);
+                target.textureOrigin[1] = static_cast<float>(
+                    prop.center.y + worldTextureOffset.y);
+                target.textureOrigin[2] = static_cast<float>(
+                    prop.center.z + worldTextureOffset.z);
+                vertices.push_back(target);
             }
-            break;
-        }
+        };
+
+        switch (primitive) {
+        case DynamicPrimitive::Box:
+        case DynamicPrimitive::Sphere:
+        case DynamicPrimitive::Cylinder:
+        case DynamicPrimitive::Cone:
+        case DynamicPrimitive::Triangle:
         case DynamicPrimitive::Polygon: {
-            std::vector<Vec3> points;
-            points.reserve(prop.meshVertices().size());
-            for (const Vec3& vertex : prop.meshVertices())
-                points.push_back(transformLocal(vertex));
-            builder.polygon(vertices, points, prop.color);
+            rpge::render::RenderMeshTemplateKey key;
+            key.primitive = prop.primitive;
+            Vec3 effectiveScale = prop.size;
+            bool rotate = true;
+
+            if (primitive == DynamicPrimitive::Sphere) {
+                // Keep the existing uniform sphere radius and orientation behavior.
+                const double diameter = std::max({
+                    std::abs(prop.size.x), std::abs(prop.size.y),
+                    std::abs(prop.size.z)});
+                effectiveScale = Vec3(diameter, diameter, diameter);
+                rotate = false;
+            } else if (primitive == DynamicPrimitive::Cylinder ||
+                       primitive == DynamicPrimitive::Cone) {
+                const double radial = std::max(
+                    std::abs(prop.size.x), std::abs(prop.size.z));
+                effectiveScale = Vec3(radial, std::abs(prop.size.y), radial);
+                rotate = false;
+            } else if (primitive == DynamicPrimitive::Triangle ||
+                       primitive == DynamicPrimitive::Polygon) {
+                key.stableId = prop.stableId;
+                key.geometryRevision = prop.geometryRevision;
+                key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                    prop.geometry.get());
+            }
+            appendLocalTemplate(key, effectiveScale, rotate);
             break;
         }
         case DynamicPrimitive::Mesh: {
@@ -2276,6 +2371,8 @@ struct VulkanRenderer::Impl {
     bool hasPreviousCamera = false;
     ObjectMotionHistory objectMotion;   // posiciones del fotograma anterior
     DynamicVirtualGeometry dynamicGeometry;
+    rpge::render::RenderMeshTemplateCache meshTemplateCache{
+        32u * 1024u * 1024u};
     PortalSystem previousPortals;       // pose de los portales en el fotograma anterior
     bool hasPreviousPortals = false;
     float previousCameraCompensationX = 0.0f;
@@ -5714,8 +5811,8 @@ struct VulkanRenderer::Impl {
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
                     snapshot, surfaceLighting, static_cast<int>(room), false,
-                    objectMotion, dynamicGeometry, dynamicView,
-                    DynamicTriangleBudget);
+                    objectMotion, dynamicGeometry, meshTemplateCache,
+                    dynamicView, DynamicTriangleBudget);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
                 const std::size_t first = dynamicMesh.size();
                 dynamicMesh.insert(
@@ -5764,8 +5861,8 @@ struct VulkanRenderer::Impl {
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
                     snapshot, surfaceLighting, static_cast<int>(room), true,
-                    objectMotion, dynamicGeometry, dynamicView,
-                    DynamicTriangleBudget);
+                    objectMotion, dynamicGeometry, meshTemplateCache,
+                    dynamicView, DynamicTriangleBudget);
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
