@@ -138,8 +138,18 @@ public:
 
         const Entry& entry = found->second;
         const auto& baseVertices = entry.mesh.positions();
-        std::vector<std::uint32_t> remap(
-            baseVertices.size(), std::numeric_limits<std::uint32_t>::max());
+
+        // Reuse a generation-stamped remap table. A cache miss for a new LOD
+        // should touch only selected source vertices, not zero the entire
+        // source-mesh-sized table on every extraction.
+        remapScratch_.resize(baseVertices.size());
+        remapStamps_.resize(baseVertices.size(), 0u);
+        ++remapGeneration_;
+        if (remapGeneration_ == 0) {
+            std::fill(remapStamps_.begin(), remapStamps_.end(), 0u);
+            remapGeneration_ = 1u;
+        }
+
         positions.clear();
         indices.clear();
         positions.reserve(std::min(baseVertices.size(),
@@ -147,15 +157,16 @@ public:
         indices.reserve(selection.sourceIndices.size());
         for (const std::uint32_t sourceIndex : selection.sourceIndices) {
             if (sourceIndex >= baseVertices.size()) return false;
-            std::uint32_t& destination = remap[sourceIndex];
-            if (destination == std::numeric_limits<std::uint32_t>::max()) {
+            if (remapStamps_[sourceIndex] != remapGeneration_) {
                 if (positions.size() >= std::numeric_limits<std::uint32_t>::max())
                     return false;
                 const auto& vertex = baseVertices[sourceIndex];
-                destination = static_cast<std::uint32_t>(positions.size());
+                remapScratch_[sourceIndex] =
+                    static_cast<std::uint32_t>(positions.size());
+                remapStamps_[sourceIndex] = remapGeneration_;
                 positions.emplace_back(vertex.x, vertex.y, vertex.z);
             }
-            indices.push_back(destination);
+            indices.push_back(remapScratch_[sourceIndex]);
         }
         return !positions.empty() && !indices.empty();
     }
@@ -251,6 +262,9 @@ private:
         h=mix(h,view.useFrustum?1:0);h=mix(h,budget);return h;
     }
     std::unordered_map<std::uint64_t,Entry> entries_;
+    mutable std::vector<std::uint32_t> remapScratch_;
+    mutable std::vector<std::uint32_t> remapStamps_;
+    mutable std::uint32_t remapGeneration_=0;
     std::size_t rebuiltMeshes_=0;
 };
 
