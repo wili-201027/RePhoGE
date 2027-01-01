@@ -4,6 +4,7 @@
 #undef NDEBUG
 #endif
 #include <cassert>
+#include <unordered_map>
 
 int main(){
     rpge::render::DynamicVirtualGeometry cache;
@@ -34,6 +35,46 @@ int main(){
     assert(selection.sourceIndices.size()>=3);
     assert(selection.selectionRevision!=0);
     assert(cache.stats().selectedTriangles==selection.stats.triangles);
+
+    // The GPU path consumes compact local positions and triangle indices.
+    // Every emitted index must address the compact array, and each unique
+    // source index must appear exactly once in first-use order.
+    std::vector<Vec3> localPositions;
+    std::vector<std::uint32_t> localIndices;
+    assert(cache.extractSelectedLocalGeometry(
+        source,selection,localPositions,localIndices));
+    assert(localIndices.size()==selection.sourceIndices.size());
+    assert(!localPositions.empty());
+    assert(localPositions.size()<=localIndices.size());
+    std::unordered_map<std::uint32_t,std::uint32_t> compactRemap;
+    std::uint32_t nextCompact=0;
+    for(std::size_t n=0;n<selection.sourceIndices.size();++n) {
+        const std::uint32_t sourceIndex=selection.sourceIndices[n];
+        auto inserted=compactRemap.emplace(sourceIndex,nextCompact);
+        if(inserted.second) ++nextCompact;
+        assert(localIndices[n]==inserted.first->second);
+        assert(localIndices[n]<localPositions.size());
+        const Vec3& sourceVertex=geometry->vertices[sourceIndex];
+        const Vec3& compactVertex=localPositions[localIndices[n]];
+        assert(compactVertex.x==sourceVertex.x);
+        assert(compactVertex.y==sourceVertex.y);
+        assert(compactVertex.z==sourceVertex.z);
+    }
+    assert(localPositions.size()==compactRemap.size());
+
+    const auto oldSelectionRevision=selection.selectionRevision;
+    vgeo::View changedView=view;
+    changedView.cameraPosition={0,0,-8};
+    assert(cache.select(source,changedView,0,selection));
+    if(selection.selectionRevision!=oldSelectionRevision) {
+        std::vector<Vec3> stalePositions;
+        std::vector<std::uint32_t> staleIndices;
+        rpge::render::DynamicMeshSelection stale=selection;
+        stale.selectionRevision=oldSelectionRevision;
+        assert(!cache.extractSelectedLocalGeometry(
+            source,stale,stalePositions,staleIndices));
+    }
+
     std::vector<Vec3> positions;std::vector<std::uint32_t> indices;
     assert(cache.expandWorld(source,selection,positions,indices));
     assert(positions.size()==4&&indices.size()==selection.sourceIndices.size());
