@@ -2434,7 +2434,7 @@ struct VulkanRenderer::Impl {
         std::uint64_t lastUsedSerial = 0;
         std::uint64_t preparedFrame = 0;
         std::shared_ptr<const rpge::render::RenderGeometrySnapshot> geometryLease;
-        std::vector<std::uint32_t> selectedIndices;
+        std::vector<std::uint32_t> selectedClusters;
     };
     std::unordered_map<DynamicGpuMeshKey, DynamicGpuMeshEntry,
                        DynamicGpuMeshKeyHash> dynamicGpuMeshCache;
@@ -6157,13 +6157,15 @@ struct VulkanRenderer::Impl {
             dynamicGeometry.buildOrUpdate(source);
 
             DynamicMeshSelection selection;
-            if (!dynamicGeometry.select(source, view, triangleBudget, selection))
+            if (!dynamicGeometry.select(
+                    source, view, triangleBudget, selection, false)) {
                 continue;
+            }
 
-            // The selected index sequence is the stable LOD identity. A cache
-            // hit avoids rebuilding the compact local vertex/index payload.
+            // Cluster IDs form the stable LOD identity. Triangle indices are
+            // expanded only on cache misses, not once per instance and frame.
             const std::uint64_t detailRevision =
-                dynamicSelectionFingerprint(selection.sourceIndices);
+                dynamicSelectionFingerprint(selection.selectedClusters);
             DynamicGpuMeshKey key;
             key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
                 prop.geometry.get());
@@ -6275,7 +6277,7 @@ struct VulkanRenderer::Impl {
                 entry.residentBytes =
                     static_cast<std::size_t>(residentAllocationBytes);
                 entry.geometryLease = prop.geometry;
-                entry.selectedIndices = selection.sourceIndices;
+                entry.selectedClusters = selection.selectedClusters;
                 entry.preparedFrame = snapshot.frameId;
                 entry.lastUsedSerial = frameSerial;
 
@@ -6300,7 +6302,7 @@ struct VulkanRenderer::Impl {
             // exact selected index stream before sharing a resident buffer.
             if (!entry.geometryLease ||
                 entry.geometryLease.get() != prop.geometry.get() ||
-                entry.selectedIndices != selection.sourceIndices ||
+                entry.selectedClusters != selection.selectedClusters ||
                 entry.indexCount == 0) {
                 continue;
             }
