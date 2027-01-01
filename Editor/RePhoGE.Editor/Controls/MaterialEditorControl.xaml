@@ -17,7 +17,7 @@
                                               IsEnabled="{Binding CanEdit}" />
             </TabItem>
             <TabItem Header="PREVIEW" FontSize="9">
-                <Border Background="#14161D" BorderBrush="{StaticResource LineBrush}"
+                <Border Background="{StaticResource ViewportBrush}" BorderBrush="{StaticResource LineBrush}"
                         BorderThickness="1" CornerRadius="7" Padding="12">
                     <Grid>
                         <Grid.RowDefinitions>

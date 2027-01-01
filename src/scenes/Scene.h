@@ -17,7 +17,10 @@
 #include "core/InputSystem.h"
 #include "render/RenderSnapshot.h"
 #include <array>
+#include <algorithm>
 #include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <functional>
 #include <memory>
 #include <string>
@@ -44,6 +47,12 @@ enum class RenderDebugView : std::uint32_t {
 enum class DynamicPrimitive : std::uint8_t { Box, Sphere, Cylinder, Cone, Triangle, Polygon, Mesh };
 struct MovingTestProp {
     std::uint64_t stableId = 0;
+    std::uint64_t instanceRevision = 1;
+    std::uint64_t renderStateFingerprint = 0;
+    bool hasRenderStateFingerprint = false;
+    std::uint64_t geometryContentFingerprint = 0;
+    bool hasGeometryContentFingerprint = false;
+    bool hasLegacyMutableAccess = false;
     DynamicPrimitive primitive = DynamicPrimitive::Box;
     Quat orientation;
     std::vector<Vec3> meshVertices;
@@ -99,16 +108,70 @@ public:
     // setMovingPropGeometry() for edits that should be versioned explicitly.
     std::vector<MovingTestProp>& mutableMovingProps() {
         for (MovingTestProp& prop : movingProps_) {
+            // Materialize the legacy vectors only when a caller explicitly
+            // asks for mutable access. Versioned props otherwise keep a
+            // single immutable geometry allocation shared with snapshots.
+            if (prop.geometrySnapshot &&
+                prop.meshVertices.empty() && prop.meshIndices.empty()) {
+                prop.meshVertices = prop.geometrySnapshot->vertices;
+                prop.meshIndices = prop.geometrySnapshot->indices;
+            }
+            prop.hasLegacyMutableAccess = true;
             if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
                 ++prop.geometryRevision;
+                if (prop.geometryRevision == 0) ++prop.geometryRevision;
                 prop.geometrySnapshot.reset();
+                prop.hasGeometryContentFingerprint = false;
             }
+            ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            prop.hasRenderStateFingerprint = false;
         }
         return movingProps_;
     }
+    // Versioned API: does not expose a mutable reference, so render snapshots
+    // can trust revisions and avoid rescanning large mesh payloads every frame.
+    std::uint64_t addMovingProp(MovingTestProp prop);
+    bool setMovingPropTransform(
+        std::uint64_t stableId, const Vec3& center, const Vec3& size,
+        const Quat& orientation);
+    bool setMovingPropAppearance(
+        std::uint64_t stableId, const std::array<float, 3>& color,
+        const SurfaceMaterial& surfaceMaterial, std::string material = {});
+    bool setMovingPropRoom(std::uint64_t stableId, int room);
+
     bool setMovingPropGeometry(std::uint64_t stableId,
         std::vector<Vec3> vertices, std::vector<std::uint32_t> indices);
-    MovingTestProp& spawnMovingProp(MovingTestProp prop) { if (prop.stableId == 0) prop.stableId = nextStablePropId_++; movingProps_.push_back(std::move(prop)); return movingProps_.back(); }
+    // Legacy compatibility API; returning a reference requires content
+    // fingerprinting because callers may keep and mutate it later.
+    MovingTestProp& spawnMovingProp(MovingTestProp prop) {
+        // Legacy API guarantees uniqueness so the render batcher can use the
+        // stable ID as temporal-history and resource-cache identity.
+        const auto idInUse = [&](std::uint64_t id) {
+            return std::any_of(movingProps_.begin(), movingProps_.end(),
+                [id](const MovingTestProp& existing) {
+                    return existing.stableId == id;
+                });
+        };
+        if (prop.stableId == 0 || idInUse(prop.stableId) ||
+            prop.stableId == std::numeric_limits<std::uint64_t>::max()) {
+            while (nextStablePropId_ == 0 ||
+                   nextStablePropId_ == std::numeric_limits<std::uint64_t>::max() ||
+                   idInUse(nextStablePropId_)) {
+                if (nextStablePropId_ ==
+                    std::numeric_limits<std::uint64_t>::max()) {
+                    throw std::overflow_error("Moving prop stable IDs exhausted");
+                }
+                ++nextStablePropId_;
+            }
+            prop.stableId = nextStablePropId_++;
+        } else {
+            nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
+        }
+        prop.hasLegacyMutableAccess = true;
+        movingProps_.push_back(std::move(prop));
+        return movingProps_.back();
+    }
     MovingTestLight& spawnMovingLight(MovingTestLight light) { if (light.stableId == 0) light.stableId = nextStableLightId_++; movingLights_.push_back(std::move(light)); return movingLights_.back(); }
     std::vector<MovingTestLight>& mutableMovingLights() { return movingLights_; }
     void setCameraPosition(const Vec3& position) { cameraPosition_ = position; }

@@ -62,9 +62,14 @@ void main() {
     mat3 normalTransform = abs(determinant) > 1e-8
         ? transpose(inverse(linearTransform))
         : linearTransform;
+    // A reflection reverses triangle winding. Include the determinant sign so
+    // the transformed normal matches the geometric face orientation used by
+    // the CPU triangle builder.
+    float orientationSign = determinant < 0.0 ? -1.0 : 1.0;
 
     worldPosition = worldPosition4.xyz;
-    worldNormal = normalize(normalTransform * inNormal);
+    worldNormal = normalize(
+        orientationSign * normalTransform * inNormal);
     vertexColor = inColor * instance.colorAlpha.rgb;
     emissive = inEmissive + instance.emissiveData.x;
     alpha = inAlpha * instance.colorAlpha.a;

@@ -32,12 +32,8 @@
                 </Border>
             </TabItem>
             <TabItem Header="JSON SOURCE">
-                <TextBox x:Name="SourceEditor" AcceptsReturn="True" AcceptsTab="True"
-                         TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto"
-                         HorizontalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11"
-                         Background="#101218" Foreground="{StaticResource TextPrimaryBrush}"
-                         BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                         Padding="12" SpellCheck.IsEnabled="False" />
+                <TextBox x:Name="SourceEditor"
+                         Style="{StaticResource CodeEditorTextBox}" />
             </TabItem>
         </TabControl>
 

@@ -4,36 +4,86 @@
              xmlns:models="clr-namespace:RePhoGE.Editor.Models">
     <Grid Background="{StaticResource PanelBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="42" />
+            <RowDefinition Height="47" />
+            <RowDefinition Height="47" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="44" />
+            <RowDefinition Height="48" />
         </Grid.RowDefinitions>
-        <Border Grid.Row="0" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
-            <DockPanel Margin="12,0">
-                <TextBlock Text="SCENE HIERARCHY" Style="{StaticResource PanelTitle}" />
-                <TextBlock DockPanel.Dock="Right" Text="{Binding SceneFileName}"
-                           Foreground="{StaticResource TextMutedBrush}" FontSize="8"
-                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="125" />
+
+        <Border Grid.Row="0" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="13,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="23" Height="23" CornerRadius="6"
+                            Background="{StaticResource AccentSoftBrush}">
+                        <TextBlock Text="▤" Foreground="{StaticResource AccentBrush}"
+                                   FontSize="13" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="SCENE HIERARCHY" Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="9" FontWeight="Bold" />
+                        <TextBlock Text="WORLD OBJECTS" Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="7" Margin="0,2,0,0" />
+                    </StackPanel>
+                </StackPanel>
+                <Border Grid.Column="1" Background="{StaticResource PanelHoverBrush}"
+                        CornerRadius="5" Padding="8,4" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding SceneObjectCount, StringFormat={}{0} ITEMS}"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="8" FontWeight="SemiBold" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="1" Background="{StaticResource PanelRaisedBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <DockPanel Margin="13,0">
+                <TextBlock Text="ACTIVE SCENE" Foreground="{StaticResource TextMutedBrush}"
+                           FontSize="7" FontWeight="Bold" VerticalAlignment="Center" />
+                <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center"
+                            HorizontalAlignment="Right">
+                    <TextBlock Text="{Binding SceneName}" Foreground="{StaticResource TextPrimaryBrush}"
+                               FontSize="9" FontWeight="SemiBold" TextAlignment="Right"
+                               TextTrimming="CharacterEllipsis" MaxWidth="170" />
+                    <TextBlock Text="{Binding SceneFileName}" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="7" TextAlignment="Right" Margin="0,2,0,0"
+                               TextTrimming="CharacterEllipsis" MaxWidth="170" />
+                </StackPanel>
             </DockPanel>
         </Border>
-        <TreeView x:Name="ObjectTree" Grid.Row="1" Margin="5,5"
+
+        <TreeView x:Name="ObjectTree" Grid.Row="2" Margin="7,8"
                   ItemsSource="{Binding RootNodes}" Background="Transparent"
                   BorderThickness="0" Foreground="{StaticResource TextPrimaryBrush}"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   SelectedItemChanged="ObjectTree_OnSelectedItemChanged">
             <TreeView.Resources>
-                <HierarchicalDataTemplate DataType="{x:Type models:SceneNode}" ItemsSource="{Binding Children}">
-                    <Grid Height="29" MinWidth="190">
+                <HierarchicalDataTemplate DataType="{x:Type models:SceneNode}"
+                                          ItemsSource="{Binding Children}">
+                    <Grid Height="30" MinWidth="190">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="24" />
+                            <ColumnDefinition Width="27" />
                             <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock Grid.Column="0" Text="{Binding Glyph}" Foreground="{Binding Color}"
-                                   FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Center" />
-                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="{Binding Name}" FontSize="11" Foreground="{StaticResource TextPrimaryBrush}" />
-                            <TextBlock Text="{Binding Kind}" Margin="8,1,0,0" FontSize="8"
-                                       Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" />
-                        </StackPanel>
+                                   FontSize="13" VerticalAlignment="Center"
+                                   HorizontalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding Name}"
+                                   FontSize="10" FontWeight="Medium"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <Border Grid.Column="2" Background="{StaticResource PanelRaisedBrush}"
+                                CornerRadius="3" Padding="5,2" Margin="5,0,3,0"
+                                VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Kind}" FontSize="7"
+                                       Foreground="{StaticResource TextMutedBrush}" />
+                        </Border>
                     </Grid>
                 </HierarchicalDataTemplate>
             </TreeView.Resources>
@@ -41,16 +91,20 @@
                 <Style TargetType="TreeViewItem">
                     <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
                     <Setter Property="Background" Value="Transparent" />
-                    <Setter Property="Padding" Value="2,0" />
+                    <Setter Property="Padding" Value="3,0" />
+                    <Setter Property="Margin" Value="0,1" />
                     <Setter Property="BorderThickness" Value="0" />
                     <Setter Property="IsExpanded" Value="True" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="TreeViewItem">
                                 <StackPanel>
-                                    <Border x:Name="ItemChrome" Background="{TemplateBinding Background}"
-                                            CornerRadius="4" Padding="{TemplateBinding Padding}">
-                                        <DockPanel>
+                                    <Border x:Name="ItemChrome"
+                                            Background="{TemplateBinding Background}"
+                                            CornerRadius="5"
+                                            Padding="{TemplateBinding Padding}">
+                                        <DockPanel LastChildFill="True">
                                             <ToggleButton x:Name="Expander" DockPanel.Dock="Left"
                                                           IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
                                                           ClickMode="Press" Style="{StaticResource TreeExpander}" />
@@ -58,14 +112,16 @@
                                                               HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
                                         </DockPanel>
                                     </Border>
-                                    <ItemsPresenter x:Name="ItemsHost" Margin="14,0,0,0" />
+                                    <ItemsPresenter x:Name="ItemsHost" Margin="15,1,0,1" />
                                 </StackPanel>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsSelected" Value="True">
-                                        <Setter TargetName="ItemChrome" Property="Background" Value="{StaticResource AccentSoftBrush}" />
+                                        <Setter TargetName="ItemChrome" Property="Background"
+                                                Value="{StaticResource AccentSoftBrush}" />
                                     </Trigger>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="ItemChrome" Property="Background" Value="{StaticResource PanelHoverBrush}" />
+                                        <Setter TargetName="ItemChrome" Property="Background"
+                                                Value="{StaticResource PanelHoverBrush}" />
                                     </Trigger>
                                     <Trigger Property="IsExpanded" Value="False">
                                         <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
@@ -80,13 +136,17 @@
                 </Style>
             </TreeView.ItemContainerStyle>
         </TreeView>
-        <Border Grid.Row="2" BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
-            <StackPanel Margin="12,7">
-                <TextBlock Text="{Binding SceneObjectCount, StringFormat={}{0} OBJECTS IN SCENE}"
-                           Style="{StaticResource PanelTitle}" FontSize="9" />
-                <TextBlock Text="{Binding Status}" Foreground="{StaticResource TextMutedBrush}"
-                           FontSize="8" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
-            </StackPanel>
+
+        <Border Grid.Row="3" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+            <DockPanel Margin="13,0">
+                <TextBlock Text="SCENE STATUS" Foreground="{StaticResource TextMutedBrush}"
+                           FontSize="7" FontWeight="Bold" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right" Text="{Binding Status}"
+                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="8"
+                           VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           MaxWidth="145" />
+            </DockPanel>
         </Border>
     </Grid>
 </UserControl>

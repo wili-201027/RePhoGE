@@ -3,35 +3,80 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid Background="{StaticResource PanelBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="40" />
+            <RowDefinition Height="47" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="14,0" LastChildFill="False">
-            <TextBlock Text="ACTIVITY LOG" Style="{StaticResource PanelTitle}" VerticalAlignment="Center" />
-            <TextBlock DockPanel.Dock="Right" Text="REAL EDITOR EVENTS"
-                       Foreground="{StaticResource TextMutedBrush}" FontSize="8"
-                       VerticalAlignment="Center" />
-        </DockPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <ItemsControl ItemsSource="{Binding Logs}" Margin="14,0,14,8">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate>
-                        <Grid Height="22">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="62" />
-                                <ColumnDefinition Width="74" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding Time}" Foreground="{StaticResource TextMutedBrush}"
-                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="{Binding Level}" Foreground="{Binding Color}"
-                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="2" Text="{Binding Message}" Foreground="{StaticResource TextSecondaryBrush}"
-                                       FontFamily="Consolas" FontSize="9" VerticalAlignment="Center" />
-                        </Grid>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-        </ScrollViewer>
+
+        <Border Grid.Row="0" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="14,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="24" Height="24" CornerRadius="6"
+                            Background="{StaticResource CyanBrush}" Opacity="0.14">
+                        <TextBlock Text="≡" Foreground="{StaticResource CyanBrush}"
+                                   FontSize="15" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="OUTPUT LOG" Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="9" FontWeight="Bold" />
+                        <TextBlock Text="EDITOR AND ENGINE EVENTS"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="7" Margin="0,2,0,0" />
+                    </StackPanel>
+                </StackPanel>
+                <Border Grid.Column="1" Background="{StaticResource PanelRaisedBrush}"
+                        CornerRadius="4" Padding="8,4" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding Logs.Count, StringFormat={}{0} EVENTS}"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="7" FontWeight="Bold" />
+                </Border>
+            </Grid>
+        </Border>
+
+        <Border Grid.Row="1" Background="{StaticResource ViewportBrush}"
+                Margin="10,8,10,10" CornerRadius="5"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Auto">
+                <ItemsControl ItemsSource="{Binding Logs}" Margin="12,7,12,10">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Border BorderBrush="#202633" BorderThickness="0,0,0,1"
+                                    Padding="0,2">
+                                <Grid MinHeight="24">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="76" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding Time}"
+                                               Foreground="{StaticResource TextMutedBrush}"
+                                               FontFamily="Consolas" FontSize="9"
+                                               VerticalAlignment="Center" />
+                                    <Border Grid.Column="1" Background="{StaticResource PanelRaisedBrush}"
+                                            CornerRadius="3" Padding="5,2"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding Level}" Foreground="{Binding Color}"
+                                                   FontFamily="Consolas" FontSize="8"
+                                                   FontWeight="Bold" />
+                                    </Border>
+                                    <TextBlock Grid.Column="2" Text="{Binding Message}"
+                                               Foreground="{StaticResource TextSecondaryBrush}"
+                                               FontFamily="Consolas" FontSize="9"
+                                               VerticalAlignment="Center" Margin="7,0,0,0"
+                                               TextWrapping="NoWrap" />
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
+        </Border>
     </Grid>
 </UserControl>

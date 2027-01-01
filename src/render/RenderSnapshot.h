@@ -44,6 +44,7 @@ struct RenderInstanceSnapshot {
 
 struct RenderPropSnapshot {
     std::uint64_t stableId = 0;
+    std::uint64_t instanceRevision = 1;
     std::uint8_t primitive = 0;
     Quat orientation;
     std::shared_ptr<const RenderGeometrySnapshot> geometry;

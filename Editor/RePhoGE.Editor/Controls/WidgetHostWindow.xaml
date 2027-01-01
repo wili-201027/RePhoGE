@@ -1,27 +1,83 @@
 <Window x:Class="RePhoGE.Editor.Controls.WidgetHostWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="RePhoGE Widget Host" Width="560" Height="220"
-        WindowStartupLocation="CenterScreen" Background="#121722"
-        Foreground="#E8EDF5" FontFamily="Segoe UI" ResizeMode="NoResize"
+        Title="RePhoGE Widget Host" Width="620" Height="270"
+        MinWidth="520" MinHeight="230"
+        WindowStartupLocation="CenterScreen"
+        Background="{StaticResource CanvasBrush}"
+        Foreground="{StaticResource TextPrimaryBrush}"
+        FontFamily="Segoe UI" ResizeMode="NoResize"
         Loaded="Window_OnLoaded" Closing="Window_OnClosing">
-    <Grid Margin="20">
+    <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition Height="54" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="34" />
         </Grid.RowDefinitions>
-        <TextBlock Text="REPHOGE / WEBVIEW2 HOST" FontSize="13"
-                   FontWeight="SemiBold" Foreground="#C5B2FF"/>
-        <TextBlock x:Name="StatusText" Grid.Row="1" Margin="0,14,0,0"
-                   Text="Waiting for runtime..." FontSize="11"
-                   Foreground="#91A0B4" TextWrapping="Wrap"/>
-        <StackPanel Grid.Row="2" Orientation="Horizontal"
-                    VerticalAlignment="Bottom">
-            <TextBlock x:Name="WidgetCountText" Text="0 widgets"
-                       Foreground="#7DDBB4" FontSize="10"/>
-            <TextBlock Text="  ·  Views run in separate off-screen windows"
-                       Foreground="#718096" FontSize="10"/>
-        </StackPanel>
+
+        <Border Grid.Row="0" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="17,0">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="29" Height="29" CornerRadius="7"
+                            Background="{StaticResource AccentSoftBrush}">
+                        <TextBlock Text="◫" Foreground="{StaticResource AccentBrush}"
+                                   FontSize="18" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="REPHOGE WEBVIEW HOST"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="10" FontWeight="Bold" />
+                        <TextBlock Text="OFF-SCREEN GAMEPLAY INTERFACES"
+                                   Foreground="{StaticResource TextMutedBrush}"
+                                   FontSize="7" Margin="0,2,0,0" />
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1" Margin="17,15">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Border Background="{StaticResource PanelBrush}"
+                    BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                    CornerRadius="7" Padding="12">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse Width="7" Height="7" Fill="{StaticResource CyanBrush}"
+                             Margin="0,0,9,0" VerticalAlignment="Center" />
+                    <TextBlock x:Name="StatusText"
+                               Text="Waiting for runtime..."
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="9" VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                </StackPanel>
+            </Border>
+            <Border Grid.Row="1" Background="{StaticResource PanelRaisedBrush}"
+                    CornerRadius="7" Padding="12" Margin="0,10,0,0">
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="RUNTIME VIEW HOST" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="7" FontWeight="Bold" />
+                    <TextBlock Text="Widget surfaces are hosted independently from the editor workspace."
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="9" TextWrapping="Wrap" Margin="0,5,0,0" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="2" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0">
+            <DockPanel Margin="17,0">
+                <TextBlock x:Name="WidgetCountText" Text="0 widgets"
+                           Foreground="{StaticResource GreenBrush}"
+                           FontSize="8" FontWeight="Bold" VerticalAlignment="Center" />
+                <TextBlock DockPanel.Dock="Right"
+                           Text="WEBVIEW2 / SEPARATE OFF-SCREEN WINDOWS"
+                           Foreground="{StaticResource TextMutedBrush}"
+                           FontSize="7" VerticalAlignment="Center" />
+            </DockPanel>
+        </Border>
     </Grid>
 </Window>

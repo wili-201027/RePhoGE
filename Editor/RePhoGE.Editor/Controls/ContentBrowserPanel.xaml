@@ -4,72 +4,102 @@
              xmlns:models="clr-namespace:RePhoGE.Editor.Models">
     <Grid Background="{StaticResource PanelBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="40" />
-            <RowDefinition Height="30" />
+            <RowDefinition Height="48" />
+            <RowDefinition Height="39" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <DockPanel Grid.Row="0" Margin="14,0" LastChildFill="False">
-            <TextBlock Text="PROJECT CONTENT" Style="{StaticResource PanelTitle}" VerticalAlignment="Center" />
-            <TextBlock Text="{Binding ContentLocation}" ToolTip="{Binding CurrentContentPath}"
-                       Foreground="{StaticResource TextMutedBrush}"
-                       FontSize="9" VerticalAlignment="Center" Margin="11,0,0,0"
-                       TextTrimming="CharacterEllipsis" MaxWidth="520" />
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                <TextBlock Text="PROJECT" Foreground="{StaticResource TextMutedBrush}"
-                           FontSize="8" VerticalAlignment="Center" Margin="0,0,5,0" />
-                <TextBlock Text="{Binding ProjectManifestName}" ToolTip="{Binding ProjectManifestPath}"
-                           Foreground="{StaticResource AccentBrush}" FontSize="9"
-                           VerticalAlignment="Center" Margin="0,0,12,0" />
-                <TextBlock Text="{Binding CurrentFolderFileCount, StringFormat={}{0} FILES}"
-                           Foreground="{StaticResource TextMutedBrush}" FontSize="9"
-                           VerticalAlignment="Center" />
-            </StackPanel>
-        </DockPanel>
 
-        <Grid Grid.Row="1" Margin="14,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <Button Content="↑ UP" Command="{Binding NavigateToParentCommand}"
-                    IsEnabled="{Binding CanNavigateUp}" Style="{StaticResource QuietButton}"
-                    Padding="8,3" Margin="0,0,10,0" FontSize="8" />
-            <TextBlock Grid.Column="1"
-                       Text="Double-click folders to browse, files to open  ·  .proj.rephoge = project  ·  .world = scene"
-                       Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
-                       VerticalAlignment="Center" />
-            <TextBlock Grid.Column="2" Text="CONTENT EDITABLE  ·  CONFIG / BINS / SAVED / TEMP READ ONLY"
-                       Foreground="{StaticResource AmberBrush}" FontSize="8"
-                       VerticalAlignment="Center" FontWeight="SemiBold" Margin="16,0,0,0" />
-        </Grid>
+        <Border Grid.Row="0" Background="{StaticResource ChromeBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="14,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="24" Height="24" CornerRadius="6"
+                            Background="{StaticResource AccentSoftBrush}">
+                        <TextBlock Text="▦" Foreground="{StaticResource AccentBrush}"
+                                   FontSize="13" HorizontalAlignment="Center"
+                                   VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="PROJECT CONTENT" Foreground="{StaticResource TextPrimaryBrush}"
+                                   FontSize="9" FontWeight="Bold" />
+                        <TextBlock Text="{Binding ContentLocation}" ToolTip="{Binding CurrentContentPath}"
+                                   Foreground="{StaticResource TextMutedBrush}" FontSize="8"
+                                   Margin="0,2,0,0" TextTrimming="CharacterEllipsis" MaxWidth="420" />
+                    </StackPanel>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding CurrentFolderFileCount, StringFormat={}{0} FILES}"
+                               Foreground="{StaticResource TextSecondaryBrush}"
+                               FontSize="8" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    <Border Width="1" Height="15" Background="{StaticResource LineBrush}" Margin="12,0" />
+                    <TextBlock Text="{Binding ProjectManifestName}" ToolTip="{Binding ProjectManifestPath}"
+                               Foreground="{StaticResource AccentBrush}" FontSize="8"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               MaxWidth="180" />
+                </StackPanel>
+            </Grid>
+        </Border>
 
-        <TreeView x:Name="ProjectTree" Grid.Row="2" Margin="9,2,9,10"
+        <Border Grid.Row="1" Background="{StaticResource PanelRaisedBrush}"
+                BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
+            <Grid Margin="14,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Button Content="↑  UP" Command="{Binding NavigateToParentCommand}"
+                        IsEnabled="{Binding CanNavigateUp}" Style="{StaticResource ToolbarButton}"
+                        Padding="9,5" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1"
+                           Text="Double-click folders to browse and files to open"
+                           Foreground="{StaticResource TextSecondaryBrush}" FontSize="8"
+                           VerticalAlignment="Center" Margin="12,0,0,0" />
+                <TextBlock Grid.Column="2"
+                           Text="CONTENT EDITABLE   ·   CONFIG / BINS / SAVED / TEMP READ ONLY"
+                           Foreground="{StaticResource AmberBrush}" FontSize="7"
+                           VerticalAlignment="Center" FontWeight="Bold" />
+            </Grid>
+        </Border>
+
+        <TreeView x:Name="ProjectTree" Grid.Row="2" Margin="10,8,10,12"
                   ItemsSource="{Binding ProjectTreeRoots}"
-                  Background="{StaticResource PanelBrush}" Foreground="{StaticResource TextPrimaryBrush}"
-                  BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                  Background="{StaticResource PanelBrush}"
+                  Foreground="{StaticResource TextPrimaryBrush}"
+                  BorderThickness="0"
+                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                   MouseDoubleClick="ProjectTree_OnMouseDoubleClick">
             <TreeView.Resources>
                 <HierarchicalDataTemplate DataType="{x:Type models:ProjectTreeEntry}"
                                           ItemsSource="{Binding Children}">
-                    <Border Padding="5,3" ToolTip="{Binding FullPath}">
+                    <Border Padding="7,5" CornerRadius="4" ToolTip="{Binding FullPath}">
                         <Grid MinWidth="420">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="23" />
+                                <ColumnDefinition Width="27" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <TextBlock Text="{Binding Glyph}" Foreground="{Binding Color}"
-                                       FontSize="12" VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextPrimaryBrush}"
-                                           FontSize="10" />
+                                       FontSize="13" VerticalAlignment="Center"
+                                       HorizontalAlignment="Center" />
+                            <StackPanel Grid.Column="1" Orientation="Horizontal"
+                                        VerticalAlignment="Center">
+                                <TextBlock Text="{Binding Name}"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           FontSize="9" FontWeight="Medium" />
                                 <TextBlock Text="{Binding Kind}" Foreground="{Binding Color}"
-                                           FontSize="8" Margin="10,1,0,0" />
+                                           FontSize="7" Margin="10,1,0,0" />
                             </StackPanel>
-                            <TextBlock Grid.Column="2" Text="{Binding AccessLabel}"
-                                       Foreground="{StaticResource TextMutedBrush}" FontSize="7"
-                                       VerticalAlignment="Center" Margin="10,0,2,0" />
+                            <Border Grid.Column="2" Background="{StaticResource PanelRaisedBrush}"
+                                    CornerRadius="3" Padding="6,3" Margin="10,0,2,0">
+                                <TextBlock Text="{Binding AccessLabel}"
+                                           Foreground="{StaticResource TextMutedBrush}"
+                                           FontSize="7" VerticalAlignment="Center" />
+                            </Border>
                         </Grid>
                     </Border>
                 </HierarchicalDataTemplate>
@@ -78,6 +108,44 @@
                     <Setter Property="Foreground" Value="{StaticResource TextPrimaryBrush}" />
                     <Setter Property="Padding" Value="2" />
                     <Setter Property="Margin" Value="0,1" />
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                    <Setter Property="Template">
+                        <Setter.Value>
+                            <ControlTemplate TargetType="{x:Type TreeViewItem}">
+                                <StackPanel>
+                                    <Border x:Name="ItemChrome"
+                                            Background="{TemplateBinding Background}"
+                                            CornerRadius="4"
+                                            Padding="{TemplateBinding Padding}">
+                                        <DockPanel>
+                                            <ToggleButton x:Name="Expander" DockPanel.Dock="Left"
+                                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}"
+                                                          ClickMode="Press" Style="{StaticResource TreeExpander}" />
+                                            <ContentPresenter ContentSource="Header"
+                                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" />
+                                        </DockPanel>
+                                    </Border>
+                                    <ItemsPresenter x:Name="ItemsHost" Margin="15,1,0,1" />
+                                </StackPanel>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsSelected" Value="True">
+                                        <Setter TargetName="ItemChrome" Property="Background"
+                                                Value="{StaticResource AccentSoftBrush}" />
+                                    </Trigger>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="ItemChrome" Property="Background"
+                                                Value="{StaticResource PanelHoverBrush}" />
+                                    </Trigger>
+                                    <Trigger Property="IsExpanded" Value="False">
+                                        <Setter TargetName="ItemsHost" Property="Visibility" Value="Collapsed" />
+                                    </Trigger>
+                                    <Trigger Property="HasItems" Value="False">
+                                        <Setter TargetName="Expander" Property="Visibility" Value="Hidden" />
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Setter.Value>
+                    </Setter>
                 </Style>
             </TreeView.Resources>
         </TreeView>

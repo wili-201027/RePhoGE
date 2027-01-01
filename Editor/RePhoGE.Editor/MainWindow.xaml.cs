@@ -111,8 +111,7 @@ public partial class MainWindow : Window
         var closeButton = new Button
         {
             Content = "×",
-            Padding = new Thickness(5, 0, 5, 0),
-            Margin = new Thickness(8, 0, 0, 0),
+            Style = (Style)Application.Current.FindResource("TabCloseButton"),
             Tag = document,
             ToolTip = "Close document"
         };
@@ -155,6 +154,7 @@ public partial class MainWindow : Window
 
         var editor = new TextBox
         {
+            Style = (Style)Application.Current.FindResource("CodeEditorTextBox"),
             AcceptsReturn = true,
             AcceptsTab = true,
             IsReadOnly = document.IsReadOnly,

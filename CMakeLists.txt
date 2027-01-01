@@ -83,6 +83,9 @@ add_executable(Game3DBase
     src/render/VulkanPostFxExecutor.h src/render/VulkanPostFxExecutor.cpp
     src/render/VulkanResourceCatalog.h src/render/VulkanResourceCatalog.cpp
     src/render/VulkanRendererTypes.h
+    src/render/GpuInstanceTable.h src/render/GpuInstanceTable.cpp
+    src/render/GpuInstanceBatcher.h src/render/GpuInstanceBatcher.cpp
+    src/render/RenderMeshTemplateCache.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
@@ -236,6 +239,30 @@ if(BUILD_TESTING)
     add_executable(SpatialCollisionWorldTests tests/SpatialCollisionWorldTests.cpp)
     target_include_directories(SpatialCollisionWorldTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME SpatialCollisionWorldTests COMMAND SpatialCollisionWorldTests)
+
+    add_executable(GpuInstanceTableTests
+        tests/GpuInstanceTableTests.cpp
+        src/render/GpuInstanceTable.cpp
+        src/Systems/PortalSystem.cpp
+    )
+    target_include_directories(GpuInstanceTableTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME GpuInstanceTableTests COMMAND GpuInstanceTableTests)
+
+    add_executable(GpuInstanceBatcherTests
+        tests/GpuInstanceBatcherTests.cpp
+        src/render/GpuInstanceBatcher.cpp
+        src/Systems/PortalSystem.cpp
+    )
+    target_include_directories(GpuInstanceBatcherTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME GpuInstanceBatcherTests COMMAND GpuInstanceBatcherTests)
+
+    add_executable(RenderMeshTemplateCacheTests tests/RenderMeshTemplateCacheTests.cpp)
+    target_include_directories(RenderMeshTemplateCacheTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RenderMeshTemplateCacheTests COMMAND RenderMeshTemplateCacheTests)
+
+    add_executable(GpuInstanceTransformsTests tests/GpuInstanceTransformsTests.cpp)
+    target_include_directories(GpuInstanceTransformsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME GpuInstanceTransformsTests COMMAND GpuInstanceTransformsTests)
 
     add_executable(DynamicVirtualGeometryTests
         tests/DynamicVirtualGeometryTests.cpp
@@ -467,6 +494,33 @@ if(BUILD_TESTING)
         REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"
     )
     add_test(NAME SceneControlsTests COMMAND SceneControlsTests)
+
+    # Scene snapshot and versioned moving-prop API coverage. This deliberately
+    # links the real Scene implementation rather than a test-only mock.
+    add_executable(RenderSnapshotTests
+        tests/RenderSnapshotTests.cpp
+        src/scenes/Scene.cpp
+        src/core/InputSystem.cpp
+        src/physics/RigidBody.cpp
+        src/physics/PhysicsEngine.cpp
+        src/Systems/Chemistry.cpp
+        src/Systems/TFFSELSystem.cpp
+        src/Systems/PortalSystem.cpp
+        src/Systems/GravityConfig.cpp
+    )
+    target_include_directories(RenderSnapshotTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Systems
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
+    )
+    target_link_libraries(RenderSnapshotTests PRIVATE glfw)
+    target_link_libraries(RenderSnapshotTests PRIVATE rephoge_animation_core)
+    target_link_libraries(RenderSnapshotTests PRIVATE rephoge_physicsx_core)
+    target_compile_definitions(RenderSnapshotTests PRIVATE
+        TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
+        REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"
+    )
+    add_test(NAME RenderSnapshotTests COMMAND RenderSnapshotTests)
 
     add_executable(ShadowVisibilityTests tests/ShadowVisibilityTests.cpp)
     target_include_directories(ShadowVisibilityTests PRIVATE

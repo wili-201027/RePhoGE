@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <limits>
 #include <stdexcept>
 #include <GLFW/glfw3.h>
 
@@ -29,6 +31,74 @@ Vec3 axisVector(const std::string& axis) {
     if (axis == "Y") return Vec3(0.0, 1.0, 0.0);
     if (axis == "Z") return Vec3(0.0, 0.0, 1.0);
     return Vec3();
+}
+
+std::uint64_t renderGeometryContentFingerprint(
+    const MovingTestProp& prop) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto addBytes = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    const std::size_t vertexCount = prop.meshVertices.size();
+    const std::size_t indexCount = prop.meshIndices.size();
+    addBytes(&vertexCount, sizeof(vertexCount));
+    addBytes(&indexCount, sizeof(indexCount));
+    for (const Vec3& vertex : prop.meshVertices) {
+        addBytes(&vertex.x, sizeof(vertex.x));
+        addBytes(&vertex.y, sizeof(vertex.y));
+        addBytes(&vertex.z, sizeof(vertex.z));
+    }
+    if (!prop.meshIndices.empty()) {
+        addBytes(prop.meshIndices.data(),
+                 prop.meshIndices.size() * sizeof(prop.meshIndices.front()));
+    }
+    return hash;
+}
+
+std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
+    // Hash only the compact render state. Large vertex/index arrays are
+    // versioned through geometryRevision and immutable geometry snapshots,
+    // avoiding a full mesh scan on every frame.
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto addBytes = [&hash](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        for (std::size_t i = 0; i < size; ++i) {
+            hash ^= bytes[i];
+            hash *= 1099511628211ull;
+        }
+    };
+    const auto add = [&addBytes](const auto& value) {
+        addBytes(&value, sizeof(value));
+    };
+
+    add(prop.primitive);
+    add(prop.orientation.w);
+    add(prop.orientation.x);
+    add(prop.orientation.y);
+    add(prop.orientation.z);
+    add(prop.center.x); add(prop.center.y); add(prop.center.z);
+    add(prop.baseCenter.x); add(prop.baseCenter.y); add(prop.baseCenter.z);
+    add(prop.size.x); add(prop.size.y); add(prop.size.z);
+    add(prop.motionAxis.x); add(prop.motionAxis.y); add(prop.motionAxis.z);
+    add(prop.motionAmplitude);
+    add(prop.motionFrequency);
+    add(prop.motionPhase);
+    add(prop.color[0]); add(prop.color[1]); add(prop.color[2]);
+    add(prop.room);
+    add(prop.geometryRevision);
+    add(prop.surfaceMaterial.roughness);
+    add(prop.surfaceMaterial.metallic);
+    add(prop.surfaceMaterial.ambientOcclusion);
+    add(prop.surfaceMaterial.heightScale);
+    add(prop.surfaceMaterial.opacity);
+    add(prop.surfaceMaterial.transmission);
+    add(prop.surfaceMaterial.alphaMasked);
+    addBytes(prop.material.data(), prop.material.size());
+    return hash;
 }
 
 std::filesystem::path projectContentDirectory() {
@@ -456,8 +526,8 @@ void Scene::rebuildEditorSceneView() {
             prop.geometryRevision = editorWorldRevision_ + 1;
             auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
             geometry->revision = prop.geometryRevision;
-            geometry->vertices = prop.meshVertices;
-            geometry->indices = prop.meshIndices;
+            geometry->vertices = std::move(prop.meshVertices);
+            geometry->indices = std::move(prop.meshIndices);
             prop.geometrySnapshot = std::move(geometry);
         }
         prop.orientation = Quat::fromAxisAngle(
@@ -482,23 +552,200 @@ void Scene::rebuildEditorSceneView() {
     editorWorldRevision_ = revision;
 }
 
+namespace {
+void markVersionedRenderPropDirty(MovingTestProp& prop) {
+    ++prop.instanceRevision;
+    if (prop.instanceRevision == 0) ++prop.instanceRevision;
+    prop.renderStateFingerprint = renderPropFingerprint(prop);
+    prop.hasRenderStateFingerprint = true;
+}
+}
+
+std::uint64_t Scene::addMovingProp(MovingTestProp prop) {
+    if (prop.stableId == 0) {
+        if (nextStablePropId_ == 0 ||
+            nextStablePropId_ == std::numeric_limits<std::uint64_t>::max()) {
+            return 0;
+        }
+        prop.stableId = nextStablePropId_++;
+    } else {
+        if (prop.stableId == std::numeric_limits<std::uint64_t>::max())
+            return 0;
+        for (const MovingTestProp& existing : movingProps_) {
+            if (existing.stableId == prop.stableId) return 0;
+        }
+        nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
+    }
+
+    if (prop.room < 0 || prop.room >= 10) return 0;
+    if (prop.motionAmplitude == 0.0) prop.baseCenter = prop.center;
+
+    // Prefer a supplied immutable payload. Otherwise move the vectors into a
+    // new snapshot rather than retaining two full copies in Scene state.
+    if (prop.geometrySnapshot) {
+        if (prop.geometrySnapshot->revision != prop.geometryRevision)
+            return 0;
+        const auto& vertices = prop.geometrySnapshot->vertices;
+        const auto& indices = prop.geometrySnapshot->indices;
+        if ((!vertices.empty() || !indices.empty()) &&
+            (vertices.size() < 3 || indices.size() < 3 ||
+             indices.size() % 3 != 0)) return 0;
+        for (const std::uint32_t index : indices)
+            if (index >= vertices.size()) return 0;
+        prop.meshVertices.clear();
+        prop.meshIndices.clear();
+    } else if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
+        if (prop.meshVertices.size() < 3 || prop.meshIndices.size() < 3 ||
+            prop.meshIndices.size() % 3 != 0) return 0;
+        for (const std::uint32_t index : prop.meshIndices)
+            if (index >= prop.meshVertices.size()) return 0;
+        if (prop.geometryRevision == 0) prop.geometryRevision = 1;
+        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+        geometry->revision = prop.geometryRevision;
+        geometry->vertices = std::move(prop.meshVertices);
+        geometry->indices = std::move(prop.meshIndices);
+        prop.geometrySnapshot = std::move(geometry);
+    }
+
+    prop.hasLegacyMutableAccess = false;
+    prop.hasGeometryContentFingerprint = false;
+    prop.renderStateFingerprint = renderPropFingerprint(prop);
+    prop.hasRenderStateFingerprint = true;
+    const std::uint64_t stableId = prop.stableId;
+    movingProps_.push_back(std::move(prop));
+    return stableId;
+}
+
+bool Scene::setMovingPropTransform(
+    std::uint64_t stableId, const Vec3& center, const Vec3& size,
+    const Quat& orientation) {
+    if (stableId == 0 ||
+        !std::isfinite(center.x) || !std::isfinite(center.y) ||
+        !std::isfinite(center.z) || !std::isfinite(size.x) ||
+        !std::isfinite(size.y) || !std::isfinite(size.z) ||
+        !std::isfinite(orientation.w) || !std::isfinite(orientation.x) ||
+        !std::isfinite(orientation.y) || !std::isfinite(orientation.z)) {
+        return false;
+    }
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        const Quat normalized = orientation.normalized();
+        if (prop.center.x == center.x && prop.center.y == center.y &&
+            prop.center.z == center.z && prop.size.x == size.x &&
+            prop.size.y == size.y && prop.size.z == size.z &&
+            prop.orientation.w == normalized.w &&
+            prop.orientation.x == normalized.x &&
+            prop.orientation.y == normalized.y &&
+            prop.orientation.z == normalized.z) {
+            return true;
+        }
+        prop.center = center;
+        prop.size = size;
+        prop.orientation = normalized;
+        const double motionOffset = std::sin(
+            simulationTime_ * prop.motionFrequency + prop.motionPhase) *
+            prop.motionAmplitude;
+        prop.baseCenter = Vec3(
+            center.x - prop.motionAxis.x * motionOffset,
+            center.y - prop.motionAxis.y * motionOffset,
+            center.z - prop.motionAxis.z * motionOffset);
+        markVersionedRenderPropDirty(prop);
+        return true;
+    }
+    return false;
+}
+
+bool Scene::setMovingPropAppearance(
+    std::uint64_t stableId, const std::array<float, 3>& color,
+    const SurfaceMaterial& surfaceMaterial, std::string material) {
+    if (stableId == 0 ||
+        !std::isfinite(color[0]) || !std::isfinite(color[1]) ||
+        !std::isfinite(color[2]) ||
+        !std::isfinite(surfaceMaterial.roughness) ||
+        !std::isfinite(surfaceMaterial.metallic) ||
+        !std::isfinite(surfaceMaterial.ambientOcclusion) ||
+        !std::isfinite(surfaceMaterial.heightScale) ||
+        !std::isfinite(surfaceMaterial.opacity) ||
+        !std::isfinite(surfaceMaterial.transmission)) {
+        return false;
+    }
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        const bool changed =
+            prop.color != color ||
+            prop.surfaceMaterial.roughness != surfaceMaterial.roughness ||
+            prop.surfaceMaterial.metallic != surfaceMaterial.metallic ||
+            prop.surfaceMaterial.ambientOcclusion != surfaceMaterial.ambientOcclusion ||
+            prop.surfaceMaterial.heightScale != surfaceMaterial.heightScale ||
+            prop.surfaceMaterial.opacity != surfaceMaterial.opacity ||
+            prop.surfaceMaterial.transmission != surfaceMaterial.transmission ||
+            prop.surfaceMaterial.alphaMasked != surfaceMaterial.alphaMasked ||
+            prop.material != material;
+        if (!changed) return true;
+        prop.color = color;
+        prop.surfaceMaterial = surfaceMaterial;
+        prop.material = std::move(material);
+        markVersionedRenderPropDirty(prop);
+        return true;
+    }
+    return false;
+}
+
+bool Scene::setMovingPropRoom(std::uint64_t stableId, int room) {
+    if (stableId == 0 || room < 0 || room >= 10) return false;
+    for (MovingTestProp& prop : movingProps_) {
+        if (prop.stableId != stableId) continue;
+        if (prop.room != room) {
+            prop.room = room;
+            markVersionedRenderPropDirty(prop);
+        }
+        return true;
+    }
+    return false;
+}
+
 bool Scene::setMovingPropGeometry(
     std::uint64_t stableId,
     std::vector<Vec3> vertices,
     std::vector<std::uint32_t> indices) {
-    if (stableId == 0 || indices.size() % 3 != 0) return false;
+    if (stableId == 0 || vertices.size() < 3 ||
+        indices.size() < 3 || indices.size() % 3 != 0) return false;
     for (std::uint32_t index : indices)
         if (index >= vertices.size()) return false;
     for (MovingTestProp& prop : movingProps_) {
         if (prop.stableId != stableId) continue;
-        prop.meshVertices = std::move(vertices);
-        prop.meshIndices = std::move(indices);
-        ++prop.geometryRevision;
+        if (prop.geometryRevision ==
+            std::numeric_limits<std::uint64_t>::max()) {
+            return false;
+        }
+        // Build the immutable payload before mutating Scene state.
+        // Versioned props move their payload into the snapshot and retain no
+        // duplicate CPU vectors; legacy mutable props keep a writable copy.
+        const std::uint64_t nextGeometryRevision = prop.geometryRevision + 1;
         auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
-        geometry->revision = prop.geometryRevision;
-        geometry->vertices = prop.meshVertices;
-        geometry->indices = prop.meshIndices;
+        geometry->revision = nextGeometryRevision;
+        if (prop.hasLegacyMutableAccess) {
+            geometry->vertices = vertices;
+            geometry->indices = indices;
+        } else {
+            geometry->vertices = std::move(vertices);
+            geometry->indices = std::move(indices);
+        }
+
+        if (prop.hasLegacyMutableAccess) {
+            prop.meshVertices = std::move(vertices);
+            prop.meshIndices = std::move(indices);
+            prop.geometryContentFingerprint =
+                renderGeometryContentFingerprint(prop);
+            prop.hasGeometryContentFingerprint = true;
+        } else {
+            prop.meshVertices.clear();
+            prop.meshIndices.clear();
+            prop.hasGeometryContentFingerprint = false;
+        }
+        prop.geometryRevision = nextGeometryRevision;
         prop.geometrySnapshot = std::move(geometry);
+        markVersionedRenderPropDirty(prop);
         return true;
     }
     return false;
@@ -546,6 +793,27 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.props.reserve(movingProps_.size());
     snapshot.movingObjects.reserve(movingProps_.size());
     for (MovingTestProp& prop : movingProps_) {
+        if (prop.hasLegacyMutableAccess) {
+            const std::uint64_t geometryFingerprint =
+                renderGeometryContentFingerprint(prop);
+            if (!prop.hasGeometryContentFingerprint) {
+                prop.geometryContentFingerprint = geometryFingerprint;
+                prop.hasGeometryContentFingerprint = true;
+            } else if (prop.geometryContentFingerprint != geometryFingerprint) {
+                ++prop.geometryRevision;
+                if (prop.geometryRevision == 0) ++prop.geometryRevision;
+                ++prop.instanceRevision;
+                if (prop.instanceRevision == 0) ++prop.instanceRevision;
+                prop.geometryContentFingerprint = geometryFingerprint;
+                prop.geometrySnapshot.reset();
+                // Geometry revision is also part of the compact render-state
+                // fingerprint. Synchronize it here so one mesh edit advances
+                // instanceRevision exactly once during snapshot publication.
+                prop.renderStateFingerprint = renderPropFingerprint(prop);
+                prop.hasRenderStateFingerprint = true;
+            }
+        }
+
         if (!prop.geometrySnapshot &&
             (!prop.meshVertices.empty() || !prop.meshIndices.empty())) {
             auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
@@ -554,8 +822,22 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
             geometry->indices = prop.meshIndices;
             prop.geometrySnapshot = std::move(geometry);
         }
+        // Mutable accessors are retained for source compatibility. Compare
+        // compact render-state values at snapshot publication so a caller that
+        // kept a mutable reference cannot leave the GPU revision stale.
+        const std::uint64_t fingerprint = renderPropFingerprint(prop);
+        if (!prop.hasRenderStateFingerprint) {
+            prop.renderStateFingerprint = fingerprint;
+            prop.hasRenderStateFingerprint = true;
+        } else if (prop.renderStateFingerprint != fingerprint) {
+            ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            prop.renderStateFingerprint = fingerprint;
+        }
+
         rpge::render::RenderPropSnapshot copy;
         copy.stableId = prop.stableId;
+        copy.instanceRevision = prop.instanceRevision;
         copy.primitive = static_cast<std::uint8_t>(prop.primitive);
         copy.orientation = prop.orientation;
         copy.geometryRevision = prop.geometryRevision;
@@ -678,10 +960,22 @@ void Scene::update(double dt) {
         const double offset = std::sin(
             simulationTime_ * prop.motionFrequency + prop.motionPhase) *
             prop.motionAmplitude;
-        prop.center = Vec3(
+        const Vec3 nextCenter(
             prop.baseCenter.x + prop.motionAxis.x * offset,
             prop.baseCenter.y + prop.motionAxis.y * offset,
             prop.baseCenter.z + prop.motionAxis.z * offset);
+        if (nextCenter.x != prop.center.x ||
+            nextCenter.y != prop.center.y ||
+            nextCenter.z != prop.center.z) {
+            prop.center = nextCenter;
+            ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            // Keep the compact render-state fingerprint synchronized with
+            // engine-driven animation so snapshot publication does not bump
+            // the same transform revision a second time.
+            prop.renderStateFingerprint = renderPropFingerprint(prop);
+            prop.hasRenderStateFingerprint = true;
+        }
     }
     for (MovingTestLight& light : movingLights_) {
         if (light.stableId == 0) light.stableId = nextStableLightId_++;

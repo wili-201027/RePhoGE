@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using RePhoGE.Editor.Models;
 
@@ -18,9 +19,9 @@ public partial class MaterialGraphEditor : UserControl
     private const double SubtitleHeight = 20;
     private const double PinRowHeight = 24;
     private const double PinCenterOffset = HeaderHeight + SubtitleHeight + 4 + PinRowHeight / 2;
-    private static readonly Brush SelectedNodeBrush = new SolidColorBrush(Color.FromRgb(255, 204, 102));
-    private static readonly Brush SelectedWireBrush = new SolidColorBrush(Color.FromRgb(255, 204, 102));
-    private static readonly Brush WireBrush = new SolidColorBrush(Color.FromRgb(129, 154, 190));
+    private static readonly Brush SelectedNodeBrush = new SolidColorBrush(Color.FromRgb(155, 123, 255));
+    private static readonly Brush SelectedWireBrush = new SolidColorBrush(Color.FromRgb(155, 123, 255));
+    private static readonly Brush WireBrush = new SolidColorBrush(Color.FromRgb(89, 215, 232));
 
     public static readonly DependencyProperty MaterialProperty = DependencyProperty.Register(
         nameof(Material),
@@ -193,7 +194,8 @@ public partial class MaterialGraphEditor : UserControl
         {
             Height = HeaderHeight,
             Background = BrushFromHex(descriptor.Color),
-            Padding = new Thickness(8, 0, 6, 0),
+            CornerRadius = new CornerRadius(5, 5, 0, 0),
+            Padding = new Thickness(9, 0, 7, 0),
             Child = new TextBlock
             {
                 Text = descriptor.Title,
@@ -260,7 +262,14 @@ public partial class MaterialGraphEditor : UserControl
             Background = (Brush)FindResource("PanelRaisedBrush"),
             BorderBrush = BrushFromHex(descriptor.Color),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
+            CornerRadius = new CornerRadius(6),
+            Effect = new DropShadowEffect
+            {
+                Color = Color.FromRgb(0, 0, 0),
+                BlurRadius = 12,
+                ShadowDepth = 3,
+                Opacity = 0.26
+            },
             Child = stack,
             Tag = node
         };

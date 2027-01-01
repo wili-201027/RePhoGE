@@ -1,9 +1,12 @@
 #include "render/RenderSnapshot.h"
+#include "scenes/Scene.h"
 
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <memory>
 #include <thread>
+#include <stdexcept>
 
 using namespace rpge::render;
 
@@ -73,25 +76,220 @@ int main() {
     prop.material = "Materials/Test.rephoge.mat";
     dynamicSource.props.push_back(prop);
     RenderSnapshot dynamicCopy = dynamicSource;
-    dynamicSource.props[0].meshVertices[0].x = -100.0;
     dynamicSource.props[0].material = "mutated";
-    assert(dynamicCopy.props[0].meshVertices[0].x == 1.0);
+    assert(dynamicCopy.props[0].meshVertices()[0].x == 1.0);
     assert(dynamicCopy.props[0].material == "Materials/Test.rephoge.mat");
+    // Immutable mesh payloads are intentionally shared between snapshots.
+    assert(dynamicCopy.props[0].geometry == dynamicSource.props[0].geometry);
 
     Scene geometryScene;
+    geometryScene.mutableMovingProps().clear();
     MovingTestProp geometryProp;
     geometryProp.stableId = 9001;
     geometryProp.primitive = DynamicPrimitive::Mesh;
     geometryProp.meshVertices = {Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0)};
     geometryProp.meshIndices = {0,1,2};
     geometryProp.geometryRevision = 1;
-    geometryScene.spawnMovingProp(std::move(geometryProp));
+    MovingTestProp& retainedGeometryProp =
+        geometryScene.spawnMovingProp(std::move(geometryProp));
     const auto firstGeometryFrame = geometryScene.buildRenderSnapshot(100);
     const auto secondGeometryFrame = geometryScene.buildRenderSnapshot(101);
     assert(firstGeometryFrame.props.size() == 1);
     assert(firstGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry == secondGeometryFrame.props[0].geometry);
     assert(firstGeometryFrame.props[0].geometry->revision == 1);
+
+    // A caller may retain the legacy mutable reference. In-place mesh edits
+    // must publish a new immutable geometry lease and preserve old snapshots.
+    retainedGeometryProp.meshVertices[0].x = 0.25;
+    const auto changedGeometryFrame = geometryScene.buildRenderSnapshot(102);
+    assert(changedGeometryFrame.props[0].geometry);
+    assert(changedGeometryFrame.props[0].geometry != firstGeometryFrame.props[0].geometry);
+    assert(changedGeometryFrame.props[0].geometryRevision == 2);
+    assert(changedGeometryFrame.props[0].instanceRevision >
+           firstGeometryFrame.props[0].instanceRevision);
+    assert(changedGeometryFrame.props[0].geometry->vertices[0].x == 0.25);
+    assert(firstGeometryFrame.props[0].geometry->vertices[0].x == 0.0);
+    const auto stableGeometryFrame = geometryScene.buildRenderSnapshot(103);
+    assert(stableGeometryFrame.props[0].geometry ==
+           changedGeometryFrame.props[0].geometry);
+    assert(stableGeometryFrame.props[0].geometryRevision == 2);
+
+    // Revisions also detect edits made through a mutable reference retained
+    // after mutableMovingProps() returned it; publishing an unchanged state
+    // does not spuriously bump the revision.
+    Scene mutableScene;
+    mutableScene.mutableMovingProps().clear();
+    MovingTestProp mutableProp;
+    mutableProp.stableId = 9002;
+    MovingTestProp& retainedProp = mutableScene.spawnMovingProp(
+        std::move(mutableProp));
+    const auto mutableFrame0 = mutableScene.buildRenderSnapshot(110);
+    const std::uint64_t initialRevision =
+        mutableFrame0.props[0].instanceRevision;
+    const auto mutableFrame1 = mutableScene.buildRenderSnapshot(111);
+    assert(mutableFrame1.props[0].instanceRevision == initialRevision);
+
+    retainedProp.color[0] = 0.25f;
+    const auto mutableFrame2 = mutableScene.buildRenderSnapshot(112);
+    assert(mutableFrame2.props[0].instanceRevision > initialRevision);
+    const std::uint64_t colorRevision =
+        mutableFrame2.props[0].instanceRevision;
+
+    retainedProp.surfaceMaterial.roughness = 0.31f;
+    retainedProp.room = 3;
+    const auto mutableFrame3 = mutableScene.buildRenderSnapshot(113);
+    assert(mutableFrame3.props[0].instanceRevision > colorRevision);
+    assert(mutableFrame3.props[0].room == 3);
+    assert(mutableFrame3.props[0].surfaceMaterial.roughness == 0.31f);
+    const auto mutableFrame4 = mutableScene.buildRenderSnapshot(114);
+    assert(mutableFrame4.props[0].instanceRevision ==
+           mutableFrame3.props[0].instanceRevision);
+
+    // Versioned props do not expose mutable references, so stable snapshots
+    // reuse the same revisions without scanning the full mesh payload.
+    Scene versionedScene;
+    versionedScene.mutableMovingProps().clear();
+    MovingTestProp versionedProp;
+    versionedProp.primitive = DynamicPrimitive::Mesh;
+    const std::uint64_t versionedId =
+        versionedScene.addMovingProp(std::move(versionedProp));
+    assert(versionedId != 0);
+
+    MovingTestProp duplicateVersioned;
+    duplicateVersioned.stableId = versionedId;
+    assert(versionedScene.addMovingProp(std::move(duplicateVersioned)) == 0);
+
+    MovingTestProp duplicateLegacy;
+    duplicateLegacy.stableId = versionedId;
+    MovingTestProp& remappedLegacy =
+        versionedScene.spawnMovingProp(std::move(duplicateLegacy));
+    assert(remappedLegacy.stableId != versionedId);
+    assert(remappedLegacy.stableId != 0);
+
+    const auto versionedFrame0 = versionedScene.buildRenderSnapshot(120);
+    const auto versionedFrame1 = versionedScene.buildRenderSnapshot(121);
+    const auto findPropByStableId = [](const RenderSnapshot& frame,
+                                       std::uint64_t stableId)
+        -> const RenderPropSnapshot& {
+        for (const RenderPropSnapshot& prop : frame.props) {
+            if (prop.stableId == stableId) return prop;
+        }
+        throw std::logic_error("Expected stable ID is missing from render snapshot");
+    };
+    // The rejected versioned duplicate is not inserted, while the legacy
+    // API remaps its duplicate ID and therefore contributes a second prop.
+    assert(versionedFrame0.props.size() == 2);
+    assert(versionedFrame1.props.size() == 2);
+    assert(findPropByStableId(versionedFrame0, remappedLegacy.stableId).stableId ==
+           remappedLegacy.stableId);
+    assert(findPropByStableId(versionedFrame1, versionedId).instanceRevision ==
+           findPropByStableId(versionedFrame0, versionedId).instanceRevision);
+
+    const std::uint64_t initialVersionedRevision =
+        findPropByStableId(versionedFrame1, versionedId).instanceRevision;
+    assert(versionedScene.setMovingPropTransform(
+        versionedId, Vec3(1.0,2.0,3.0), Vec3(2.0,2.0,2.0),
+        Quat::fromAxisAngle(Vec3(0,1,0),0.25)));
+    const auto versionedTransformFrame =
+        versionedScene.buildRenderSnapshot(122);
+    assert(findPropByStableId(versionedTransformFrame, versionedId).instanceRevision ==
+           initialVersionedRevision + 1);
+    assert(versionedScene.setMovingPropTransform(
+        versionedId, Vec3(1.0,2.0,3.0), Vec3(2.0,2.0,2.0),
+        Quat::fromAxisAngle(Vec3(0,1,0),0.25)));
+    const auto versionedTransformStable =
+        versionedScene.buildRenderSnapshot(123);
+    assert(findPropByStableId(versionedTransformStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedTransformFrame, versionedId).instanceRevision);
+
+    SurfaceMaterial versionedMaterial;
+    versionedMaterial.roughness = 0.42f;
+    const std::array<float,3> versionedColor{0.2f,0.4f,0.6f};
+    assert(versionedScene.setMovingPropAppearance(
+        versionedId,versionedColor,versionedMaterial,"Materials/Versioned.mat"));
+    const auto versionedAppearanceFrame =
+        versionedScene.buildRenderSnapshot(124);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedTransformStable, versionedId).instanceRevision + 1);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).color[1] == 0.4f);
+    assert(findPropByStableId(versionedAppearanceFrame, versionedId).surfaceMaterial.roughness == 0.42f);
+    const auto versionedAppearanceStable =
+        versionedScene.buildRenderSnapshot(125);
+    assert(findPropByStableId(versionedAppearanceStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedAppearanceFrame, versionedId).instanceRevision);
+
+    assert(versionedScene.setMovingPropRoom(versionedId,4));
+    const auto versionedRoomFrame=versionedScene.buildRenderSnapshot(126);
+    assert(findPropByStableId(versionedRoomFrame, versionedId).room==4);
+    assert(findPropByStableId(versionedRoomFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedAppearanceStable, versionedId).instanceRevision + 1);
+    assert(versionedScene.setMovingPropRoom(versionedId,4));
+    const auto versionedRoomStable=versionedScene.buildRenderSnapshot(127);
+    assert(findPropByStableId(versionedRoomStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedRoomFrame, versionedId).instanceRevision);
+
+    const std::vector<Vec3> versionedVertices{
+        Vec3(0,0,0),Vec3(1,0,0),Vec3(0,1,0)};
+    const std::vector<std::uint32_t> versionedIndices{0,1,2};
+    assert(versionedScene.setMovingPropGeometry(
+        versionedId,versionedVertices,versionedIndices));
+    const auto versionedGeometryFrame=versionedScene.buildRenderSnapshot(128);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).geometry);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).geometryRevision==1);
+    assert(findPropByStableId(versionedGeometryFrame, versionedId).instanceRevision ==
+           findPropByStableId(versionedRoomStable, versionedId).instanceRevision + 1);
+    const auto versionedGeometryStable=versionedScene.buildRenderSnapshot(129);
+    assert(findPropByStableId(versionedGeometryStable, versionedId).geometry ==
+           findPropByStableId(versionedGeometryFrame, versionedId).geometry);
+    assert(findPropByStableId(versionedGeometryStable, versionedId).instanceRevision ==
+           findPropByStableId(versionedGeometryFrame, versionedId).instanceRevision);
+    assert(!versionedScene.setMovingPropGeometry(
+        versionedId,versionedVertices,{0,1,99}));
+    assert(versionedScene.addMovingProp(MovingTestProp{}) != 0);
+    assert(!versionedScene.setMovingPropTransform(
+        999999,Vec3(),Vec3(1,1,1),Quat::identity()));
+
+    // Engine-driven animation increments the transform revision once per
+    // simulation change, and snapshot publication must not increment it again.
+    Scene animatedVersionedScene;
+    animatedVersionedScene.mutableMovingProps().clear();
+    MovingTestProp animatedProp;
+    animatedProp.baseCenter = animatedProp.center = Vec3(0.0,0.0,0.0);
+    animatedProp.motionAxis = Vec3(1.0,0.0,0.0);
+    animatedProp.motionAmplitude = 1.0;
+    animatedProp.motionFrequency = 1.0;
+    const std::uint64_t animatedId =
+        animatedVersionedScene.addMovingProp(std::move(animatedProp));
+    assert(animatedId != 0);
+    const auto animatedInitial =
+        animatedVersionedScene.buildRenderSnapshot(130);
+    animatedVersionedScene.update(0.25);
+    const auto animatedFirst =
+        animatedVersionedScene.buildRenderSnapshot(131);
+    assert(animatedFirst.props[0].center.x > animatedInitial.props[0].center.x);
+    assert(animatedFirst.props[0].instanceRevision ==
+           animatedInitial.props[0].instanceRevision + 1);
+    const auto animatedStable =
+        animatedVersionedScene.buildRenderSnapshot(132);
+    assert(animatedStable.props[0].instanceRevision ==
+           animatedFirst.props[0].instanceRevision);
+
+    // Updating a versioned transform on an animated object moves the base
+    // position but preserves its current sinusoidal offset on the next tick.
+    const double currentAnimatedX = animatedStable.props[0].center.x;
+    assert(animatedVersionedScene.setMovingPropTransform(
+        animatedId, Vec3(5.0,0.0,0.0), Vec3(1.0,1.0,1.0),
+        Quat::identity()));
+    const auto afterAnimatedSetter =
+        animatedVersionedScene.buildRenderSnapshot(133);
+    assert(afterAnimatedSetter.props[0].center.x == 5.0);
+    animatedVersionedScene.update(0.0);
+    const auto afterZeroTick =
+        animatedVersionedScene.buildRenderSnapshot(134);
+    assert(std::abs(afterZeroTick.props[0].center.x -
+                    afterAnimatedSetter.props[0].center.x) < 1e-9);
+    assert(currentAnimatedX > 0.0);
     // Snapshot copies share leases, so a resource cannot be evicted until
     // the final in-flight snapshot copy has been released.
     RenderResourceManager snapshotResources(64, 0);

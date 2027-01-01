@@ -1,4 +1,7 @@
 #define GLFW_INCLUDE_VULKAN
+#include "render/GpuInstanceTable.h"
+#include "render/GpuInstanceBatcher.h"
+#include "render/RenderMeshTemplateCache.h"
 #include <GLFW/glfw3.h>
 #include <vulkan/vulkan.h>
 
@@ -35,6 +38,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -1337,6 +1341,52 @@ struct SurfaceVertexKeyHash {
     }
 };
 
+std::uint64_t dynamicSelectionFingerprint(
+    const std::vector<std::uint32_t>& selectedIndices) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto add = [&hash](std::uint32_t value) {
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            hash ^= static_cast<std::uint8_t>(value >> (byte * 8));
+            hash *= 1099511628211ull;
+        }
+    };
+    add(static_cast<std::uint32_t>(selectedIndices.size()));
+    for (const std::uint32_t index : selectedIndices) add(index);
+    return hash == 0 ? 1 : hash;
+}
+
+struct DynamicGpuMeshKey {
+    std::uintptr_t geometryIdentity = 0;
+    std::uint64_t geometryRevision = 0;
+    std::uint64_t detailRevision = 0;
+
+    friend bool operator==(const DynamicGpuMeshKey& a,
+                           const DynamicGpuMeshKey& b) noexcept {
+        return a.geometryIdentity == b.geometryIdentity &&
+               a.geometryRevision == b.geometryRevision &&
+               a.detailRevision == b.detailRevision;
+    }
+};
+
+struct DynamicGpuMeshKeyHash {
+    std::size_t operator()(const DynamicGpuMeshKey& key) const noexcept {
+        std::uint64_t hash = 0xD1A6C0DE9B137A51ull;
+        const auto mix = [&hash](std::uint64_t value) {
+            value ^= value >> 30;
+            value *= 0xBF58476D1CE4E5B9ull;
+            value ^= value >> 27;
+            value *= 0x94D049BB133111EBull;
+            value ^= value >> 31;
+            hash ^= value + 0x9E3779B97F4A7C15ull +
+                (hash << 6) + (hash >> 2);
+        };
+        mix(static_cast<std::uint64_t>(key.geometryIdentity));
+        mix(key.geometryRevision);
+        mix(key.detailRevision);
+        return static_cast<std::size_t>(hash);
+    }
+};
+
 struct SurfaceLightingState {
     TFFSELSystem system;
     LightingContext context;
@@ -1787,106 +1837,263 @@ void setPositionDelta(
     }
 }
 
-std::vector<Vertex> buildDynamicSceneMesh(
+struct DynamicSceneBuckets {
+    std::array<std::vector<const rpge::render::RenderPropSnapshot*>, MAX_RENDER_ROOMS>
+        opaqueProps;
+    std::array<std::vector<const rpge::render::RenderPropSnapshot*>, MAX_RENDER_ROOMS>
+        translucentProps;
+    std::array<std::vector<const rpge::render::RenderMovingLightSnapshot*>, MAX_RENDER_ROOMS>
+        movingLights;
+    std::array<std::vector<const lighting::LightRenderData*>, MAX_RENDER_ROOMS>
+        emissiveEnvironmentLights;
+    std::array<std::vector<const TFFSELDirectLight*>, MAX_RENDER_ROOMS>
+        emissiveStaticLights;
+
+    void clear() noexcept {
+        for (auto& room : opaqueProps) room.clear();
+        for (auto& room : translucentProps) room.clear();
+        for (auto& room : movingLights) room.clear();
+        for (auto& room : emissiveEnvironmentLights) room.clear();
+        for (auto& room : emissiveStaticLights) room.clear();
+    }
+};
+
+void buildDynamicSceneBuckets(
     const rpge::render::RenderSnapshot& snapshot,
+    const SurfaceLightingState& lighting,
+    DynamicSceneBuckets& buckets) {
+    for (auto& room : buckets.opaqueProps) room.clear();
+    for (auto& room : buckets.translucentProps) room.clear();
+    for (auto& room : buckets.movingLights) room.clear();
+    for (auto& room : buckets.emissiveEnvironmentLights) room.clear();
+    for (auto& room : buckets.emissiveStaticLights) room.clear();
+    for (const auto& prop : snapshot.props) {
+        if (prop.room < 0 ||
+            prop.room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        const bool translucent = prop.surfaceMaterial.opacity < 0.999f ||
+            prop.surfaceMaterial.transmission > 0.0f;
+        (translucent ? buckets.translucentProps[prop.room]
+                     : buckets.opaqueProps[prop.room]).push_back(&prop);
+    }
+
+    for (const auto& light : snapshot.movingLightData) {
+        if (light.room < 0 ||
+            light.room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.movingLights[light.room].push_back(&light);
+    }
+
+    for (const auto& light : snapshot.environmentLights) {
+        if (light.type == lighting::LightType::Sun) continue;
+        const int room = roomForPosition(light.position);
+        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.emissiveEnvironmentLights[room].push_back(&light);
+    }
+
+    for (const auto& light : lighting.staticLights) {
+        if (light.portalIndex != -1) continue;
+        const int room = roomForPosition(light.position);
+        if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
+        buckets.emissiveStaticLights[room].push_back(&light);
+    }
+}
+
+std::vector<Vertex> buildDynamicSceneMesh(
+    const DynamicSceneBuckets& buckets,
     const SurfaceLightingState& lighting,
     int room,
     bool translucent,
     const ObjectMotionHistory& motion,
     DynamicVirtualGeometry& dynamicGeometry,
+    rpge::render::RenderMeshTemplateCache& meshTemplateCache,
     const vgeo::View& dynamicView,
-    std::uint32_t dynamicTriangleBudget) {
+    std::uint32_t dynamicTriangleBudget,
+    const std::unordered_set<std::uint64_t>& instancedDynamicMeshIds) {
     std::vector<Vertex> vertices;
     MeshBuilder builder;
+    if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS))
+        return vertices;
     if (!translucent) {
-        for (const lighting::LightRenderData& light :
-             snapshot.environmentLights) {
-            if (light.type == lighting::LightType::Sun) continue;
-            if (roomForPosition(light.position) != room) continue;
+        for (const lighting::LightRenderData* light :
+             buckets.emissiveEnvironmentLights[room]) {
             const std::array<float, 3> color = {
-                static_cast<float>(light.color.x),
-                static_cast<float>(light.color.y),
-                static_cast<float>(light.color.z)
+                static_cast<float>(light->color.x),
+                static_cast<float>(light->color.y),
+                static_cast<float>(light->color.z)
             };
             builder.box(
-                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+                vertices, light->position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
-        for (const TFFSELDirectLight& light : lighting.staticLights) {
-            if (light.portalIndex != -1) continue;
-            if (roomForPosition(light.position) != room) continue;
+        for (const TFFSELDirectLight* light :
+             buckets.emissiveStaticLights[room]) {
             const std::array<float, 3> color = {
-                static_cast<float>(light.color.x),
-                static_cast<float>(light.color.y),
-                static_cast<float>(light.color.z)
+                static_cast<float>(light->color.x),
+                static_cast<float>(light->color.y),
+                static_cast<float>(light->color.z)
             };
             builder.box(
-                vertices, light.position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
+                vertices, light->position, Vec3(0.18, 0.18, 0.18), color, 1.0f);
         }
     }
-    const std::vector<rpge::render::RenderPropSnapshot>& movingProps = snapshot.props;
-    for (std::size_t propIndex = 0; propIndex < movingProps.size();
-         ++propIndex) {
-        const rpge::render::RenderPropSnapshot& prop = movingProps[propIndex];
-        if (prop.room != room) continue;
-        const bool propIsTranslucent =
-            prop.surfaceMaterial.opacity < 0.999f ||
-            prop.surfaceMaterial.transmission > 0.0f;
-        if (propIsTranslucent != translucent) continue;
+    const auto& movingProps = translucent
+        ? buckets.translucentProps[room]
+        : buckets.opaqueProps[room];
+    for (const rpge::render::RenderPropSnapshot* propPointer : movingProps) {
+        const rpge::render::RenderPropSnapshot& prop = *propPointer;
+        // Opaque built-in primitives are emitted by the indexed instancing path.
+        // Keep translucent primitives here to preserve the existing sorted blend path.
+        if (!translucent && prop.primitive <=
+                static_cast<std::uint8_t>(DynamicPrimitive::Cone)) {
+            continue;
+        }
+        if (!translucent &&
+            prop.primitive == static_cast<std::uint8_t>(DynamicPrimitive::Mesh) &&
+            instancedDynamicMeshIds.find(prop.stableId) !=
+                instancedDynamicMeshIds.end()) {
+            continue;
+        }
         const std::size_t firstVertex = vertices.size();
-        const auto transformLocal = [&prop](const Vec3& local) {
-            const Vec3 scaled(local.x * prop.size.x, local.y * prop.size.y,
-                              local.z * prop.size.z);
-            const Vec3 rotated = prop.orientation.rotate(scaled);
-            return Vec3(prop.center.x + rotated.x,
-                        prop.center.y + rotated.y,
-                        prop.center.z + rotated.z);
-        };
-        switch (static_cast<DynamicPrimitive>(prop.primitive)) {
-        case DynamicPrimitive::Box:
-            builder.orientedBox(vertices, prop.center, prop.size,
-                                prop.orientation, prop.color);
-            break;
-        case DynamicPrimitive::Sphere: {
-            const double radius = 0.5 * std::max({
-                std::abs(prop.size.x), std::abs(prop.size.y), std::abs(prop.size.z)});
-            builder.sphere(vertices, prop.center, radius, prop.color, 20, 12);
-            break;
-        }
-        case DynamicPrimitive::Cylinder:
-            builder.cylinder(vertices, prop.center,
-                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
-                std::abs(prop.size.y), prop.color, 20);
-            break;
-        case DynamicPrimitive::Cone:
-            builder.cone(vertices, prop.center,
-                0.5 * std::max(std::abs(prop.size.x), std::abs(prop.size.z)),
-                std::abs(prop.size.y), prop.color, 20);
-            break;
-        case DynamicPrimitive::Triangle: {
-            if (prop.meshVertices().size() >= 3) {
-                builder.triangle(vertices, transformLocal(prop.meshVertices()[0]),
-                    transformLocal(prop.meshVertices()[1]),
-                    transformLocal(prop.meshVertices()[2]), prop.color);
-            } else {
-                const Vec3 a = transformLocal(Vec3(-0.5, -0.5, 0.0));
-                const Vec3 b = transformLocal(Vec3( 0.5, -0.5, 0.0));
-                const Vec3 d = transformLocal(Vec3( 0.0,  0.5, 0.0));
-                builder.triangle(vertices, a, b, d, prop.color);
+        const DynamicPrimitive primitive =
+            static_cast<DynamicPrimitive>(prop.primitive);
+        const auto appendLocalTemplate = [&](const rpge::render::RenderMeshTemplateKey& key,
+                                              const Vec3& effectiveScale,
+                                              bool rotate) {
+            const std::shared_ptr<const rpge::render::RenderMeshTemplateCache::VertexArray>
+                meshTemplate = meshTemplateCache.getOrCreate(key,
+                    [&](std::vector<Vertex>& localVertices) {
+                        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+                        switch (primitive) {
+                        case DynamicPrimitive::Box:
+                            builder.orientedBox(
+                                localVertices, Vec3(), Vec3(1.0, 1.0, 1.0),
+                                Quat::identity(), white);
+                            break;
+                        case DynamicPrimitive::Sphere:
+                            builder.sphere(localVertices, Vec3(), 0.5, white, 20, 12);
+                            break;
+                        case DynamicPrimitive::Cylinder:
+                            builder.cylinder(localVertices, Vec3(), 0.5, 1.0, white, 20);
+                            break;
+                        case DynamicPrimitive::Cone:
+                            builder.cone(localVertices, Vec3(), 0.5, 1.0, white, 20);
+                            break;
+                        case DynamicPrimitive::Triangle:
+                            if (prop.meshVertices().size() >= 3) {
+                                builder.triangle(localVertices,
+                                    prop.meshVertices()[0],
+                                    prop.meshVertices()[1],
+                                    prop.meshVertices()[2], white);
+                            } else {
+                                builder.triangle(localVertices,
+                                    Vec3(-0.5, -0.5, 0.0),
+                                    Vec3( 0.5, -0.5, 0.0),
+                                    Vec3( 0.0,  0.5, 0.0), white);
+                            }
+                            break;
+                        case DynamicPrimitive::Polygon:
+                            builder.polygon(
+                                localVertices, prop.meshVertices(), white);
+                            break;
+                        default:
+                            break;
+                        }
+                    }, prop.geometry);
+
+            const Quat rotation = rotate
+                ? prop.orientation.normalized()
+                : Quat::identity();
+            const auto normalizeVector = [](const Vec3& v) {
+                const double lengthSquared =
+                    v.x * v.x + v.y * v.y + v.z * v.z;
+                if (lengthSquared <= 1e-20) return Vec3(0.0, 1.0, 0.0);
+                const double invLength = 1.0 / std::sqrt(lengthSquared);
+                return Vec3(v.x * invLength, v.y * invLength, v.z * invLength);
+            };
+
+            for (const Vertex& source : *meshTemplate) {
+                Vertex target = source;
+                const Vec3 localPosition(
+                    source.position[0] * effectiveScale.x,
+                    source.position[1] * effectiveScale.y,
+                    source.position[2] * effectiveScale.z);
+                const Vec3 worldOffset = rotation.rotate(localPosition);
+                target.position[0] = static_cast<float>(prop.center.x + worldOffset.x);
+                target.position[1] = static_cast<float>(prop.center.y + worldOffset.y);
+                target.position[2] = static_cast<float>(prop.center.z + worldOffset.z);
+
+                // Inverse-transpose normal transform for non-uniform scale.
+                const Vec3 localNormal(
+                    std::abs(effectiveScale.x) > 1e-12
+                        ? source.normal[0] / effectiveScale.x : 0.0,
+                    std::abs(effectiveScale.y) > 1e-12
+                        ? source.normal[1] / effectiveScale.y : 0.0,
+                    std::abs(effectiveScale.z) > 1e-12
+                        ? source.normal[2] / effectiveScale.z : 0.0);
+                const Vec3 worldNormal = normalizeVector(rotation.rotate(localNormal));
+                target.normal[0] = static_cast<float>(worldNormal.x);
+                target.normal[1] = static_cast<float>(worldNormal.y);
+                target.normal[2] = static_cast<float>(worldNormal.z);
+
+                target.color[0] *= prop.color[0];
+                target.color[1] *= prop.color[1];
+                target.color[2] *= prop.color[2];
+
+                const Vec3 localTextureOrigin(
+                    source.textureOrigin[0] * effectiveScale.x,
+                    source.textureOrigin[1] * effectiveScale.y,
+                    source.textureOrigin[2] * effectiveScale.z);
+                const Vec3 worldTextureOffset = rotation.rotate(localTextureOrigin);
+                target.textureOrigin[0] = static_cast<float>(
+                    prop.center.x + worldTextureOffset.x);
+                target.textureOrigin[1] = static_cast<float>(
+                    prop.center.y + worldTextureOffset.y);
+                target.textureOrigin[2] = static_cast<float>(
+                    prop.center.z + worldTextureOffset.z);
+                vertices.push_back(target);
             }
-            break;
-        }
+        };
+
+        switch (primitive) {
+        case DynamicPrimitive::Box:
+        case DynamicPrimitive::Sphere:
+        case DynamicPrimitive::Cylinder:
+        case DynamicPrimitive::Cone:
+        case DynamicPrimitive::Triangle:
         case DynamicPrimitive::Polygon: {
-            std::vector<Vec3> points;
-            points.reserve(prop.meshVertices().size());
-            for (const Vec3& vertex : prop.meshVertices())
-                points.push_back(transformLocal(vertex));
-            builder.polygon(vertices, points, prop.color);
+            rpge::render::RenderMeshTemplateKey key;
+            key.primitive = prop.primitive;
+            Vec3 effectiveScale = prop.size;
+            bool rotate = true;
+
+            if (primitive == DynamicPrimitive::Sphere) {
+                // Keep the existing uniform sphere radius and orientation behavior.
+                const double diameter = std::max({
+                    std::abs(prop.size.x), std::abs(prop.size.y),
+                    std::abs(prop.size.z)});
+                effectiveScale = Vec3(diameter, diameter, diameter);
+                rotate = false;
+            } else if (primitive == DynamicPrimitive::Cylinder ||
+                       primitive == DynamicPrimitive::Cone) {
+                const double radial = std::max(
+                    std::abs(prop.size.x), std::abs(prop.size.z));
+                effectiveScale = Vec3(radial, std::abs(prop.size.y), radial);
+                rotate = false;
+            } else if ((primitive == DynamicPrimitive::Triangle ||
+                        primitive == DynamicPrimitive::Polygon) &&
+                       (prop.geometry || !prop.meshVertices().empty())) {
+                key.geometryRevision = prop.geometryRevision;
+                key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                    prop.geometry.get());
+                if (!prop.geometry) key.stableId = prop.stableId;
+            }
+            appendLocalTemplate(key, effectiveScale, rotate);
             break;
         }
         case DynamicPrimitive::Mesh: {
             bool usedVirtualGeometry = false;
-            if (prop.stableId != 0 && prop.meshVertices().size() >= 3 &&
-                prop.meshIndices().size() >= 3 && prop.meshIndices().size() % 3 == 0) {
+            if (prop.stableId != 0 && prop.geometry &&
+                prop.meshVertices().size() >= 3 &&
+                prop.meshIndices().size() >= 3 &&
+                prop.meshIndices().size() % 3 == 0) {
                 DynamicMeshSource source;
                 source.stableId = prop.stableId;
                 source.geometryRevision = prop.geometryRevision;
@@ -1902,6 +2109,10 @@ std::vector<Vertex> buildDynamicSceneMesh(
                         source, dynamicView, dynamicTriangleBudget, selection) &&
                     dynamicGeometry.expandWorld(
                         source, selection, worldPositions, selectedIndices)) {
+                    // VirtualMesh may introduce simplified vertices that do
+                    // not exist in the source snapshot. Keep its selected LOD
+                    // expansion path authoritative rather than remapping those
+                    // indices into the original mesh template.
                     for (std::size_t i = 0; i + 2 < selectedIndices.size(); i += 3) {
                         builder.triangle(
                             vertices,
@@ -1913,12 +2124,55 @@ std::vector<Vertex> buildDynamicSceneMesh(
                     usedVirtualGeometry = !selectedIndices.empty();
                 }
             }
+
             if (!usedVirtualGeometry) {
-                std::vector<Vec3> points;
-                points.reserve(prop.meshVertices().size());
-                for (const Vec3& vertex : prop.meshVertices())
-                    points.push_back(transformLocal(vertex));
-                builder.indexedMesh(vertices, points, prop.meshIndices(), prop.color);
+                rpge::render::RenderMeshTemplateKey key;
+                key.primitive = prop.primitive;
+                key.geometryRevision = prop.geometryRevision;
+                key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                    prop.geometry.get());
+                if (!prop.geometry) key.stableId = prop.stableId;
+                const auto localTemplate = meshTemplateCache.getOrCreate(
+                    key, [&](std::vector<Vertex>& localVertices) {
+                        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+                        builder.indexedMesh(
+                            localVertices, prop.meshVertices(),
+                            prop.meshIndices(), white);
+                    }, prop.geometry);
+                const Quat rotation = prop.orientation.normalized();
+                const auto normalizeVector = [](const Vec3& v) {
+                    const double lengthSquared =
+                        v.x * v.x + v.y * v.y + v.z * v.z;
+                    if (lengthSquared <= 1e-20) return Vec3(0.0, 1.0, 0.0);
+                    const double invLength = 1.0 / std::sqrt(lengthSquared);
+                    return Vec3(v.x * invLength, v.y * invLength, v.z * invLength);
+                };
+                for (const Vertex& sourceVertex : *localTemplate) {
+                    Vertex target = sourceVertex;
+                    const Vec3 localPosition(
+                        sourceVertex.position[0] * prop.size.x,
+                        sourceVertex.position[1] * prop.size.y,
+                        sourceVertex.position[2] * prop.size.z);
+                    const Vec3 worldOffset = rotation.rotate(localPosition);
+                    target.position[0] = static_cast<float>(prop.center.x + worldOffset.x);
+                    target.position[1] = static_cast<float>(prop.center.y + worldOffset.y);
+                    target.position[2] = static_cast<float>(prop.center.z + worldOffset.z);
+                    const Vec3 localNormal(
+                        std::abs(prop.size.x) > 1e-12
+                            ? sourceVertex.normal[0] / prop.size.x : 0.0,
+                        std::abs(prop.size.y) > 1e-12
+                            ? sourceVertex.normal[1] / prop.size.y : 0.0,
+                        std::abs(prop.size.z) > 1e-12
+                            ? sourceVertex.normal[2] / prop.size.z : 0.0);
+                    const Vec3 worldNormal = normalizeVector(rotation.rotate(localNormal));
+                    target.normal[0] = static_cast<float>(worldNormal.x);
+                    target.normal[1] = static_cast<float>(worldNormal.y);
+                    target.normal[2] = static_cast<float>(worldNormal.z);
+                    target.color[0] *= prop.color[0];
+                    target.color[1] *= prop.color[1];
+                    target.color[2] *= prop.color[2];
+                    vertices.push_back(target);
+                }
             }
             break;
         }
@@ -1951,12 +2205,9 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
     }
     if (!translucent) {
-        const std::vector<rpge::render::RenderMovingLightSnapshot>& movingLights =
-            snapshot.movingLightData;
-        for (std::size_t lightIndex = 0; lightIndex < movingLights.size();
-             ++lightIndex) {
-            const rpge::render::RenderMovingLightSnapshot& light = movingLights[lightIndex];
-            if (light.room != room) continue;
+        for (const rpge::render::RenderMovingLightSnapshot* lightPointer :
+             buckets.movingLights[room]) {
+            const rpge::render::RenderMovingLightSnapshot& light = *lightPointer;
             const std::array<float, 3> color = {
                 static_cast<float>(light.color.x),
                 static_cast<float>(light.color.y),
@@ -2021,7 +2272,9 @@ struct VulkanRenderer::Impl {
         VkBuffer handle = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkDeviceSize size = 0;
+        VkDeviceSize allocationSize = 0;
         std::uint32_t vertexCount = 0;
+        void* mapped = nullptr;
         rpge::render::ResourceHandle catalogResource;
     };
 
@@ -2157,6 +2410,44 @@ struct VulkanRenderer::Impl {
     std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lightingDescriptorSets = {};
     std::array<Buffer, MAX_FRAMES_IN_FLIGHT> renderInstanceBuffers = {};
     std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
+    std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedRevision = {};
+    std::array<std::size_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedCount = {};
+    std::array<std::vector<std::uint64_t>, MAX_FRAMES_IN_FLIGHT>
+        renderInstanceUploadedStableIds;
+    std::array<std::vector<std::uint64_t>, MAX_FRAMES_IN_FLIGHT>
+        renderInstanceUploadedSourceRevisions;
+    std::array<rpge::render::GpuInstanceBatcher::Frame, MAX_FRAMES_IN_FLIGHT>
+        gpuInstanceFrames;
+    rpge::render::GpuInstanceBatcher gpuInstanceBatcher;
+    rpge::render::InstanceTransformHistory gpuInstancedTransformHistory;
+    rpge::render::GpuInstanceBatchStats gpuInstanceBatchStats{};
+    std::uint64_t gpuInstanceUploadBytes = 0;
+    std::array<Buffer, 4> builtinInstancedVertexBuffers{};
+    std::array<Buffer, 4> builtinInstancedIndexBuffers{};
+    std::array<std::uint32_t, 4> builtinInstancedIndexCounts{};
+
+    struct DynamicGpuMeshEntry {
+        Buffer vertices;
+        Buffer indices;
+        std::uint32_t indexCount = 0;
+        std::size_t residentBytes = 0;
+        std::uint64_t lastUsedSerial = 0;
+        std::uint64_t preparedFrame = 0;
+        std::shared_ptr<const rpge::render::RenderGeometrySnapshot> geometryLease;
+        std::vector<std::uint32_t> selectedClusters;
+    };
+    std::unordered_map<DynamicGpuMeshKey, DynamicGpuMeshEntry,
+                       DynamicGpuMeshKeyHash> dynamicGpuMeshCache;
+    std::unordered_map<std::uint64_t, std::uint64_t>
+        preparedDynamicMeshSelectionRevisions;
+    std::unordered_set<std::uint64_t> gpuInstancedDynamicMeshIds;
+    std::size_t dynamicGpuMeshCacheBytes = 0;
+    std::size_t dynamicGpuMeshCacheBudgetBytes = 256u * 1024u * 1024u;
+    std::uint64_t dynamicGpuMeshCacheHits = 0;
+    std::uint64_t dynamicGpuMeshCacheMisses = 0;
+    std::uint64_t dynamicGpuMeshCacheEvictions = 0;
+    std::uint64_t nextDynamicGpuMeshAllocationId = 1;
+
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
@@ -2268,6 +2559,9 @@ struct VulkanRenderer::Impl {
     bool hasPreviousCamera = false;
     ObjectMotionHistory objectMotion;   // posiciones del fotograma anterior
     DynamicVirtualGeometry dynamicGeometry;
+    rpge::render::RenderMeshTemplateCache meshTemplateCache{
+        32u * 1024u * 1024u};
+    DynamicSceneBuckets dynamicSceneBuckets;
     PortalSystem previousPortals;       // pose de los portales en el fotograma anterior
     bool hasPreviousPortals = false;
     float previousCameraCompensationX = 0.0f;
@@ -2379,6 +2673,14 @@ struct VulkanRenderer::Impl {
             vkDeviceWaitIdle(device);
             completedGpuSerial = std::max(
                 completedGpuSerial, lastSubmittedGpuSerial);
+            for (auto& item : dynamicGpuMeshCache) {
+                destroyBuffer(item.second.vertices);
+                destroyBuffer(item.second.indices);
+            }
+            dynamicGpuMeshCache.clear();
+            dynamicGpuMeshCacheBytes = 0;
+            preparedDynamicMeshSelectionRevisions.clear();
+            gpuInstancedDynamicMeshIds.clear();
             for (FrameSync& frame : frames) {
                 if (frame.imageAvailable != VK_NULL_HANDLE) {
                     vkDestroySemaphore(device, frame.imageAvailable, nullptr);
@@ -2428,6 +2730,10 @@ struct VulkanRenderer::Impl {
             destroyBuffer(portalBuffer);
             destroyBuffer(mirrorBuffer);
             destroyBuffer(glassBuffer);
+            for (Buffer& buffer : builtinInstancedVertexBuffers)
+                destroyBuffer(buffer);
+            for (Buffer& buffer : builtinInstancedIndexBuffers)
+                destroyBuffer(buffer);
             if (lightingDescriptorPool != VK_NULL_HANDLE) {
                 vkDestroyDescriptorPool(device, lightingDescriptorPool, nullptr);
                 lightingDescriptorPool = VK_NULL_HANDLE;
@@ -4348,47 +4654,124 @@ struct VulkanRenderer::Impl {
     Buffer createVertexBuffer(
         const std::vector<Vertex>& vertices,
         const std::string& catalogKey = {}) {
-        // Empty editor worlds intentionally have no portal/mirror/glass mesh.
-        // Represent absent optional geometry with an empty Buffer; draw sites
-        // must check vertexCount before binding it.
         if (vertices.empty()) return {};
+        if (vertices.size() > std::numeric_limits<std::uint32_t>::max())
+            throw std::length_error("Vertex buffer exceeds Vulkan draw limits");
 
         Buffer buffer;
-        buffer.size = static_cast<VkDeviceSize>(vertices.size() * sizeof(Vertex));
+        buffer.size = static_cast<VkDeviceSize>(
+            vertices.size() * sizeof(Vertex));
         buffer.vertexCount = static_cast<std::uint32_t>(vertices.size());
 
-        VkBufferCreateInfo bufferInfo = {};
+        VkBufferCreateInfo bufferInfo{};
         bufferInfo.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bufferInfo.size = buffer.size;
         bufferInfo.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        checkVk(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer.handle), "vkCreateBuffer");
-
-        VkMemoryRequirements requirements = {};
-        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
-        VkMemoryAllocateInfo allocation = {};
-        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        allocation.allocationSize = requirements.size;
-        allocation.memoryTypeIndex = findMemoryType(
-            requirements.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        checkVk(
-            vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
-            "vkAllocateMemory(vertex buffer)");
-        checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0), "vkBindBufferMemory");
+        checkVk(vkCreateBuffer(device, &bufferInfo, nullptr, &buffer.handle),
+                "vkCreateBuffer(vertex buffer)");
 
         void* mapped = nullptr;
-        checkVk(
-            vkMapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped),
-            "vkMapMemory(vertex buffer)");
-        std::memcpy(mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
-        vkUnmapMemory(device, buffer.memory);
-        if (!catalogKey.empty()) {
-            buffer.catalogResource = resourceCatalog.adoptBuffer(
-                catalogKey,
-                buffer.handle,
-                buffer.memory,
-                static_cast<std::uint64_t>(requirements.size));
+        try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+            buffer.allocationSize = requirements.size;
+
+            VkMemoryAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = findMemoryType(
+                requirements.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(vertex buffer)");
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(vertex buffer)");
+            checkVk(vkMapMemory(
+                        device, buffer.memory, 0, buffer.size, 0, &mapped),
+                    "vkMapMemory(vertex buffer)");
+            std::memcpy(
+                mapped, vertices.data(), static_cast<std::size_t>(buffer.size));
+            vkUnmapMemory(device, buffer.memory);
+            mapped = nullptr;
+
+            if (!catalogKey.empty()) {
+                buffer.catalogResource = resourceCatalog.adoptBuffer(
+                    catalogKey, buffer.handle, buffer.memory,
+                    static_cast<std::uint64_t>(requirements.size));
+            }
+        } catch (...) {
+            if (mapped != nullptr && buffer.memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device, buffer.memory);
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
+        }
+        return buffer;
+    }
+
+    Buffer createIndexBuffer(
+        const std::vector<std::uint32_t>& indices,
+        const std::string& catalogKey = {}) {
+        if (indices.empty()) return {};
+        if (indices.size() > std::numeric_limits<std::uint32_t>::max())
+            throw std::length_error("Index buffer exceeds Vulkan draw limits");
+
+        Buffer buffer;
+        buffer.size = static_cast<VkDeviceSize>(
+            indices.size() * sizeof(std::uint32_t));
+        buffer.vertexCount = static_cast<std::uint32_t>(indices.size());
+
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = buffer.size;
+        info.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
+                "vkCreateBuffer(index buffer)");
+
+        void* mapped = nullptr;
+        try {
+            VkMemoryRequirements requirements{};
+            vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+            buffer.allocationSize = requirements.size;
+
+            VkMemoryAllocateInfo allocation{};
+            allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            allocation.allocationSize = requirements.size;
+            allocation.memoryTypeIndex = findMemoryType(
+                requirements.memoryTypeBits,
+                VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(index buffer)");
+            checkVk(vkBindBufferMemory(
+                        device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(index buffer)");
+            checkVk(vkMapMemory(
+                        device, buffer.memory, 0, buffer.size, 0, &mapped),
+                    "vkMapMemory(index buffer)");
+            std::memcpy(
+                mapped, indices.data(), static_cast<std::size_t>(buffer.size));
+            vkUnmapMemory(device, buffer.memory);
+            mapped = nullptr;
+
+            if (!catalogKey.empty()) {
+                buffer.catalogResource = resourceCatalog.adoptBuffer(
+                    catalogKey, buffer.handle, buffer.memory,
+                    static_cast<std::uint64_t>(requirements.size));
+            }
+        } catch (...) {
+            if (mapped != nullptr && buffer.memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device, buffer.memory);
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
         }
         return buffer;
     }
@@ -4416,6 +4799,9 @@ struct VulkanRenderer::Impl {
                     "vkAllocateMemory(render instances)");
             checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
                     "vkBindBufferMemory(render instances)");
+            checkVk(vkMapMemory(device, buffer.memory, 0, buffer.size, 0,
+                                &buffer.mapped),
+                    "vkMapMemory(render instances)");
         } catch (...) {
             if (buffer.memory != VK_NULL_HANDLE)
                 vkFreeMemory(device, buffer.memory, nullptr);
@@ -4424,6 +4810,119 @@ struct VulkanRenderer::Impl {
             throw;
         }
         return buffer;
+    }
+
+    void uploadRenderInstances(std::size_t frameIndex,
+                               const rpge::render::RenderSnapshot& snapshot) {
+        gpuInstanceUploadBytes = 0;
+        if (frameIndex >= renderInstanceBuffers.size())
+            throw std::out_of_range("Invalid render instance frame slot");
+
+        // The current frame fence has been waited in draw(), so its mapped
+        // SSBO can be safely updated. Translucent/custom props stay on the
+        // existing path; only opaque box/sphere/cylinder/cone instances enter.
+        auto& frame = gpuInstanceFrames[frameIndex];
+        gpuInstanceBatcher.build(
+            snapshot,
+            gpuInstancedTransformHistory,
+            frame,
+            &surfaceLighting.roomIndirectRadiance,
+            false,
+            0x4Fu,
+            &preparedDynamicMeshSelectionRevisions);
+        gpuInstanceBatchStats = frame.stats;
+
+        const std::size_t required = frame.instances.size();
+        if (required > std::numeric_limits<std::uint32_t>::max())
+            throw std::runtime_error("Instanced draw count exceeds 32-bit Vulkan limits");
+
+        const VkDeviceSize requiredBytes =
+            static_cast<VkDeviceSize>(required) *
+            sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+        VkPhysicalDeviceProperties deviceProperties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &deviceProperties);
+        if (requiredBytes > deviceProperties.limits.maxStorageBufferRange)
+            throw std::runtime_error(
+                "Instanced SSBO exceeds maxStorageBufferRange on this device");
+
+        if (required > renderInstanceCapacity[frameIndex]) {
+            std::uint32_t capacity = std::max<std::uint32_t>(
+                256u, renderInstanceCapacity[frameIndex]);
+            while (capacity < required) {
+                if (capacity > std::numeric_limits<std::uint32_t>::max() / 2u) {
+                    capacity = static_cast<std::uint32_t>(required);
+                    break;
+                }
+                capacity *= 2u;
+            }
+            const VkDeviceSize capacityBytes =
+                static_cast<VkDeviceSize>(capacity) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            if (capacityBytes > deviceProperties.limits.maxStorageBufferRange)
+                capacity = static_cast<std::uint32_t>(required);
+
+            Buffer replacement = createRenderInstanceStorageBuffer(
+                static_cast<VkDeviceSize>(capacity) *
+                sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+            Buffer old = renderInstanceBuffers[frameIndex];
+            renderInstanceBuffers[frameIndex] = replacement;
+            renderInstanceCapacity[frameIndex] = capacity;
+            writeRenderInstanceDescriptor(frameIndex);
+            destroyBuffer(old);
+            renderInstanceUploadedCount[frameIndex] = 0;
+        }
+
+        Buffer& buffer = renderInstanceBuffers[frameIndex];
+        if (required != 0 && buffer.mapped == nullptr)
+            throw std::runtime_error("Render instance buffer is not persistently mapped");
+
+        // Compare small revision metadata instead of 208 bytes for every
+        // stationary instance. Only current dynamic history (64 B) and room
+        // indirect radiance (12 B) need a narrow comparison on this fast path.
+        const auto* source = frame.instances.data();
+        auto* destination =
+            static_cast<VulkanRendererInternal::GpuRenderInstanceData*>(buffer.mapped);
+        auto& uploadedIds = renderInstanceUploadedStableIds[frameIndex];
+        auto& uploadedRevisions = renderInstanceUploadedSourceRevisions[frameIndex];
+        uploadedIds.resize(required, 0);
+        uploadedRevisions.resize(required, 0);
+        for (std::size_t index = 0; index < required; ++index) {
+            const bool sameIdentity =
+                index < renderInstanceUploadedCount[frameIndex] &&
+                uploadedIds[index] == frame.instanceStableIds[index] &&
+                uploadedRevisions[index] == frame.instanceRevisions[index];
+            if (!sameIdentity) {
+                std::memcpy(
+                    &destination[index], &source[index],
+                    sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+                gpuInstanceUploadBytes +=
+                    sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            } else {
+                if (std::memcmp(
+                        destination[index].previousWorldFromLocal,
+                        source[index].previousWorldFromLocal,
+                        sizeof(destination[index].previousWorldFromLocal)) != 0) {
+                    std::memcpy(
+                        destination[index].previousWorldFromLocal,
+                        source[index].previousWorldFromLocal,
+                        sizeof(destination[index].previousWorldFromLocal));
+                    gpuInstanceUploadBytes += sizeof(destination[index].previousWorldFromLocal);
+                }
+                if (std::memcmp(
+                        destination[index].indirectRoom,
+                        source[index].indirectRoom,
+                        sizeof(float) * 3u) != 0) {
+                    std::memcpy(
+                        destination[index].indirectRoom,
+                        source[index].indirectRoom,
+                        sizeof(float) * 3u);
+                    gpuInstanceUploadBytes += sizeof(float) * 3u;
+                }
+            }
+            uploadedIds[index] = frame.instanceStableIds[index];
+            uploadedRevisions[index] = frame.instanceRevisions[index];
+        }
+        renderInstanceUploadedCount[frameIndex] = required;
     }
 
     void writeRenderInstanceDescriptor(std::size_t frameIndex) {
@@ -4470,8 +4969,19 @@ struct VulkanRenderer::Impl {
                 "vkBindBufferMemory(lighting)");
         }
 
+        VkPhysicalDeviceProperties instanceBufferProperties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &instanceBufferProperties);
+        const std::uint32_t maxInstanceRecords = static_cast<std::uint32_t>(
+            instanceBufferProperties.limits.maxStorageBufferRange /
+            sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        if (maxInstanceRecords == 0) {
+            throw std::runtime_error(
+                "Device maxStorageBufferRange cannot hold one render instance");
+        }
+        const std::uint32_t initialInstanceCapacity =
+            std::min<std::uint32_t>(256u, maxInstanceRecords);
         for (std::size_t i = 0; i < renderInstanceBuffers.size(); ++i) {
-            renderInstanceCapacity[i] = 256;
+            renderInstanceCapacity[i] = initialInstanceCapacity;
             renderInstanceBuffers[i] = createRenderInstanceStorageBuffer(
                 static_cast<VkDeviceSize>(renderInstanceCapacity[i]) *
                 sizeof(VulkanRendererInternal::GpuRenderInstanceData));
@@ -5106,6 +5616,44 @@ struct VulkanRenderer::Impl {
             sceneMesh.mirrors, "geometry/static/mirrors");
         glassBuffer = createVertexBuffer(
             sceneMesh.glass, "geometry/static/glass");
+
+        // One local-space vertex/index pair per built-in primitive is shared by
+        // every object and every frame. Object transforms live only in the SSBO.
+        MeshBuilder instancedBuilder;
+        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+        for (std::size_t primitive = 0; primitive < builtinInstancedVertexBuffers.size(); ++primitive) {
+            std::vector<Vertex> vertices;
+            switch (primitive) {
+            case 0:
+                instancedBuilder.orientedBox(
+                    vertices, Vec3(), Vec3(1.0, 1.0, 1.0),
+                    Quat::identity(), white);
+                break;
+            case 1:
+                instancedBuilder.sphere(vertices, Vec3(), 0.5, white, 20, 12);
+                break;
+            case 2:
+                instancedBuilder.cylinder(vertices, Vec3(), 0.5, 1.0, white, 20);
+                break;
+            case 3:
+                instancedBuilder.cone(vertices, Vec3(), 0.5, 1.0, white, 20);
+                break;
+            default:
+                break;
+            }
+            if (vertices.empty()) continue;
+            std::vector<std::uint32_t> indices(vertices.size());
+            std::iota(indices.begin(), indices.end(), 0u);
+            builtinInstancedVertexBuffers[primitive] = createVertexBuffer(
+                vertices, "geometry/instanced/primitive/" +
+                    std::to_string(primitive) + "/vertices");
+            builtinInstancedIndexBuffers[primitive] = createIndexBuffer(
+                indices, "geometry/instanced/primitive/" +
+                    std::to_string(primitive) + "/indices");
+            builtinInstancedIndexCounts[primitive] =
+                static_cast<std::uint32_t>(indices.size());
+        }
+
         for (std::size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
             for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
                 const std::size_t count =
@@ -5573,6 +6121,213 @@ struct VulkanRenderer::Impl {
         return activeRooms;
     }
 
+    void prepareDynamicGpuMeshes(
+        const rpge::render::RenderSnapshot& snapshot,
+        const vgeo::View& view,
+        std::uint32_t triangleBudget) {
+        preparedDynamicMeshSelectionRevisions.clear();
+        gpuInstancedDynamicMeshIds.clear();
+
+        const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
+        MeshBuilder builder;
+        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+
+        for (const rpge::render::RenderPropSnapshot& prop : snapshot.props) {
+            if (prop.stableId == 0 ||
+                prop.primitive != static_cast<std::uint8_t>(DynamicPrimitive::Mesh) ||
+                prop.room < 0 || prop.room >= static_cast<int>(MAX_RENDER_ROOMS) ||
+                prop.surfaceMaterial.opacity < 0.999f ||
+                prop.surfaceMaterial.transmission > 0.0f ||
+                !prop.geometry ||
+                prop.geometry->revision != prop.geometryRevision ||
+                prop.geometry->vertices.size() < 3 ||
+                prop.geometry->indices.size() < 3 ||
+                prop.geometry->indices.size() % 3 != 0 ||
+                prop.size.x <= 0.0 || prop.size.y <= 0.0 || prop.size.z <= 0.0) {
+                continue;
+            }
+
+            DynamicMeshSource source;
+            source.stableId = prop.stableId;
+            source.geometryRevision = prop.geometryRevision;
+            source.position = prop.center;
+            source.scale = prop.size;
+            source.orientation = prop.orientation;
+            source.geometry = prop.geometry;
+            dynamicGeometry.buildOrUpdate(source);
+
+            DynamicMeshSelection selection;
+            if (!dynamicGeometry.select(
+                    source, view, triangleBudget, selection, false)) {
+                continue;
+            }
+
+            // Cluster IDs form the stable LOD identity. Triangle indices are
+            // expanded only on cache misses, not once per instance and frame.
+            const std::uint64_t detailRevision =
+                dynamicSelectionFingerprint(selection.selectedClusters);
+            DynamicGpuMeshKey key;
+            key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                prop.geometry.get());
+            key.geometryRevision = prop.geometryRevision;
+            key.detailRevision = detailRevision;
+
+            auto found = dynamicGpuMeshCache.find(key);
+            bool cacheHit = found != dynamicGpuMeshCache.end();
+            if (!cacheHit) {
+                std::vector<Vec3> localPositions;
+                std::vector<std::uint32_t> localIndices;
+                if (!dynamicGeometry.extractSelectedLocalGeometry(
+                        source, selection, localPositions, localIndices) ||
+                    localIndices.size() < 3 ||
+                    localIndices.size() % 3 != 0) {
+                    continue;
+                }
+
+                std::vector<Vertex> localVertices;
+                builder.indexedMesh(
+                    localVertices, localPositions, localIndices, white);
+                if (localVertices.empty() ||
+                    localVertices.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    continue;
+                }
+
+                std::vector<std::uint32_t> gpuIndices(localVertices.size());
+                std::iota(gpuIndices.begin(), gpuIndices.end(), 0u);
+                const std::size_t requiredBytes =
+                    localVertices.size() * sizeof(Vertex) +
+                    gpuIndices.size() * sizeof(std::uint32_t);
+                if (requiredBytes == 0 ||
+                    requiredBytes > dynamicGpuMeshCacheBudgetBytes) {
+                    continue;
+                }
+
+                // Evict only entries whose last GPU use is known complete and
+                // which are not needed by this snapshot. A cache miss never
+                // removes a buffer referenced by an in-flight command buffer.
+                while (dynamicGpuMeshCacheBytes >
+                       dynamicGpuMeshCacheBudgetBytes - requiredBytes) {
+                    auto victim = dynamicGpuMeshCache.end();
+                    for (auto it = dynamicGpuMeshCache.begin();
+                         it != dynamicGpuMeshCache.end(); ++it) {
+                        if (it->second.preparedFrame == snapshot.frameId ||
+                            it->second.lastUsedSerial > completedGpuSerial) {
+                            continue;
+                        }
+                        if (victim == dynamicGpuMeshCache.end() ||
+                            it->second.lastUsedSerial <
+                                victim->second.lastUsedSerial) {
+                            victim = it;
+                        }
+                    }
+                    if (victim == dynamicGpuMeshCache.end()) break;
+
+                    dynamicGpuMeshCacheBytes -= victim->second.residentBytes;
+                    destroyBuffer(victim->second.vertices);
+                    destroyBuffer(victim->second.indices);
+                    dynamicGpuMeshCache.erase(victim);
+                    ++dynamicGpuMeshCacheEvictions;
+                }
+
+                if (dynamicGpuMeshCacheBytes >
+                    dynamicGpuMeshCacheBudgetBytes - requiredBytes) {
+                    continue;
+                }
+
+                if (nextDynamicGpuMeshAllocationId == 0 ||
+                    nextDynamicGpuMeshAllocationId ==
+                        std::numeric_limits<std::uint64_t>::max()) {
+                    throw std::overflow_error(
+                        "Dynamic geometry GPU allocation identity exhausted");
+                }
+                const std::uint64_t allocationId =
+                    nextDynamicGpuMeshAllocationId++;
+                const std::string resourcePrefix =
+                    "geometry/instanced/dynamic/" + std::to_string(allocationId);
+                DynamicGpuMeshEntry entry;
+                try {
+                    entry.vertices = createVertexBuffer(
+                        localVertices, resourcePrefix + "/vertices");
+                    entry.indices = createIndexBuffer(
+                        gpuIndices, resourcePrefix + "/indices");
+                    if (entry.vertices.handle == VK_NULL_HANDLE ||
+                        entry.indices.handle == VK_NULL_HANDLE ||
+                        !entry.vertices.catalogResource ||
+                        !entry.indices.catalogResource) {
+                        destroyBuffer(entry.vertices);
+                        destroyBuffer(entry.indices);
+                        continue;
+                    }
+                } catch (...) {
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    continue;
+                }
+
+                entry.indexCount = static_cast<std::uint32_t>(gpuIndices.size());
+                const VkDeviceSize residentAllocationBytes =
+                    entry.vertices.allocationSize + entry.indices.allocationSize;
+                if (residentAllocationBytes > dynamicGpuMeshCacheBudgetBytes ||
+                    residentAllocationBytes >
+                        dynamicGpuMeshCacheBudgetBytes - dynamicGpuMeshCacheBytes) {
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    continue;
+                }
+                entry.residentBytes =
+                    static_cast<std::size_t>(residentAllocationBytes);
+                entry.geometryLease = prop.geometry;
+                entry.selectedClusters = selection.selectedClusters;
+                entry.preparedFrame = snapshot.frameId;
+                entry.lastUsedSerial = frameSerial;
+
+                auto inserted = dynamicGpuMeshCache.try_emplace(
+                    key, std::move(entry));
+                if (!inserted.second) {
+                    // try_emplace leaves the candidate unmoved when the key
+                    // already exists; retire only the redundant candidate.
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    found = inserted.first;
+                    cacheHit = true;
+                } else {
+                    dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
+                    found = inserted.first;
+                    ++dynamicGpuMeshCacheMisses;
+                }
+            }
+
+            DynamicGpuMeshEntry& entry = found->second;
+            // Do not trust the compact 64-bit LOD hash by itself. Compare the
+            // exact selected index stream before sharing a resident buffer.
+            if (!entry.geometryLease ||
+                entry.geometryLease.get() != prop.geometry.get() ||
+                entry.selectedClusters != selection.selectedClusters ||
+                entry.indexCount == 0) {
+                continue;
+            }
+
+            // Mark both resources independently: if one handle is stale, the
+            // other may already have accepted this serial and must not be
+            // considered evictable before the pending submission completes.
+            const bool vertexMarked = resourceCatalog.markResourceUsed(
+                entry.vertices.catalogResource, frameSerial);
+            const bool indexMarked = resourceCatalog.markResourceUsed(
+                entry.indices.catalogResource, frameSerial);
+            entry.lastUsedSerial = std::max(entry.lastUsedSerial, frameSerial);
+            if (!vertexMarked || !indexMarked) continue;
+
+            entry.preparedFrame = snapshot.frameId;
+            if (cacheHit &&
+                dynamicGpuMeshCacheHits <
+                    std::numeric_limits<std::uint64_t>::max()) {
+                ++dynamicGpuMeshCacheHits;
+            }
+            preparedDynamicMeshSelectionRevisions[prop.stableId] = detailRevision;
+            gpuInstancedDynamicMeshIds.insert(prop.stableId);
+        }
+    }
+
     void updateSceneLighting(
         const rpge::render::RenderSnapshot& snapshot,
         std::size_t frameIndex) {
@@ -5634,6 +6389,14 @@ struct VulkanRenderer::Impl {
         dynamicView.pixelErrorThreshold = 1.0f;
         dynamicView.nearPlane = CAMERA_NEAR_PLANE;
         constexpr std::uint32_t DynamicTriangleBudget = 750000;
+        // Partition scene props and lights once, instead of scanning every
+        // object for every room and for both opaque/translucent passes.
+        meshTemplateCache.resetFrameCounters();
+        buildDynamicSceneBuckets(
+            snapshot, surfaceLighting, dynamicSceneBuckets);
+        dynamicGpuMeshCacheHits = 0;
+        dynamicGpuMeshCacheMisses = 0;
+        prepareDynamicGpuMeshes(snapshot, dynamicView, DynamicTriangleBudget);
 
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             if (roomBufferRevisions[frameIndex][room] !=
@@ -5652,9 +6415,10 @@ struct VulkanRenderer::Impl {
             }
             std::vector<Vertex> dynamicMesh =
                 buildDynamicSceneMesh(
-                    snapshot, surfaceLighting, static_cast<int>(room), false,
-                    objectMotion, dynamicGeometry, dynamicView,
-                    DynamicTriangleBudget);
+                    dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), false,
+                    objectMotion, dynamicGeometry, meshTemplateCache,
+                    dynamicView, DynamicTriangleBudget,
+                    gpuInstancedDynamicMeshIds);
             if (room == TERRAIN_ROOM && !terrainVertices.empty()) {
                 const std::size_t first = dynamicMesh.size();
                 dynamicMesh.insert(
@@ -5702,12 +6466,16 @@ struct VulkanRenderer::Impl {
                 dynamicBuffers[frameIndex][room], dynamicMesh);
             const std::vector<Vertex> translucentMesh =
                 buildDynamicSceneMesh(
-                    snapshot, surfaceLighting, static_cast<int>(room), true,
-                    objectMotion, dynamicGeometry, dynamicView,
-                    DynamicTriangleBudget);
+                    dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), true,
+                    objectMotion, dynamicGeometry, meshTemplateCache,
+                    dynamicView, DynamicTriangleBudget,
+                    gpuInstancedDynamicMeshIds);
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
+        // Keep vector capacities for the next frame, but discard pointers into
+        // this snapshot before its shared ownership can be released.
+        dynamicSceneBuckets.clear();
     }
 
     void updateOverlay(
@@ -5724,6 +6492,20 @@ struct VulkanRenderer::Impl {
         }
         extra += " F7 | FXAA ";
         extra += fxaaEnabled ? "ON F8" : "OFF F8";
+        const auto geometryCacheStats = meshTemplateCache.stats();
+        extra += " | GEO H " + std::to_string(geometryCacheStats.hits) +
+            " M " + std::to_string(geometryCacheStats.misses) +
+            " K " + std::to_string(geometryCacheStats.residentBytes / 1024u);
+        extra += " | INST " + std::to_string(gpuInstanceBatchStats.instances) +
+            " B " + std::to_string(gpuInstanceBatchStats.batches) +
+            " UP " + std::to_string(gpuInstanceUploadBytes / 1024u) + " KB";
+        extra += " | XFM H " +
+            std::to_string(gpuInstanceBatchStats.transformCacheHits) +
+            " R " + std::to_string(gpuInstanceBatchStats.transformRebuilds);
+        extra += " | VGM H " + std::to_string(dynamicGpuMeshCacheHits) +
+            " M " + std::to_string(dynamicGpuMeshCacheMisses) +
+            " E " + std::to_string(dynamicGpuMeshCacheEvictions) +
+            " MB " + std::to_string(dynamicGpuMeshCacheBytes / (1024u * 1024u));
         if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
             std::string fog = lighting::fogTypeName(
                 static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
@@ -5750,8 +6532,13 @@ struct VulkanRenderer::Impl {
             buffer.handle = VK_NULL_HANDLE;
             buffer.memory = VK_NULL_HANDLE;
             buffer.size = 0;
+            buffer.allocationSize = 0;
             buffer.vertexCount = 0;
             return;
+        }
+        if (buffer.mapped != nullptr && buffer.memory != VK_NULL_HANDLE) {
+            vkUnmapMemory(device, buffer.memory);
+            buffer.mapped = nullptr;
         }
         if (buffer.handle != VK_NULL_HANDLE) {
             vkDestroyBuffer(device, buffer.handle, nullptr);
@@ -5762,6 +6549,7 @@ struct VulkanRenderer::Impl {
             buffer.memory = VK_NULL_HANDLE;
         }
         buffer.size = 0;
+        buffer.allocationSize = 0;
         buffer.vertexCount = 0;
     }
 
@@ -7167,6 +7955,88 @@ struct VulkanRenderer::Impl {
                 vkCmdDraw(commandBuffer, buffer.vertexCount, 1, 0, 0);
             }
         };
+        const auto drawVisibleInstancedPrimitives = [&](
+            const Mat4& viewProjection,
+            VkPipeline pipeline,
+            const Vec3& clipNormal,
+            double clipDistance,
+            bool clipEnabled,
+            const Vec3& viewCameraPosition,
+            std::uint32_t passIndex) {
+            const auto& frameInstances = gpuInstanceFrames[currentFrame];
+            if (frameInstances.instances.empty() || frameInstances.batches.empty())
+                return;
+
+            vkCmdBindPipeline(
+                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            pushConstants(
+                commandBuffer, viewProjection, clipNormal, clipDistance,
+                clipEnabled, viewCameraPosition, passIndex);
+
+            std::uint32_t boundPrimitive = std::numeric_limits<std::uint32_t>::max();
+            VkBuffer boundVertexBuffer = VK_NULL_HANDLE;
+            VkBuffer boundIndexBuffer = VK_NULL_HANDLE;
+            for (const auto& batch : frameInstances.batches) {
+                if (batch.instanceCount == 0 || batch.key.translucent) continue;
+                const std::size_t room = static_cast<std::size_t>(batch.key.room);
+                if (room >= MAX_RENDER_ROOMS ||
+                    !roomIntersectsFrustum(batch.key.room, viewProjection)) {
+                    continue;
+                }
+
+                const Buffer* vertexBuffer = nullptr;
+                const Buffer* indexBuffer = nullptr;
+                std::uint32_t indexCount = 0;
+                if (batch.key.primitive <
+                    builtinInstancedVertexBuffers.size()) {
+                    const std::uint32_t primitive = batch.key.primitive;
+                    vertexBuffer = &builtinInstancedVertexBuffers[primitive];
+                    indexBuffer = &builtinInstancedIndexBuffers[primitive];
+                    indexCount = builtinInstancedIndexCounts[primitive];
+                } else if (batch.key.primitive ==
+                           static_cast<std::uint8_t>(DynamicPrimitive::Mesh)) {
+                    const DynamicGpuMeshKey key{
+                        batch.key.geometryIdentity,
+                        batch.key.geometryRevision,
+                        batch.key.detailRevision};
+                    const auto found = dynamicGpuMeshCache.find(key);
+                    if (found == dynamicGpuMeshCache.end() ||
+                        found->second.preparedFrame !=
+                            gpuInstanceFrames[currentFrame].frameId) {
+                        continue;
+                    }
+                    vertexBuffer = &found->second.vertices;
+                    indexBuffer = &found->second.indices;
+                    indexCount = found->second.indexCount;
+                } else {
+                    continue;
+                }
+
+                if (!vertexBuffer || !indexBuffer ||
+                    vertexBuffer->handle == VK_NULL_HANDLE ||
+                    indexBuffer->handle == VK_NULL_HANDLE || indexCount == 0) {
+                    continue;
+                }
+
+                if (boundPrimitive != batch.key.primitive ||
+                    boundVertexBuffer != vertexBuffer->handle ||
+                    boundIndexBuffer != indexBuffer->handle) {
+                    bindBuffer(commandBuffer, *vertexBuffer);
+                    vkCmdBindIndexBuffer(
+                        commandBuffer, indexBuffer->handle, 0, VK_INDEX_TYPE_UINT32);
+                    boundPrimitive = batch.key.primitive;
+                    boundVertexBuffer = vertexBuffer->handle;
+                    boundIndexBuffer = indexBuffer->handle;
+                }
+                vkCmdDrawIndexed(
+                    commandBuffer,
+                    indexCount,
+                    batch.instanceCount,
+                    0,
+                    0,
+                    batch.firstInstance);
+            }
+        };
         const auto drawVisibleTranslucentSections =
             [&](const Mat4& viewProjection) {
                 for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
@@ -7201,6 +8071,9 @@ struct VulkanRenderer::Impl {
             drawVisibleRoomSections(mainViewProjection);
             drawVisibleDynamicSections(mainViewProjection);
         }
+        drawVisibleInstancedPrimitives(
+            mainViewProjection, instancedPipeline, Vec3(), 0.0, false,
+            cameraPosition, 0u);
 
         vkCmdBindPipeline(
             commandBuffer,
@@ -7283,6 +8156,10 @@ struct VulkanRenderer::Impl {
                 reflectedPosition, 1u);
             drawVisibleRoomSections(mirrorViewProjection);
             drawVisibleDynamicSections(mirrorViewProjection);
+            drawVisibleInstancedPrimitives(
+                mirrorViewProjection, instancedPortalPipeline,
+                mirrorNormal, mirrorClipDistance, true,
+                reflectedPosition, 1u);
             vkCmdBindPipeline(
                 commandBuffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -7389,6 +8266,10 @@ struct VulkanRenderer::Impl {
                 portalPassIndex);
             drawVisibleRoomSections(remoteViewProjection);
             drawVisibleDynamicSections(remoteViewProjection);
+            drawVisibleInstancedPrimitives(
+                remoteViewProjection, instancedPortalPipeline,
+                clipNormal, clipDistance, true,
+                remotePosition, portalPassIndex);
             vkCmdBindPipeline(
                 commandBuffer,
                 VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -7741,6 +8622,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(snapshot, currentFrame);
         refreshEnvironment(snapshot);
         updateLightingBuffer(snapshot, currentFrame);
+        uploadRenderInstances(currentFrame, snapshot);
         updateOverlay(snapshot, fps, currentFrame);
         if (snapshot.hasParticleInput) {
             pendingParticleEmit = snapshot.particleEmit;
@@ -7774,6 +8656,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
+        rpge::render::GpuInstanceBatcher::commitSubmittedFrame(
+            gpuInstancedTransformHistory);
         commitGpuSubmissionSerial(frameSerial);
         frameSubmittedSerials[currentFrame] = frameSerial;
         if(captureRequested&&captureSupported){
