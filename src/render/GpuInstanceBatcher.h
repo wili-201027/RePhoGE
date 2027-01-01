@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <memory>
 #include <array>
-#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -25,7 +24,6 @@ struct GpuInstanceBatchKey {
     std::uintptr_t geometryIdentity = 0;
     std::uint64_t uniqueIdentity = 0;
     std::uint64_t translucentOrder = 0;
-    std::string materialName;
 
     friend bool operator==(const GpuInstanceBatchKey& a,
                            const GpuInstanceBatchKey& b) noexcept {
@@ -35,8 +33,7 @@ struct GpuInstanceBatchKey {
                a.geometryRevision == b.geometryRevision &&
                a.geometryIdentity == b.geometryIdentity &&
                a.uniqueIdentity == b.uniqueIdentity &&
-               a.translucentOrder == b.translucentOrder &&
-               a.materialName == b.materialName;
+               a.translucentOrder == b.translucentOrder;
     }
 };
 
@@ -61,6 +58,8 @@ public:
 
     struct Frame {
         std::vector<GpuRecord> instances;
+        std::vector<std::uint64_t> instanceStableIds;
+        std::vector<std::uint64_t> instanceRevisions;
         std::vector<GpuInstanceBatch> batches;
         std::vector<std::shared_ptr<const RenderGeometrySnapshot>> geometryLeases;
         GpuInstanceBatchStats stats;
@@ -88,6 +87,7 @@ private:
     struct Pending {
         GpuInstanceBatchKey key;
         std::uint64_t stableId = 0;
+        std::uint64_t instanceRevision = 0;
         GpuRecord record{};
     };
 
