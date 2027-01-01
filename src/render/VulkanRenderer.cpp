@@ -7814,9 +7814,8 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        // This frame slot's fence was waited above, so its mapped storage is
-        // no longer read by the GPU and can be updated without a staging copy.
-        uploadRenderInstances(currentFrame, snapshot);
+        // Instance uploads are activated together with local-geometry draws;
+        // uploading an unused SSBO would add bandwidth without reducing draws.
         recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
