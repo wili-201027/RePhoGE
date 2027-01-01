@@ -1341,6 +1341,20 @@ struct SurfaceVertexKeyHash {
     }
 };
 
+std::uint64_t dynamicSelectionFingerprint(
+    const std::vector<std::uint32_t>& selectedIndices) noexcept {
+    std::uint64_t hash = 1469598103934665603ull;
+    const auto add = [&hash](std::uint32_t value) {
+        for (unsigned byte = 0; byte < 4; ++byte) {
+            hash ^= static_cast<std::uint8_t>(value >> (byte * 8));
+            hash *= 1099511628211ull;
+        }
+    };
+    add(static_cast<std::uint32_t>(selectedIndices.size()));
+    for (const std::uint32_t index : selectedIndices) add(index);
+    return hash == 0 ? 1 : hash;
+}
+
 struct DynamicGpuMeshKey {
     std::uintptr_t geometryIdentity = 0;
     std::uint64_t geometryRevision = 0;
@@ -2431,6 +2445,7 @@ struct VulkanRenderer::Impl {
     std::uint64_t dynamicGpuMeshCacheHits = 0;
     std::uint64_t dynamicGpuMeshCacheMisses = 0;
     std::uint64_t dynamicGpuMeshCacheEvictions = 0;
+    std::uint64_t nextDynamicGpuMeshAllocationId = 1;
 
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
