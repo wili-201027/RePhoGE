@@ -2641,6 +2641,10 @@ struct VulkanRenderer::Impl {
             destroyBuffer(portalBuffer);
             destroyBuffer(mirrorBuffer);
             destroyBuffer(glassBuffer);
+            for (Buffer& buffer : builtinInstancedVertexBuffers)
+                destroyBuffer(buffer);
+            for (Buffer& buffer : builtinInstancedIndexBuffers)
+                destroyBuffer(buffer);
             if (lightingDescriptorPool != VK_NULL_HANDLE) {
                 vkDestroyDescriptorPool(device, lightingDescriptorPool, nullptr);
                 lightingDescriptorPool = VK_NULL_HANDLE;
@@ -4749,6 +4753,7 @@ struct VulkanRenderer::Impl {
             writeRenderInstanceDescriptor(frameIndex);
             destroyBuffer(old);
             renderInstanceUploadedCount[frameIndex] = 0;
+            renderInstanceUploadedCount[frameIndex] = 0;
         }
 
         Buffer& buffer = renderInstanceBuffers[frameIndex];
@@ -4839,8 +4844,19 @@ struct VulkanRenderer::Impl {
                 "vkBindBufferMemory(lighting)");
         }
 
+        VkPhysicalDeviceProperties instanceBufferProperties{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &instanceBufferProperties);
+        const std::uint32_t maxInstanceRecords = static_cast<std::uint32_t>(
+            instanceBufferProperties.limits.maxStorageBufferRange /
+            sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+        if (maxInstanceRecords == 0) {
+            throw std::runtime_error(
+                "Device maxStorageBufferRange cannot hold one render instance");
+        }
+        const std::uint32_t initialInstanceCapacity =
+            std::min<std::uint32_t>(256u, maxInstanceRecords);
         for (std::size_t i = 0; i < renderInstanceBuffers.size(); ++i) {
-            renderInstanceCapacity[i] = 256;
+            renderInstanceCapacity[i] = initialInstanceCapacity;
             renderInstanceBuffers[i] = createRenderInstanceStorageBuffer(
                 static_cast<VkDeviceSize>(renderInstanceCapacity[i]) *
                 sizeof(VulkanRendererInternal::GpuRenderInstanceData));
@@ -7590,6 +7606,62 @@ struct VulkanRenderer::Impl {
                 vkCmdDraw(commandBuffer, buffer.vertexCount, 1, 0, 0);
             }
         };
+        const auto drawVisibleInstancedPrimitives = [&](
+            const Mat4& viewProjection,
+            VkPipeline pipeline,
+            const Vec3& clipNormal,
+            double clipDistance,
+            bool clipEnabled,
+            const Vec3& viewCameraPosition,
+            std::uint32_t passIndex) {
+            const auto& frameInstances = gpuInstanceFrames[currentFrame];
+            if (frameInstances.instances.empty() || frameInstances.batches.empty())
+                return;
+
+            vkCmdBindPipeline(
+                commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            pushConstants(
+                commandBuffer, viewProjection, clipNormal, clipDistance,
+                clipEnabled, viewCameraPosition, passIndex);
+
+            std::uint32_t boundPrimitive = std::numeric_limits<std::uint32_t>::max();
+            for (const auto& batch : frameInstances.batches) {
+                if (batch.instanceCount == 0 ||
+                    batch.key.translucent ||
+                    batch.key.primitive >= builtinInstancedVertexBuffers.size()) {
+                    continue;
+                }
+                const std::size_t room = static_cast<std::size_t>(batch.key.room);
+                if (room >= MAX_RENDER_ROOMS ||
+                    !roomIntersectsFrustum(batch.key.room, viewProjection)) {
+                    continue;
+                }
+
+                const std::uint32_t primitive = batch.key.primitive;
+                const Buffer& vertexBuffer = builtinInstancedVertexBuffers[primitive];
+                const Buffer& indexBuffer = builtinInstancedIndexBuffers[primitive];
+                const std::uint32_t indexCount =
+                    builtinInstancedIndexCounts[primitive];
+                if (vertexBuffer.handle == VK_NULL_HANDLE ||
+                    indexBuffer.handle == VK_NULL_HANDLE || indexCount == 0) {
+                    continue;
+                }
+
+                if (boundPrimitive != primitive) {
+                    bindBuffer(commandBuffer, vertexBuffer);
+                    vkCmdBindIndexBuffer(
+                        commandBuffer, indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                    boundPrimitive = primitive;
+                }
+                vkCmdDrawIndexed(
+                    commandBuffer,
+                    indexCount,
+                    batch.instanceCount,
+                    0,
+                    0,
+                    batch.firstInstance);
+            }
+        };
         const auto drawVisibleTranslucentSections =
             [&](const Mat4& viewProjection) {
                 for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
@@ -7624,6 +7696,9 @@ struct VulkanRenderer::Impl {
             drawVisibleRoomSections(mainViewProjection);
             drawVisibleDynamicSections(mainViewProjection);
         }
+        drawVisibleInstancedPrimitives(
+            mainViewProjection, instancedPipeline, Vec3(), 0.0, false,
+            cameraPosition, 0u);
 
         vkCmdBindPipeline(
             commandBuffer,
@@ -7705,6 +7780,10 @@ struct VulkanRenderer::Impl {
                 mirrorNormal, mirrorClipDistance, true,
                 reflectedPosition, 1u);
             drawVisibleRoomSections(mirrorViewProjection);
+            drawVisibleInstancedPrimitives(
+                mirrorViewProjection, instancedPortalPipeline,
+                mirrorNormal, mirrorClipDistance, true,
+                reflectedPosition, 1u);
             drawVisibleDynamicSections(mirrorViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
@@ -7811,6 +7890,10 @@ struct VulkanRenderer::Impl {
                 remotePosition,
                 portalPassIndex);
             drawVisibleRoomSections(remoteViewProjection);
+            drawVisibleInstancedPrimitives(
+                remoteViewProjection, instancedPortalPipeline,
+                clipNormal, clipDistance, true,
+                remotePosition, portalPassIndex);
             drawVisibleDynamicSections(remoteViewProjection);
             vkCmdBindPipeline(
                 commandBuffer,
@@ -8172,8 +8255,7 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        // Instance uploads are activated together with local-geometry draws;
-        // uploading an unused SSBO would add bandwidth without reducing draws.
+        uploadRenderInstances(currentFrame, snapshot);
         recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
@@ -8199,8 +8281,8 @@ struct VulkanRenderer::Impl {
         checkVk(
             vkQueueSubmit(graphicsQueue, 1, &submit, frame.inFlight),
             "vkQueueSubmit");
-        rpge::render::GpuInstanceTable::commitSubmittedFrame(
-            gpuInstanceTransformHistory);
+        rpge::render::GpuInstanceBatcher::commitSubmittedFrame(
+            gpuInstancedTransformHistory);
         commitGpuSubmissionSerial(frameSerial);
         frameSubmittedSerials[currentFrame] = frameSerial;
         if(captureRequested&&captureSupported){
