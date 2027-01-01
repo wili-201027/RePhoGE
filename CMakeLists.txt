@@ -84,6 +84,7 @@ add_executable(Game3DBase
     src/render/VulkanResourceCatalog.h src/render/VulkanResourceCatalog.cpp
     src/render/VulkanRendererTypes.h
     src/render/GpuInstanceTable.h src/render/GpuInstanceTable.cpp
+    src/render/RenderMeshTemplateCache.h
     src/render/VulkanRendererOverlay.h src/render/VulkanRendererOverlay.cpp
     src/render/VulkanRendererMath.h src/render/VulkanRendererMath.cpp
     src/render/VulkanRendererGeometry.h src/render/VulkanRendererGeometry.cpp
@@ -245,6 +246,10 @@ if(BUILD_TESTING)
     )
     target_include_directories(GpuInstanceTableTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     add_test(NAME GpuInstanceTableTests COMMAND GpuInstanceTableTests)
+
+    add_executable(RenderMeshTemplateCacheTests tests/RenderMeshTemplateCacheTests.cpp)
+    target_include_directories(RenderMeshTemplateCacheTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME RenderMeshTemplateCacheTests COMMAND RenderMeshTemplateCacheTests)
 
     add_executable(GpuInstanceTransformsTests tests/GpuInstanceTransformsTests.cpp)
     target_include_directories(GpuInstanceTransformsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
