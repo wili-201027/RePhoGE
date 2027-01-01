@@ -127,6 +127,14 @@ public:
 
     std::size_t byteBudget() const noexcept { return byteBudget_; }
 
+    // Reset per-frame counters without evicting templates or resetting LRU age.
+    void resetFrameCounters() noexcept {
+        stats_.hits = 0;
+        stats_.misses = 0;
+        stats_.builds = 0;
+        stats_.evictions = 0;
+    }
+
     RenderMeshTemplateStats stats() const noexcept {
         RenderMeshTemplateStats result = stats_;
         result.entries = entries_.size();
