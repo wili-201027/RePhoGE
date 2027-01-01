@@ -1767,6 +1767,8 @@ double environmentMediumTransmittance(
 std::vector<TFFSELDirectLight> buildLightingSources(
     const SurfaceLightingState& lighting,
     const rpge::render::RenderSnapshot& snapshot) {
+    const bool editorWorld =
+        snapshot.mapId == static_cast<std::uint32_t>(TestMap::EditorWorld);
     std::vector<TFFSELDirectLight> lights = lighting.staticLights;
     lights.insert(
         lights.end(), lighting.virtualLights.begin(), lighting.virtualLights.end());
@@ -1972,7 +1974,7 @@ void buildDynamicSceneBuckets(
     if (snapshot.mapId != static_cast<std::uint32_t>(TestMap::EditorWorld)) {
         for (const auto& light : lighting.staticLights) {
             if (light.portalIndex != -1) continue;
-            const int room = light.room;
+            const int room = light.targetRoom;
             if (room < 0 || room >= static_cast<int>(MAX_RENDER_ROOMS)) continue;
             buckets.emissiveStaticLights[room].push_back(&light);
         }
