@@ -576,24 +576,33 @@ std::uint64_t Scene::addMovingProp(MovingTestProp prop) {
         nextStablePropId_ = std::max(nextStablePropId_, prop.stableId + 1);
     }
 
-    if (prop.room < 0 || prop.room >= 10 ||
-        prop.meshIndices.size() % 3 != 0) return 0;
-    for (const std::uint32_t index : prop.meshIndices) {
-        if (index >= prop.meshVertices.size()) return 0;
-    }
-    if (prop.motionAmplitude == 0.0) {
-        prop.baseCenter = prop.center;
-    }
-    if (prop.geometrySnapshot &&
-        prop.geometrySnapshot->revision != prop.geometryRevision) {
-        return 0;
-    }
-    if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
+    if (prop.room < 0 || prop.room >= 10) return 0;
+    if (prop.motionAmplitude == 0.0) prop.baseCenter = prop.center;
+
+    // Prefer a supplied immutable payload. Otherwise move the vectors into a
+    // new snapshot rather than retaining two full copies in Scene state.
+    if (prop.geometrySnapshot) {
+        if (prop.geometrySnapshot->revision != prop.geometryRevision)
+            return 0;
+        const auto& vertices = prop.geometrySnapshot->vertices;
+        const auto& indices = prop.geometrySnapshot->indices;
+        if ((!vertices.empty() || !indices.empty()) &&
+            (vertices.size() < 3 || indices.size() < 3 ||
+             indices.size() % 3 != 0)) return 0;
+        for (const std::uint32_t index : indices)
+            if (index >= vertices.size()) return 0;
+        prop.meshVertices.clear();
+        prop.meshIndices.clear();
+    } else if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
+        if (prop.meshVertices.size() < 3 || prop.meshIndices.size() < 3 ||
+            prop.meshIndices.size() % 3 != 0) return 0;
+        for (const std::uint32_t index : prop.meshIndices)
+            if (index >= prop.meshVertices.size()) return 0;
         if (prop.geometryRevision == 0) prop.geometryRevision = 1;
         auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
         geometry->revision = prop.geometryRevision;
-        geometry->vertices = prop.meshVertices;
-        geometry->indices = prop.meshIndices;
+        geometry->vertices = std::move(prop.meshVertices);
+        geometry->indices = std::move(prop.meshIndices);
         prop.geometrySnapshot = std::move(geometry);
     }
 
@@ -708,25 +717,33 @@ bool Scene::setMovingPropGeometry(
             std::numeric_limits<std::uint64_t>::max()) {
             return false;
         }
-        // Build the immutable payload before mutating Scene state. Allocation
-        // failure therefore leaves the previous mesh and revisions intact.
+        // Build the immutable payload before mutating Scene state.
+        // Versioned props move their payload into the snapshot and retain no
+        // duplicate CPU vectors; legacy mutable props keep a writable copy.
         const std::uint64_t nextGeometryRevision = prop.geometryRevision + 1;
         auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
         geometry->revision = nextGeometryRevision;
-        geometry->vertices = vertices;
-        geometry->indices = indices;
+        if (prop.hasLegacyMutableAccess) {
+            geometry->vertices = vertices;
+            geometry->indices = indices;
+        } else {
+            geometry->vertices = std::move(vertices);
+            geometry->indices = std::move(indices);
+        }
 
-        prop.meshVertices = std::move(vertices);
-        prop.meshIndices = std::move(indices);
+        if (prop.hasLegacyMutableAccess) {
+            prop.meshVertices = std::move(vertices);
+            prop.meshIndices = std::move(indices);
+            prop.geometryContentFingerprint =
+                renderGeometryContentFingerprint(prop);
+            prop.hasGeometryContentFingerprint = true;
+        } else {
+            prop.meshVertices.clear();
+            prop.meshIndices.clear();
+            prop.hasGeometryContentFingerprint = false;
+        }
         prop.geometryRevision = nextGeometryRevision;
         prop.geometrySnapshot = std::move(geometry);
-        prop.geometryContentFingerprint =
-            renderGeometryContentFingerprint(prop);
-        prop.hasGeometryContentFingerprint = true;
-        if (!prop.hasLegacyMutableAccess) {
-            prop.renderStateFingerprint = renderPropFingerprint(prop);
-            prop.hasRenderStateFingerprint = true;
-        }
         markVersionedRenderPropDirty(prop);
         return true;
     }
