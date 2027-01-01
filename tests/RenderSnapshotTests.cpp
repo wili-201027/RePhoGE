@@ -1,7 +1,9 @@
 #include "render/RenderSnapshot.h"
+#include "scenes/Scene.h"
 
 #include <atomic>
 #include <cassert>
+#include <cmath>
 #include <memory>
 #include <thread>
 
