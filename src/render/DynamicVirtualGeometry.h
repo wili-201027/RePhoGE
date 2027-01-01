@@ -9,6 +9,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <cmath>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -102,9 +103,11 @@ public:
            found->second.geometry.get()!=source.geometry.get() ||
            source.geometry->revision!=source.geometryRevision)return false;
         Entry& entry=found->second;
-        const std::uint64_t key=selectionKey(view,triangleBudget);
+        vgeo::View localView;
+        if (!makeLocalView(source, view, localView)) return false;
+        const std::uint64_t key=selectionKey(localView,triangleBudget);
         if(entry.lastSelectionKey!=key){
-            entry.mesh.select(view,triangleBudget,entry.selectedClusters,
+            entry.mesh.select(localView,triangleBudget,entry.selectedClusters,
                               entry.selectionStats);
             entry.lastSelectionKey=key;
             ++entry.selectionRevision;
@@ -243,6 +246,80 @@ public:
     }
 
 private:
+    static bool makeLocalView(
+        const DynamicMeshSource& source,
+        const vgeo::View& worldView,
+        vgeo::View& localView) noexcept {
+        const double sx = source.scale.x;
+        const double sy = source.scale.y;
+        const double sz = source.scale.z;
+        const double minScale = std::min({std::abs(sx), std::abs(sy), std::abs(sz)});
+        const double maxScale = std::max({std::abs(sx), std::abs(sy), std::abs(sz)});
+        if (!std::isfinite(sx) || !std::isfinite(sy) || !std::isfinite(sz) ||
+            !std::isfinite(minScale) || !std::isfinite(maxScale) ||
+            minScale <= 1e-8 || maxScale <= 1e-8) {
+            return false;
+        }
+
+        const Quat inverseRotation = source.orientation.normalized().inverse();
+        const Vec3 cameraDelta(
+            static_cast<double>(worldView.cameraPosition.x) - source.position.x,
+            static_cast<double>(worldView.cameraPosition.y) - source.position.y,
+            static_cast<double>(worldView.cameraPosition.z) - source.position.z);
+        const Vec3 cameraRotated = inverseRotation.rotate(cameraDelta);
+        const double focalScale = maxScale / minScale;
+
+        localView = worldView;
+        localView.cameraPosition = {
+            static_cast<float>(cameraRotated.x / sx),
+            static_cast<float>(cameraRotated.y / sy),
+            static_cast<float>(cameraRotated.z / sz)};
+        // A non-uniform transform can enlarge geometry and reduce local
+        // camera distance in different directions. The condition-number
+        // factor is conservative; uniform scaling remains exact.
+        localView.focalPixels = static_cast<float>(
+            static_cast<double>(worldView.focalPixels) * focalScale);
+        localView.nearPlane = static_cast<float>(
+            static_cast<double>(worldView.nearPlane) / maxScale);
+
+        if (worldView.useFrustum) {
+            for (std::size_t index = 0; index < worldView.frustum.size(); ++index) {
+                const auto& plane = worldView.frustum[index];
+                const Vec3 worldNormal(plane[0], plane[1], plane[2]);
+                const Vec3 rotatedNormal = inverseRotation.rotate(worldNormal);
+                const Vec3 localNormal(
+                    rotatedNormal.x * sx,
+                    rotatedNormal.y * sy,
+                    rotatedNormal.z * sz);
+                const double localD =
+                    static_cast<double>(plane[3]) +
+                    worldNormal.x * source.position.x +
+                    worldNormal.y * source.position.y +
+                    worldNormal.z * source.position.z;
+                const double normalLength = std::sqrt(
+                    localNormal.x * localNormal.x +
+                    localNormal.y * localNormal.y +
+                    localNormal.z * localNormal.z);
+                if (!std::isfinite(normalLength) || normalLength <= 1e-12 ||
+                    !std::isfinite(localD)) {
+                    return false;
+                }
+                localView.frustum[index] = {
+                    static_cast<float>(localNormal.x / normalLength),
+                    static_cast<float>(localNormal.y / normalLength),
+                    static_cast<float>(localNormal.z / normalLength),
+                    static_cast<float>(localD / normalLength)};
+            }
+        }
+        return std::isfinite(localView.cameraPosition.x) &&
+            std::isfinite(localView.cameraPosition.y) &&
+            std::isfinite(localView.cameraPosition.z) &&
+            std::isfinite(localView.focalPixels) &&
+            std::isfinite(localView.nearPlane) &&
+            localView.focalPixels >= 0.0f &&
+            localView.nearPlane > 0.0f;
+    }
+
     static std::uint64_t mix(std::uint64_t h,std::uint64_t v)noexcept{
         v^=v>>30;v*=0xBF58476D1CE4E5B9ull;v^=v>>27;
         v*=0x94D049BB133111EBull;v^=v>>31;
