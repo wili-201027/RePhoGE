@@ -28,14 +28,9 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         if (!prop.geometry) key.uniqueIdentity = prop.stableId;
     }
 
-    // Material asset identity can affect texture descriptors/pipeline variants.
-    // Per-object PBR/color values remain in the SSBO and do not split batches.
-    std::uint64_t materialHash = 1469598103934665603ull;
-    for (unsigned char ch : prop.material) {
-        materialHash ^= ch;
-        materialHash *= 1099511628211ull;
-    }
-    key.materialVariant = prop.material.empty() ? 0u : materialHash;
+    // A material asset name can select a descriptor/pipeline variant.
+    // Keep the full identity (rather than a hash) to avoid accidental collisions.
+    key.materialName = prop.material;
     return key;
 }
 
@@ -51,13 +46,16 @@ bool GpuInstanceBatcher::keyLess(
     if (a.geometryIdentity != b.geometryIdentity)
         return a.geometryIdentity < b.geometryIdentity;
     if (a.uniqueIdentity != b.uniqueIdentity)
+        if (a.uniqueIdentity != b.uniqueIdentity)
         return a.uniqueIdentity < b.uniqueIdentity;
+    return a.materialName < b.materialName;
     return a.materialVariant < b.materialVariant;
 }
 
 const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
     const RenderSnapshot& snapshot,
-    InstanceTransformHistory& history) {
+    InstanceTransformHistory& history,
+    const std::array<Vec3, 10>* roomIndirectRadiance) {
     frame_.instances.clear();
     frame_.batches.clear();
     frame_.geometryLeases.clear();
@@ -138,6 +136,16 @@ const GpuInstanceBatcher::Frame& GpuInstanceBatcher::build(
         // Vertex templates use roomId=-1; adding room+1 produces the actual
         // room ID in render_instanced.vert.
         record.indirectRoom[3] = static_cast<float>(prop.room + 1);
+        if (roomIndirectRadiance) {
+            constexpr float indirectGain = 3.0f;
+            const Vec3& radiance = (*roomIndirectRadiance)[prop.room];
+            record.indirectRoom[0] = indirectGain * prop.color[0] *
+                static_cast<float>(radiance.x);
+            record.indirectRoom[1] = indirectGain * prop.color[1] *
+                static_cast<float>(radiance.y);
+            record.indirectRoom[2] = indirectGain * prop.color[2] *
+                static_cast<float>(radiance.z);
+        }
         // MeshBuilder's neutral template defaults are roughness=0.82,
         // metallic=0 and AO=1.0. Store deltas because the shader adds the
         // instance data to template attributes.
