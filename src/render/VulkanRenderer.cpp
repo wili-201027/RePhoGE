@@ -2358,6 +2358,10 @@ struct VulkanRenderer::Impl {
     std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
     std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedRevision = {};
     std::array<std::size_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedCount = {};
+    std::array<std::vector<std::uint64_t>, MAX_FRAMES_IN_FLIGHT>
+        renderInstanceUploadedStableIds;
+    std::array<std::vector<std::uint64_t>, MAX_FRAMES_IN_FLIGHT>
+        renderInstanceUploadedSourceRevisions;
     std::array<rpge::render::GpuInstanceBatcher::Frame, MAX_FRAMES_IN_FLIGHT>
         gpuInstanceFrames;
     rpge::render::GpuInstanceBatcher gpuInstanceBatcher;
@@ -4759,42 +4763,51 @@ struct VulkanRenderer::Impl {
         if (required != 0 && buffer.mapped == nullptr)
             throw std::runtime_error("Render instance buffer is not persistently mapped");
 
-        // The buffer is frame-local. Compare against its last completed use and
-        // memcpy only dirty contiguous record ranges; static instances therefore
-        // stop generating upload traffic after their temporal history settles.
+        // Compare small revision metadata instead of 208 bytes for every
+        // stationary instance. Only current dynamic history (64 B) and room
+        // indirect radiance (12 B) need a narrow comparison on this fast path.
         const auto* source = frame.instances.data();
         auto* destination =
             static_cast<VulkanRendererInternal::GpuRenderInstanceData*>(buffer.mapped);
-        std::size_t index = 0;
-        while (index < required) {
-            while (index < required &&
-                   index < renderInstanceUploadedCount[frameIndex] &&
-                   std::memcmp(&destination[index], &source[index],
-                       sizeof(VulkanRendererInternal::GpuRenderInstanceData)) == 0) {
-                ++index;
+        auto& uploadedIds = renderInstanceUploadedStableIds[frameIndex];
+        auto& uploadedRevisions = renderInstanceUploadedSourceRevisions[frameIndex];
+        uploadedIds.resize(required, 0);
+        uploadedRevisions.resize(required, 0);
+        for (std::size_t index = 0; index < required; ++index) {
+            const bool sameIdentity =
+                index < renderInstanceUploadedCount[frameIndex] &&
+                uploadedIds[index] == frame.instanceStableIds[index] &&
+                uploadedRevisions[index] == frame.instanceRevisions[index];
+            if (!sameIdentity) {
+                std::memcpy(
+                    &destination[index], &source[index],
+                    sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+                gpuInstanceUploadBytes +=
+                    sizeof(VulkanRendererInternal::GpuRenderInstanceData);
+            } else {
+                if (std::memcmp(
+                        destination[index].previousWorldFromLocal,
+                        source[index].previousWorldFromLocal,
+                        sizeof(destination[index].previousWorldFromLocal)) != 0) {
+                    std::memcpy(
+                        destination[index].previousWorldFromLocal,
+                        source[index].previousWorldFromLocal,
+                        sizeof(destination[index].previousWorldFromLocal));
+                    gpuInstanceUploadBytes += sizeof(destination[index].previousWorldFromLocal);
+                }
+                if (std::memcmp(
+                        destination[index].indirectRoom,
+                        source[index].indirectRoom,
+                        sizeof(float) * 3u) != 0) {
+                    std::memcpy(
+                        destination[index].indirectRoom,
+                        source[index].indirectRoom,
+                        sizeof(float) * 3u);
+                    gpuInstanceUploadBytes += sizeof(float) * 3u;
+                }
             }
-            if (index == required) break;
-            const std::size_t first = index++;
-            while (index < required) {
-                const bool unchanged =
-                    index < renderInstanceUploadedCount[frameIndex] &&
-                    std::memcmp(&destination[index], &source[index],
-                        sizeof(VulkanRendererInternal::GpuRenderInstanceData)) == 0;
-                if (unchanged) break;
-                ++index;
-            }
-            const std::size_t count = index - first;
-            const VkDeviceSize offset =
-                static_cast<VkDeviceSize>(first) *
-                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
-            const VkDeviceSize bytes =
-                static_cast<VkDeviceSize>(count) *
-                sizeof(VulkanRendererInternal::GpuRenderInstanceData);
-            std::memcpy(
-                static_cast<std::uint8_t*>(buffer.mapped) + offset,
-                source + first,
-                static_cast<std::size_t>(bytes));
-            gpuInstanceUploadBytes += bytes;
+            uploadedIds[index] = frame.instanceStableIds[index];
+            uploadedRevisions[index] = frame.instanceRevisions[index];
         }
         renderInstanceUploadedCount[frameIndex] = required;
     }
