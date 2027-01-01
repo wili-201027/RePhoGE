@@ -33,6 +33,7 @@ GpuInstanceBatchKey GpuInstanceBatcher::makeKey(
         key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
             prop.geometry.get());
         key.detailRevision = detailRevision;
+        key.detailRevision = detailRevision;
         // Shared immutable geometry may batch across multiple objects. If the
         // snapshot has no immutable payload, isolate the object by stable ID.
         if (!prop.geometry) key.uniqueIdentity = prop.stableId;
