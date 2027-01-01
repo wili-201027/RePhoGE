@@ -119,6 +119,11 @@ int main(){
     // The GPU path consumes compact local positions and triangle indices.
     // Every emitted index must address the compact array, and each unique
     // source index must appear exactly once in first-use order.
+    // Refresh the source selection after the frustum-equivalence cases
+    // above, then exercise the GPU path which requests cluster IDs only.
+    assert(cache.select(source,view,0,selection,false));
+    assert(selection.sourceIndices.empty());
+    assert(!selection.selectedClusters.empty());
     std::vector<Vec3> localPositions;
     std::vector<std::uint32_t> localIndices;
     assert(cache.extractSelectedLocalGeometry(
