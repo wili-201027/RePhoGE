@@ -378,8 +378,10 @@ private:
         // factor is conservative; uniform scaling remains exact.
         localView.focalPixels = static_cast<float>(
             static_cast<double>(worldView.focalPixels) * focalScale);
+        // World-space depth can contract by minScale along the most
+        // compressed axis. Increase the local near plane conservatively.
         localView.nearPlane = static_cast<float>(
-            static_cast<double>(worldView.nearPlane) / maxScale);
+            static_cast<double>(worldView.nearPlane) / minScale);
 
         if (worldView.useFrustum) {
             for (std::size_t index = 0; index < worldView.frustum.size(); ++index) {
