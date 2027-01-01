@@ -448,6 +448,33 @@ int main() {
         break;
     }
     assert(movingPropAdvanced);
+
+    // A normal project world must not inherit FirstPerson showcase systems.
+    Scene ordinaryPreview(true);
+    ordinaryPreview.setPreviewOnly(true);
+    const std::filesystem::path ordinaryWorldPath =
+        std::filesystem::path(REPHOGE_PROJECT_CONTENT_DIR) /
+        "Levels" / "ThirdPersonMap.world";
+    assert(std::filesystem::exists(ordinaryWorldPath));
+    assert(ordinaryPreview.loadEditorWorld(ordinaryWorldPath.string()));
+    const auto ordinaryFrame0 =
+        ordinaryPreview.buildRenderSnapshot(2100);
+    assert(ordinaryFrame0.mapId ==
+           static_cast<std::uint32_t>(TestMap::EditorWorld));
+    assert(ordinaryFrame0.physicsShowcaseRoom == -1);
+    assert(ordinaryFrame0.physicsShowcaseMesh.empty());
+    assert(ordinaryFrame0.skinningVertices.empty());
+    assert(std::string(ordinaryPreview.zoneName()) == "EDITOR SCENE");
+    ordinaryPreview.update(1.0 / 30.0);
+    const auto ordinaryFrame1 =
+        ordinaryPreview.buildRenderSnapshot(2101);
+    assert(ordinaryFrame1.physicsShowcaseRoom == -1);
+    assert(ordinaryFrame1.physicsShowcaseMesh.empty());
+    assert(ordinaryFrame1.particleEmit.count == 0);
+
+    // Built-in demo maps keep their original names and behavior.
+    Scene demoScene;
+    assert(std::string(demoScene.zoneName()) == "PORTAL A");
 #endif
     return 0;
 }
