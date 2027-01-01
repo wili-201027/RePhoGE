@@ -6085,6 +6085,184 @@ struct VulkanRenderer::Impl {
         return activeRooms;
     }
 
+    void prepareDynamicGpuMeshes(
+        const rpge::render::RenderSnapshot& snapshot,
+        const vgeo::View& view,
+        std::uint32_t triangleBudget) {
+        preparedDynamicMeshSelectionRevisions.clear();
+        gpuInstancedDynamicMeshIds.clear();
+
+        const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
+        MeshBuilder builder;
+        const std::array<float, 3> white{1.0f, 1.0f, 1.0f};
+
+        for (const rpge::render::RenderPropSnapshot& prop : snapshot.props) {
+            if (prop.stableId == 0 ||
+                prop.primitive != static_cast<std::uint8_t>(DynamicPrimitive::Mesh) ||
+                prop.room < 0 || prop.room >= static_cast<int>(MAX_RENDER_ROOMS) ||
+                prop.surfaceMaterial.opacity < 0.999f ||
+                prop.surfaceMaterial.transmission > 0.0f ||
+                !prop.geometry ||
+                prop.geometry->revision != prop.geometryRevision ||
+                prop.geometry->vertices.size() < 3 ||
+                prop.geometry->indices.size() < 3 ||
+                prop.geometry->indices.size() % 3 != 0 ||
+                prop.size.x <= 0.0 || prop.size.y <= 0.0 || prop.size.z <= 0.0) {
+                continue;
+            }
+
+            DynamicMeshSource source;
+            source.stableId = prop.stableId;
+            source.geometryRevision = prop.geometryRevision;
+            source.position = prop.center;
+            source.scale = prop.size;
+            source.orientation = prop.orientation;
+            source.geometry = prop.geometry;
+            dynamicGeometry.buildOrUpdate(source);
+
+            DynamicMeshSelection selection;
+            if (!dynamicGeometry.select(source, view, triangleBudget, selection))
+                continue;
+
+            std::vector<Vec3> localPositions;
+            std::vector<std::uint32_t> localIndices;
+            if (!dynamicGeometry.extractSelectedLocalGeometry(
+                    source, selection, localPositions, localIndices) ||
+                localIndices.size() < 3 ||
+                localIndices.size() % 3 != 0) {
+                continue;
+            }
+
+            const std::uint64_t detailRevision =
+                dynamicSelectionFingerprint(selection.sourceIndices);
+            DynamicGpuMeshKey key;
+            key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
+                prop.geometry.get());
+            key.geometryRevision = prop.geometryRevision;
+            key.detailRevision = detailRevision;
+
+            auto found = dynamicGpuMeshCache.find(key);
+            if (found == dynamicGpuMeshCache.end()) {
+                std::vector<Vertex> localVertices;
+                builder.indexedMesh(
+                    localVertices, localPositions, localIndices, white);
+                if (localVertices.empty() ||
+                    localVertices.size() > std::numeric_limits<std::uint32_t>::max()) {
+                    continue;
+                }
+
+                std::vector<std::uint32_t> gpuIndices(localVertices.size());
+                std::iota(gpuIndices.begin(), gpuIndices.end(), 0u);
+                const std::size_t requiredBytes =
+                    localVertices.size() * sizeof(Vertex) +
+                    gpuIndices.size() * sizeof(std::uint32_t);
+                if (requiredBytes == 0 ||
+                    requiredBytes > dynamicGpuMeshCacheBudgetBytes) {
+                    continue;
+                }
+
+                // Evict only entries whose last GPU use is known complete and
+                // which are not needed by this snapshot. A cache miss never
+                // removes a buffer referenced by an in-flight command buffer.
+                while (dynamicGpuMeshCacheBytes >
+                       dynamicGpuMeshCacheBudgetBytes - requiredBytes) {
+                    auto victim = dynamicGpuMeshCache.end();
+                    for (auto it = dynamicGpuMeshCache.begin();
+                         it != dynamicGpuMeshCache.end(); ++it) {
+                        if (it->second.preparedFrame == snapshot.frameId ||
+                            it->second.lastUsedSerial > completedGpuSerial) {
+                            continue;
+                        }
+                        if (victim == dynamicGpuMeshCache.end() ||
+                            it->second.lastUsedSerial <
+                                victim->second.lastUsedSerial) {
+                            victim = it;
+                        }
+                    }
+                    if (victim == dynamicGpuMeshCache.end()) break;
+
+                    dynamicGpuMeshCacheBytes -= victim->second.residentBytes;
+                    destroyBuffer(victim->second.vertices);
+                    destroyBuffer(victim->second.indices);
+                    dynamicGpuMeshCache.erase(victim);
+                    ++dynamicGpuMeshCacheEvictions;
+                }
+
+                if (dynamicGpuMeshCacheBytes >
+                    dynamicGpuMeshCacheBudgetBytes - requiredBytes) {
+                    continue;
+                }
+
+                if (nextDynamicGpuMeshAllocationId == 0 ||
+                    nextDynamicGpuMeshAllocationId ==
+                        std::numeric_limits<std::uint64_t>::max()) {
+                    throw std::overflow_error(
+                        "Dynamic geometry GPU allocation identity exhausted");
+                }
+                const std::uint64_t allocationId =
+                    nextDynamicGpuMeshAllocationId++;
+                const std::string resourcePrefix =
+                    "geometry/instanced/dynamic/" + std::to_string(allocationId);
+                DynamicGpuMeshEntry entry;
+                try {
+                    entry.vertices = createVertexBuffer(
+                        localVertices, resourcePrefix + "/vertices");
+                    entry.indices = createIndexBuffer(
+                        gpuIndices, resourcePrefix + "/indices");
+                    if (entry.vertices.handle == VK_NULL_HANDLE ||
+                        entry.indices.handle == VK_NULL_HANDLE ||
+                        !entry.vertices.catalogResource ||
+                        !entry.indices.catalogResource) {
+                        destroyBuffer(entry.vertices);
+                        destroyBuffer(entry.indices);
+                        continue;
+                    }
+                } catch (...) {
+                    destroyBuffer(entry.vertices);
+                    destroyBuffer(entry.indices);
+                    continue;
+                }
+
+                entry.indexCount = static_cast<std::uint32_t>(gpuIndices.size());
+                entry.residentBytes = static_cast<std::size_t>(
+                    entry.vertices.size + entry.indices.size);
+                entry.geometryLease = prop.geometry;
+                entry.selectedIndices = selection.sourceIndices;
+                entry.preparedFrame = snapshot.frameId;
+                entry.lastUsedSerial = frameSerial;
+
+                auto inserted = dynamicGpuMeshCache.emplace(key, std::move(entry));
+                if (!inserted.second) {
+                    destroyBuffer(inserted.first->second.vertices);
+                    destroyBuffer(inserted.first->second.indices);
+                    continue;
+                }
+                dynamicGpuMeshCacheBytes += inserted.first->second.residentBytes;
+                found = inserted.first;
+                ++dynamicGpuMeshCacheMisses;
+            } else {
+                ++dynamicGpuMeshCacheHits;
+                found->second.preparedFrame = snapshot.frameId;
+                found->second.lastUsedSerial = std::max(
+                    found->second.lastUsedSerial, frameSerial);
+            }
+
+            DynamicGpuMeshEntry& entry = found->second;
+            if (!entry.geometryLease ||
+                entry.geometryLease.get() != prop.geometry.get() ||
+                entry.indexCount == 0 ||
+                !resourceCatalog.markResourceUsed(
+                    entry.vertices.catalogResource, frameSerial) ||
+                !resourceCatalog.markResourceUsed(
+                    entry.indices.catalogResource, frameSerial)) {
+                continue;
+            }
+
+            preparedDynamicMeshSelectionRevisions[prop.stableId] = detailRevision;
+            gpuInstancedDynamicMeshIds.insert(prop.stableId);
+        }
+    }
+
     void updateSceneLighting(
         const rpge::render::RenderSnapshot& snapshot,
         std::size_t frameIndex) {
@@ -6151,6 +6329,9 @@ struct VulkanRenderer::Impl {
         meshTemplateCache.resetFrameCounters();
         buildDynamicSceneBuckets(
             snapshot, surfaceLighting, dynamicSceneBuckets);
+        dynamicGpuMeshCacheHits = 0;
+        dynamicGpuMeshCacheMisses = 0;
+        prepareDynamicGpuMeshes(snapshot, dynamicView, DynamicTriangleBudget);
 
         for (std::size_t room = 0; room < MAX_RENDER_ROOMS; ++room) {
             if (roomBufferRevisions[frameIndex][room] !=
