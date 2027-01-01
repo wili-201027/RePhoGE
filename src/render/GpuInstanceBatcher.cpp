@@ -66,7 +66,9 @@ void GpuInstanceBatcher::build(
     const RenderSnapshot& snapshot,
     InstanceTransformHistory& history,
     Frame& output,
-    const std::array<Vec3, 10>* roomIndirectRadiance) {
+    const std::array<Vec3, 10>* roomIndirectRadiance,
+    bool includeTranslucent,
+    std::uint32_t primitiveMask) {
     output.instances.clear();
     output.batches.clear();
     output.geometryLeases.clear();
@@ -87,10 +89,20 @@ void GpuInstanceBatcher::build(
 
     std::uint64_t sourceOrder = 0;
     for (const RenderPropSnapshot& prop : snapshot.props) {
+        const std::uint64_t currentOrder = sourceOrder++;
         if (prop.stableId == 0 ||
             prop.room < 0 || prop.room >= 10 ||
             pending_.size() >= UINT32_MAX) {
             ++output.stats.skippedInvalid;
+            continue;
+        }
+        const bool translucent =
+            prop.surfaceMaterial.opacity < 0.999f ||
+            prop.surfaceMaterial.transmission > 0.0f;
+        if ((translucent && !includeTranslucent) ||
+            prop.primitive >= 32u ||
+            (primitiveMask & (1u << prop.primitive)) == 0u) {
+            ++output.stats.skippedUnsupported;
             continue;
         }
         if (!seenStableIds_.insert(prop.stableId).second) {
@@ -127,7 +139,7 @@ void GpuInstanceBatcher::build(
         history.stageMatrix(prop.stableId, current);
 
         Pending item;
-        item.key = makeKey(prop, sourceOrder);
+        item.key = makeKey(prop, currentOrder);
         item.stableId = prop.stableId;
         if (prop.geometry &&
             retainedGeometry_.insert(prop.geometry.get()).second) {
@@ -169,7 +181,6 @@ void GpuInstanceBatcher::build(
         record.surfaceEffects[2] = static_cast<float>(prop.surfaceMaterial.transmission);
         record.surfaceEffects[3] = prop.surfaceMaterial.alphaMasked ? 1.0f : 0.0f;
         pending_.push_back(std::move(item));
-        ++sourceOrder;
     }
 
     std::sort(pending_.begin(), pending_.end(),
