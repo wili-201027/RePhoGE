@@ -105,12 +105,24 @@ public:
     // setMovingPropGeometry() for edits that should be versioned explicitly.
     std::vector<MovingTestProp>& mutableMovingProps() {
         for (MovingTestProp& prop : movingProps_) {
+            // Materialize the legacy vectors only when a caller explicitly
+            // asks for mutable access. Versioned props otherwise keep a
+            // single immutable geometry allocation shared with snapshots.
+            if (prop.geometrySnapshot &&
+                prop.meshVertices.empty() && prop.meshIndices.empty()) {
+                prop.meshVertices = prop.geometrySnapshot->vertices;
+                prop.meshIndices = prop.geometrySnapshot->indices;
+            }
             prop.hasLegacyMutableAccess = true;
             if (!prop.meshVertices.empty() || !prop.meshIndices.empty()) {
                 ++prop.geometryRevision;
+                if (prop.geometryRevision == 0) ++prop.geometryRevision;
                 prop.geometrySnapshot.reset();
+                prop.hasGeometryContentFingerprint = false;
             }
             ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            prop.hasRenderStateFingerprint = false;
         }
         return movingProps_;
     }
