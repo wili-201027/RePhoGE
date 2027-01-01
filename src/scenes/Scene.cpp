@@ -89,6 +89,7 @@ std::uint64_t renderPropFingerprint(const MovingTestProp& prop) noexcept {
     add(prop.motionPhase);
     add(prop.color[0]); add(prop.color[1]); add(prop.color[2]);
     add(prop.room);
+    add(prop.geometryRevision);
     add(prop.surfaceMaterial.roughness);
     add(prop.surfaceMaterial.metallic);
     add(prop.surfaceMaterial.ambientOcclusion);
@@ -525,8 +526,8 @@ void Scene::rebuildEditorSceneView() {
             prop.geometryRevision = editorWorldRevision_ + 1;
             auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
             geometry->revision = prop.geometryRevision;
-            geometry->vertices = prop.meshVertices;
-            geometry->indices = prop.meshIndices;
+            geometry->vertices = std::move(prop.meshVertices);
+            geometry->indices = std::move(prop.meshIndices);
             prop.geometrySnapshot = std::move(geometry);
         }
         prop.orientation = Quat::fromAxisAngle(
