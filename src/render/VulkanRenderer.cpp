@@ -1,5 +1,6 @@
 #define GLFW_INCLUDE_VULKAN
 #include "render/GpuInstanceTable.h"
+#include "render/GpuInstanceBatcher.h"
 #include "render/RenderMeshTemplateCache.h"
 #include <GLFW/glfw3.h>
 #include <vulkan/vulkan.h>
@@ -37,6 +38,7 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -2350,10 +2352,15 @@ struct VulkanRenderer::Impl {
     std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> renderInstanceCapacity = {};
     std::array<std::uint64_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedRevision = {};
     std::array<std::size_t, MAX_FRAMES_IN_FLIGHT> renderInstanceUploadedCount = {};
-    rpge::render::GpuInstanceTable gpuInstanceTable;
-    rpge::render::InstanceTransformHistory gpuInstanceTransformHistory;
-    rpge::render::GpuInstanceTable::SyncStats gpuInstanceSyncStats{};
+    std::array<rpge::render::GpuInstanceBatcher::Frame, MAX_FRAMES_IN_FLIGHT>
+        gpuInstanceFrames;
+    rpge::render::GpuInstanceBatcher gpuInstanceBatcher;
+    rpge::render::InstanceTransformHistory gpuInstancedTransformHistory;
+    rpge::render::GpuInstanceBatchStats gpuInstanceBatchStats{};
     std::uint64_t gpuInstanceUploadBytes = 0;
+    std::array<Buffer, 4> builtinInstancedVertexBuffers{};
+    std::array<Buffer, 4> builtinInstancedIndexBuffers{};
+    std::array<std::uint32_t, 4> builtinInstancedIndexCounts{};
     SampledImage wallNormalMap;
     SampledImage wallAoMap;
     SampledImage cubeAlphaMask;
@@ -4588,6 +4595,57 @@ struct VulkanRenderer::Impl {
                 catalogKey,
                 buffer.handle,
                 buffer.memory,
+                static_cast<std::uint64_t>(requirements.size));
+        }
+        return buffer;
+    }
+
+    Buffer createIndexBuffer(
+        const std::vector<std::uint32_t>& indices,
+        const std::string& catalogKey = {}) {
+        if (indices.empty()) return {};
+        Buffer buffer;
+        buffer.size = static_cast<VkDeviceSize>(
+            indices.size() * sizeof(std::uint32_t));
+        buffer.vertexCount = static_cast<std::uint32_t>(indices.size());
+
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = buffer.size;
+        info.usage = VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
+                "vkCreateBuffer(index buffer)");
+
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(index buffer)");
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(index buffer)");
+            void* mapped = nullptr;
+            checkVk(vkMapMemory(device, buffer.memory, 0, buffer.size, 0, &mapped),
+                    "vkMapMemory(index buffer)");
+            std::memcpy(mapped, indices.data(), static_cast<std::size_t>(buffer.size));
+            vkUnmapMemory(device, buffer.memory);
+        } catch (...) {
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
+        }
+        if (!catalogKey.empty()) {
+            buffer.catalogResource = resourceCatalog.adoptBuffer(
+                catalogKey, buffer.handle, buffer.memory,
                 static_cast<std::uint64_t>(requirements.size));
         }
         return buffer;
