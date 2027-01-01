@@ -1791,11 +1791,13 @@ std::vector<TFFSELDirectLight> buildLightingSources(
         lights.push_back({
             source.position, source.color, source.energy, source.room, -1
         });
-        if (source.room == 3) {
+        // Portal bounce lights belong to the built-in demo. Authored editor
+        // worlds must respect the room assigned to each light in the asset.
+        if (!editorWorld && source.room == 3) {
             lights.push_back({
                 source.position, source.color, source.energy * 0.75, 4, -4
             });
-        } else if (source.room == 5) {
+        } else if (!editorWorld && source.room == 5) {
             lights.push_back({
                 source.position, source.color, source.energy * 0.75, 4, -5
             });
