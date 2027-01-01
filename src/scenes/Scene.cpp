@@ -1073,7 +1073,7 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     snapshot.skinningPalette = skinningPalette_;
     snapshot.previousSkinningPalette = previousSkinningPalette_;
     const bool editorLaboratory =
-        editorWorld_ && editorWorld_->name == "firstpersonmap";
+        editorWorld_ && editorWorld_->name == "firstpersonenginelab";
     const bool showPhysicsShowcase =
         editorLaboratory ||
         (!editorWorld_ && map_ == TestMap::OpenLighting);
@@ -1093,7 +1093,7 @@ void Scene::update(double dt) {
     rebuildEditorSceneView();
     simulationTime_ += dt;
     const bool editorLaboratory =
-        editorWorld_ && editorWorld_->name == "firstpersonmap";
+        editorWorld_ && editorWorld_->name == "firstpersonenginelab";
     const bool showcaseEnabled =
         (map_ == TestMap::OpenLighting && !editorWorld_) || editorLaboratory;
     if (showcaseEnabled) physicsShowcase_.step(dt);
@@ -1392,7 +1392,7 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
 const char* Scene::zoneName() const {
     if (map_ == TestMap::EditorWorld) {
         if (!editorWorld_) return "EMPTY PREVIEW";
-        if (editorWorld_->name != "firstpersonmap") return "EDITOR SCENE";
+        if (editorWorld_->name != "firstpersonenginelab") return "EDITOR SCENE";
         if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
             cameraPosition_.z < -5.0) return "AUDIO INPUT";
         if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
