@@ -6439,7 +6439,8 @@ struct VulkanRenderer::Impl {
                 buildDynamicSceneMesh(
                     dynamicSceneBuckets, surfaceLighting, static_cast<int>(room), true,
                     objectMotion, dynamicGeometry, meshTemplateCache,
-                    dynamicView, DynamicTriangleBudget);
+                    dynamicView, DynamicTriangleBudget,
+                    gpuInstancedDynamicMeshIds);
             updateVertexBuffer(
                 translucentBuffers[frameIndex][room], translucentMesh);
         }
