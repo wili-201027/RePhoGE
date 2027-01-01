@@ -495,6 +495,33 @@ if(BUILD_TESTING)
     )
     add_test(NAME SceneControlsTests COMMAND SceneControlsTests)
 
+    # Scene snapshot and versioned moving-prop API coverage. This deliberately
+    # links the real Scene implementation rather than a test-only mock.
+    add_executable(RenderSnapshotTests
+        tests/RenderSnapshotTests.cpp
+        src/scenes/Scene.cpp
+        src/core/InputSystem.cpp
+        src/physics/RigidBody.cpp
+        src/physics/PhysicsEngine.cpp
+        src/Systems/Chemistry.cpp
+        src/Systems/TFFSELSystem.cpp
+        src/Systems/PortalSystem.cpp
+        src/Systems/GravityConfig.cpp
+    )
+    target_include_directories(RenderSnapshotTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/Systems
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
+    )
+    target_link_libraries(RenderSnapshotTests PRIVATE glfw)
+    target_link_libraries(RenderSnapshotTests PRIVATE rephoge_animation_core)
+    target_link_libraries(RenderSnapshotTests PRIVATE rephoge_physicsx_core)
+    target_compile_definitions(RenderSnapshotTests PRIVATE
+        TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
+        REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"
+    )
+    add_test(NAME RenderSnapshotTests COMMAND RenderSnapshotTests)
+
     add_executable(ShadowVisibilityTests tests/ShadowVisibilityTests.cpp)
     target_include_directories(ShadowVisibilityTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
