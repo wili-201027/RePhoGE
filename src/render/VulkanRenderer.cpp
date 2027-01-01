@@ -1982,6 +1982,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
         }
         case DynamicPrimitive::Mesh: {
             std::vector<std::uint32_t> selectedIndices;
+            std::uint64_t selectionRevision = 0;
             bool selectedVirtualLod = false;
             if (prop.stableId != 0 && prop.geometry &&
                 prop.meshVertices().size() >= 3 &&
@@ -1999,6 +2000,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
                 if (dynamicGeometry.select(
                         source, dynamicView, dynamicTriangleBudget, selection)) {
                     selectedIndices = std::move(selection.sourceIndices);
+                    selectionRevision = selection.selectionRevision;
                     selectedVirtualLod = !selectedIndices.empty();
                 }
             }
@@ -2009,9 +2011,7 @@ std::vector<Vertex> buildDynamicSceneMesh(
             key.geometryRevision = prop.geometryRevision;
             key.geometryIdentity = reinterpret_cast<std::uintptr_t>(
                 prop.geometry.get());
-            key.detailRevision = selectedVirtualLod
-                ? dynamicGeometrySelectionRevision(prop.stableId)
-                : 0u;
+            key.detailRevision = selectedVirtualLod ? selectionRevision : 0u;
 
             const auto localTemplate = meshTemplateCache.getOrCreate(
                 key, [&](std::vector<Vertex>& localVertices) {
