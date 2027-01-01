@@ -1,0 +1,86 @@
+#pragma once
+
+#include "render/GpuInstanceTransforms.h"
+#include "render/RenderSnapshot.h"
+#include "render/VulkanRendererTypes.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace rpge::render {
+
+// A draw batch is one contiguous range in Frame::instances. The key captures
+// immutable geometry identity plus render-pass compatibility (room/opacity).
+// Color and PBR values stay per-instance and therefore do not split batches.
+struct GpuInstanceBatchKey {
+    std::uint8_t primitive = 0;
+    int room = 0;
+    bool translucent = false;
+    std::uint64_t geometryRevision = 0;
+    std::uintptr_t geometryIdentity = 0;
+    std::uint64_t uniqueIdentity = 0;
+
+    friend bool operator==(const GpuInstanceBatchKey& a,
+                           const GpuInstanceBatchKey& b) noexcept {
+        return a.primitive == b.primitive &&
+               a.room == b.room &&
+               a.translucent == b.translucent &&
+               a.geometryRevision == b.geometryRevision &&
+               a.geometryIdentity == b.geometryIdentity &&
+               a.uniqueIdentity == b.uniqueIdentity;
+    }
+};
+
+struct GpuInstanceBatch {
+    GpuInstanceBatchKey key;
+    std::uint32_t firstInstance = 0;
+    std::uint32_t instanceCount = 0;
+};
+
+struct GpuInstanceBatchStats {
+    std::size_t sourceProps = 0;
+    std::size_t instances = 0;
+    std::size_t batches = 0;
+    std::size_t skippedInvalid = 0;
+    std::size_t duplicateStableIds = 0;
+};
+
+class GpuInstanceBatcher {
+public:
+    using GpuRecord = VulkanRendererInternal::GpuRenderInstanceData;
+
+    struct Frame {
+        std::vector<GpuRecord> instances;
+        std::vector<GpuInstanceBatch> batches;
+        GpuInstanceBatchStats stats;
+        std::uint64_t frameId = 0;
+    };
+
+    // Build on the render-preparation thread. Call commitSubmittedFrame only
+    // after the corresponding Vulkan submission succeeds.
+    const Frame& build(const RenderSnapshot& snapshot,
+                       InstanceTransformHistory& history);
+
+    static void commitSubmittedFrame(InstanceTransformHistory& history) {
+        history.commitFrame();
+    }
+
+    const Frame& frame() const noexcept { return frame_; }
+
+private:
+    struct Pending {
+        GpuInstanceBatchKey key;
+        std::uint64_t stableId = 0;
+        GpuRecord record{};
+    };
+
+    static GpuInstanceBatchKey makeKey(const RenderPropSnapshot& prop) noexcept;
+    static bool keyLess(const GpuInstanceBatchKey& a,
+                        const GpuInstanceBatchKey& b) noexcept;
+
+    Frame frame_;
+    std::vector<Pending> pending_;
+};
+
+} // namespace rpge::render
