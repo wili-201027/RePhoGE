@@ -71,7 +71,9 @@ public:
 
     template <class Factory>
     std::shared_ptr<const VertexArray> getOrCreate(
-        const RenderMeshTemplateKey& key, Factory&& factory) {
+        const RenderMeshTemplateKey& key,
+        Factory&& factory,
+        std::shared_ptr<const void> identityLease = {}) {
         auto found = entries_.find(key);
         if (found != entries_.end()) {
             lru_.splice(lru_.begin(), lru_, found->second.lruPosition);
@@ -104,6 +106,7 @@ public:
         lru_.push_front(key);
         Entry entry;
         entry.vertices = vertices;
+        entry.identityLease = std::move(identityLease);
         entry.bytes = bytes;
         entry.lruPosition = lru_.begin();
         try {
@@ -157,6 +160,7 @@ public:
 private:
     struct Entry {
         std::shared_ptr<const VertexArray> vertices;
+        std::shared_ptr<const void> identityLease;
         std::size_t bytes = 0;
         std::list<RenderMeshTemplateKey>::iterator lruPosition;
     };
