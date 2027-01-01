@@ -708,13 +708,17 @@ bool Scene::setMovingPropGeometry(
             std::numeric_limits<std::uint64_t>::max()) {
             return false;
         }
+        // Build the immutable payload before mutating Scene state. Allocation
+        // failure therefore leaves the previous mesh and revisions intact.
+        const std::uint64_t nextGeometryRevision = prop.geometryRevision + 1;
+        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
+        geometry->revision = nextGeometryRevision;
+        geometry->vertices = vertices;
+        geometry->indices = indices;
+
         prop.meshVertices = std::move(vertices);
         prop.meshIndices = std::move(indices);
-        ++prop.geometryRevision;
-        auto geometry = std::make_shared<rpge::render::RenderGeometrySnapshot>();
-        geometry->revision = prop.geometryRevision;
-        geometry->vertices = prop.meshVertices;
-        geometry->indices = prop.meshIndices;
+        prop.geometryRevision = nextGeometryRevision;
         prop.geometrySnapshot = std::move(geometry);
         prop.geometryContentFingerprint =
             renderGeometryContentFingerprint(prop);
@@ -942,6 +946,12 @@ void Scene::update(double dt) {
             nextCenter.z != prop.center.z) {
             prop.center = nextCenter;
             ++prop.instanceRevision;
+            if (prop.instanceRevision == 0) ++prop.instanceRevision;
+            // Keep the compact render-state fingerprint synchronized with
+            // engine-driven animation so snapshot publication does not bump
+            // the same transform revision a second time.
+            prop.renderStateFingerprint = renderPropFingerprint(prop);
+            prop.hasRenderStateFingerprint = true;
         }
     }
     for (MovingTestLight& light : movingLights_) {
