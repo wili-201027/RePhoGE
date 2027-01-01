@@ -47,8 +47,8 @@
                         <ColumnDefinition Width="16" />
                         <ColumnDefinition Width="*" />
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Click="OpenProject_OnClick" Background="Transparent"
-                            BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+                    <Button Grid.Column="0" Click="OpenProject_OnClick" Style="{StaticResource HubActionButton}"
+                            HorizontalContentAlignment="Stretch">
                         <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="1" CornerRadius="10" Padding="22">
                             <Grid>
@@ -78,8 +78,8 @@
                         </Border>
                     </Button>
 
-                    <Button Grid.Column="2" Click="CreateProject_OnClick" Background="Transparent"
-                            BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+                    <Button Grid.Column="2" Click="CreateProject_OnClick" Style="{StaticResource HubActionButton}"
+                            HorizontalContentAlignment="Stretch">
                         <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="1" CornerRadius="10" Padding="22">
                             <Grid>
@@ -109,8 +109,8 @@
                         </Border>
                     </Button>
 
-                    <Button Grid.Column="4" Command="{Binding OpenDemoCommand}" Background="Transparent"
-                            BorderThickness="0" Padding="0" HorizontalContentAlignment="Stretch">
+                    <Button Grid.Column="4" Command="{Binding OpenDemoCommand}" Style="{StaticResource HubActionButton}"
+                            HorizontalContentAlignment="Stretch">
                         <Border Background="{StaticResource PanelBrush}" BorderBrush="{StaticResource LineBrush}"
                                 BorderThickness="1" CornerRadius="10" Padding="22">
                             <Grid>
