@@ -55,6 +55,8 @@ struct GpuInstanceBatchStats {
     std::size_t skippedUnsupported = 0;
     std::size_t transformCacheHits = 0;
     std::size_t transformRebuilds = 0;
+    std::size_t sortCacheHits = 0;
+    std::size_t sortRebuilds = 0;
 };
 
 class GpuInstanceBatcher {
@@ -112,7 +114,12 @@ private:
         InstanceMatrix worldFromLocal{};
     };
 
+    // Cached sorted index order. It is valid only while the accepted source
+    // sequence (stable IDs + complete batch keys) remains exactly equal.
     std::vector<std::size_t> order_;
+    std::vector<std::uint64_t> cachedLayoutStableIds_;
+    std::vector<GpuInstanceBatchKey> cachedLayoutKeys_;
+    bool sortCacheValid_ = false;
     std::unordered_set<std::uint64_t> seenStableIds_;
     std::unordered_map<std::uint64_t, CachedTransform> transformCache_;
     std::unordered_set<const RenderGeometrySnapshot*> retainedGeometry_;
