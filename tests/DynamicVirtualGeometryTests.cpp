@@ -63,6 +63,44 @@ int main(){
     assert(localSelection.stats.triangles==transformedSelection.stats.triangles);
     assert(cache.erase(transformedSource.stableId));
 
+    // Frustum planes must also be transformed into object-local space. The
+    // local and world frusta below describe the same transformed box volume.
+    vgeo::View localFrustumView=view;
+    localFrustumView.useFrustum=true;
+    localFrustumView.frustum={{
+        {{ 1.0f, 0.0f, 0.0f, 2.5f}},
+        {{-1.0f, 0.0f, 0.0f, 2.5f}},
+        {{ 0.0f, 1.0f, 0.0f, 2.5f}},
+        {{ 0.0f,-1.0f, 0.0f, 2.5f}},
+        {{ 0.0f, 0.0f, 1.0f, 2.0f}},
+        {{ 0.0f, 0.0f,-1.0f, 3.0f}}
+    }};
+    vgeo::View worldFrustumView=localFrustumView;
+    worldFrustumView.frustum={{
+        {{ 1.0f, 0.0f, 0.0f, 0.0f}},
+        {{-1.0f, 0.0f, 0.0f,10.0f}},
+        {{ 0.0f, 1.0f, 0.0f, 2.0f}},
+        {{ 0.0f,-1.0f, 0.0f, 8.0f}},
+        {{ 0.0f, 0.0f, 1.0f, 8.0f}},
+        {{ 0.0f, 0.0f,-1.0f, 2.0f}}
+    }};
+    rpge::render::DynamicMeshSource frustumSource=source;
+    frustumSource.position=Vec3(5.0,3.0,-4.0);
+    frustumSource.scale=Vec3(2.0,2.0,2.0);
+    worldFrustumView.cameraPosition={
+        static_cast<float>(frustumSource.position.x+2.0*view.cameraPosition.x),
+        static_cast<float>(frustumSource.position.y+2.0*view.cameraPosition.y),
+        static_cast<float>(frustumSource.position.z+2.0*view.cameraPosition.z)};
+    rpge::render::DynamicMeshSelection localFrustumSelection;
+    rpge::render::DynamicMeshSelection worldFrustumSelection;
+    assert(cache.select(source,localFrustumView,0,localFrustumSelection));
+    assert(cache.select(
+        frustumSource,worldFrustumView,0,worldFrustumSelection));
+    assert(localFrustumSelection.sourceIndices==
+           worldFrustumSelection.sourceIndices);
+    assert(localFrustumSelection.stats.triangles==
+           worldFrustumSelection.stats.triangles);
+
     // The GPU path consumes compact local positions and triangle indices.
     // Every emitted index must address the compact array, and each unique
     // source index must appear exactly once in first-use order.
