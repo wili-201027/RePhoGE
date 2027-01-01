@@ -4703,6 +4703,7 @@ struct VulkanRenderer::Impl {
 
     void uploadRenderInstances(std::size_t frameIndex,
                                const rpge::render::RenderSnapshot& snapshot) {
+        gpuInstanceUploadBytes = 0;
         if (frameIndex >= renderInstanceBuffers.size())
             throw std::out_of_range("Invalid render instance frame slot");
 
@@ -6171,6 +6172,9 @@ struct VulkanRenderer::Impl {
         extra += " | GEO H " + std::to_string(geometryCacheStats.hits) +
             " M " + std::to_string(geometryCacheStats.misses) +
             " K " + std::to_string(geometryCacheStats.residentBytes / 1024u);
+        extra += " | INST " + std::to_string(gpuInstanceBatchStats.instances) +
+            " B " + std::to_string(gpuInstanceBatchStats.batches) +
+            " UP " + std::to_string(gpuInstanceUploadBytes / 1024u) + " KB";
         if (static_cast<TestMap>(snapshot.mapId) == TestMap::OpenLighting) {
             std::string fog = lighting::fogTypeName(
                 static_cast<lighting::FogDensityType>(snapshot.chamberFogType));
@@ -8259,6 +8263,7 @@ struct VulkanRenderer::Impl {
         updateSceneLighting(snapshot, currentFrame);
         refreshEnvironment(snapshot);
         updateLightingBuffer(snapshot, currentFrame);
+        uploadRenderInstances(currentFrame, snapshot);
         updateOverlay(snapshot, fps, currentFrame);
         if (snapshot.hasParticleInput) {
             pendingParticleEmit = snapshot.particleEmit;
@@ -8267,7 +8272,6 @@ struct VulkanRenderer::Impl {
         }
         if(captureRequested&&captureSupported)ensureCaptureBuffer();
         const std::uint64_t frameSerial = pendingGpuSubmissionSerial();
-        uploadRenderInstances(currentFrame, snapshot);
         recordCommands(frame.commandBuffer, imageIndex, snapshot, frameSerial);
         hasPendingParticleInput = false;
         framePreparationMilliseconds =
