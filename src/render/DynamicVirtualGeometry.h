@@ -11,7 +11,6 @@
 #include <memory>
 #include <cmath>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -327,14 +326,20 @@ public:
     }
     void clear(){entries_.clear();sharedMeshes_.clear();}
     std::size_t size()const noexcept{return entries_.size();}
-    DynamicGeometryStats stats() const {
-        DynamicGeometryStats result;result.cachedMeshes=entries_.size();
-        result.rebuiltMeshes=rebuiltMeshes_;
-        std::unordered_set<const vgeo::VirtualMesh*> counted;
-        for(const auto& item:entries_)if(item.second.valid&&item.second.mesh) {
-            if(counted.insert(item.second.mesh.get()).second)
-                result.sourceTriangles+=item.second.mesh->sourceTriangleCount();
-            result.selectedTriangles+=item.second.selectionStats.triangles;
+    DynamicGeometryStats stats() const noexcept {
+        DynamicGeometryStats result;
+        result.cachedMeshes = entries_.size();
+        result.rebuiltMeshes = rebuiltMeshes_;
+        // The weak shared-mesh table contains one key per geometry revision
+        // and build-options tuple, so it already enumerates unique hierarchies.
+        // Locking weak_ptrs avoids allocating a temporary set every frame.
+        for (const auto& shared : sharedMeshes_) {
+            if (const auto mesh = shared.second.lock())
+                result.sourceTriangles += mesh->sourceTriangleCount();
+        }
+        for (const auto& item : entries_) {
+            if (item.second.valid)
+                result.selectedTriangles += item.second.selectionStats.triangles;
         }
         return result;
     }
