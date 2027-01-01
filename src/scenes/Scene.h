@@ -242,7 +242,7 @@ public:
     }
     const std::vector<anim::SkinVertex>& skinningVertices() const {
         if (map_ == TestMap::EditorWorld &&
-            (!editorWorld_ || editorWorld_->name != "firstpersonmap")) {
+            (!editorWorld_ || editorWorld_->name != "firstpersonenginelab")) {
             static const std::vector<anim::SkinVertex> empty;
             return empty;
         }
