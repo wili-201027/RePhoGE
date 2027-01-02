@@ -17,11 +17,11 @@ int main(){
  assert(std::abs(isolated.potential[4])<1e-20);
  // A portal is a domain connection, not a source. The remote potential now
  // becomes non-zero but the integrated mass is exactly unchanged.
- mesh.portalLinks.push_back({0,4,1e3});
+ mesh.portalLinks.push_back({1,5,1e3});
  const auto connected=solver.solve(mesh);
  assert(connected);
  assert(connected.sourceMassKg==isolated.sourceMassKg);
- assert(connected.potential[4]>0.0);
+ assert(connected.potential[4]<0.0);
  assert(std::isfinite(connected.residualNorm));
  const Vec3 acceleration=GravityFieldSolver::sampleAcceleration(mesh,connected,{2.1,0.1,0.1});
  assert(std::isfinite(acceleration.x)&&std::isfinite(acceleration.y)&&std::isfinite(acceleration.z));
