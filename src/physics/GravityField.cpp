@@ -284,4 +284,190 @@ Vec3 GravityFieldSolver::sampleAcceleration(
     }
     return Vec3();
 }
+GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
+    const std::vector<GravitySourceAabb>& sources,
+    PortalSystem& portals,
+    GravityFieldBuildConfig config) {
+    GravityFieldMesh mesh;
+    const auto validVector=[](const Vec3& value) {
+        return finite(value);
+    };
+    if(sources.empty()) return mesh;
+    if(!std::isfinite(config.cellSize)||config.cellSize<=0.0)
+        config.cellSize=1.0;
+    if(!std::isfinite(config.paddingCells)||config.paddingCells<0.5)
+        config.paddingCells=1.5;
+    config.maximumNodes=std::clamp(config.maximumNodes,64u,1000000u);
+    config.maximumCells=std::clamp(config.maximumCells,8u,500000u);
+    if(!std::isfinite(config.portalConductance)||config.portalConductance<=0.0)
+        config.portalConductance=100.0;
+
+    Vec3 minimum(std::numeric_limits<double>::max(),
+                 std::numeric_limits<double>::max(),
+                 std::numeric_limits<double>::max());
+    Vec3 maximum(-std::numeric_limits<double>::max(),
+                 -std::numeric_limits<double>::max(),
+                 -std::numeric_limits<double>::max());
+    bool hasValidSource=false;
+    for(const GravitySourceAabb& source:sources) {
+        if(!validVector(source.center)||!validVector(source.halfExtent)||
+           !std::isfinite(source.massKg)||source.massKg<=0.0||
+           source.halfExtent.x<=0.0||source.halfExtent.y<=0.0||
+           source.halfExtent.z<=0.0) continue;
+        minimum.x=std::min(minimum.x,source.center.x-source.halfExtent.x);
+        minimum.y=std::min(minimum.y,source.center.y-source.halfExtent.y);
+        minimum.z=std::min(minimum.z,source.center.z-source.halfExtent.z);
+        maximum.x=std::max(maximum.x,source.center.x+source.halfExtent.x);
+        maximum.y=std::max(maximum.y,source.center.y+source.halfExtent.y);
+        maximum.z=std::max(maximum.z,source.center.z+source.halfExtent.z);
+        hasValidSource=true;
+    }
+    if(!hasValidSource) return mesh;
+
+    // Include all portal mouths in the computational domain. A portal only
+    // influences topology; no source term is created at the mouth.
+    for(const Portal& portal:portals.portals()) {
+        const double radius=std::sqrt(portal.halfWidth*portal.halfWidth+
+                                      portal.halfHeight*portal.halfHeight);
+        if(!validVector(portal.center)||!std::isfinite(radius)) continue;
+        minimum.x=std::min(minimum.x,portal.center.x-radius);
+        minimum.y=std::min(minimum.y,portal.center.y-radius);
+        minimum.z=std::min(minimum.z,portal.center.z-radius);
+        maximum.x=std::max(maximum.x,portal.center.x+radius);
+        maximum.y=std::max(maximum.y,portal.center.y+radius);
+        maximum.z=std::max(maximum.z,portal.center.z+radius);
+    }
+
+    double cell=config.cellSize;
+    std::uint32_t nx=0,ny=0,nz=0;
+    // Estimate before mutating bounds; then increase cell size until bounded.
+    for(int attempt=0;attempt<24;++attempt) {
+        const double padding=cell*config.paddingCells;
+        const double sx=std::max(cell*2.0,maximum.x-minimum.x+2.0*padding);
+        const double sy=std::max(cell*2.0,maximum.y-minimum.y+2.0*padding);
+        const double sz=std::max(cell*2.0,maximum.z-minimum.z+2.0*padding);
+        nx=std::clamp(static_cast<std::uint32_t>(std::ceil(sx/cell)),2u,256u);
+        ny=std::clamp(static_cast<std::uint32_t>(std::ceil(sy/cell)),2u,256u);
+        nz=std::clamp(static_cast<std::uint32_t>(std::ceil(sz/cell)),2u,256u);
+        const std::uint64_t nodes=static_cast<std::uint64_t>(nx+1)*(ny+1)*(nz+1);
+        const std::uint64_t cells=static_cast<std::uint64_t>(nx)*ny*nz;
+        if(nodes<=config.maximumNodes&&cells<=config.maximumCells) break;
+        cell*=1.35;
+    }
+    const std::uint64_t nodeCount64=static_cast<std::uint64_t>(nx+1)*(ny+1)*(nz+1);
+    const std::uint64_t cellCount64=static_cast<std::uint64_t>(nx)*ny*nz;
+    if(nodeCount64>config.maximumNodes||cellCount64>config.maximumCells||
+       nodeCount64>std::numeric_limits<std::uint32_t>::max()) return {};
+
+    const double padding=cell*config.paddingCells;
+    minimum.x-=padding; minimum.y-=padding; minimum.z-=padding;
+    const Vec3 extent(maximum.x-minimum.x+padding,
+                     maximum.y-minimum.y+padding,
+                     maximum.z-minimum.z+padding);
+    const Vec3 step(extent.x/nx,extent.y/ny,extent.z/nz);
+    // Keep cells approximately isotropic after integer dimension rounding.
+    // The true per-axis step is used by both node positions and FEM elements.
+    const std::size_t nodeCount=static_cast<std::size_t>(nodeCount64);
+    mesh.nodes.resize(nodeCount);
+    mesh.fixedPotentialNodes.assign(nodeCount,0);
+    const auto nodeIndex=[&](std::uint32_t x,std::uint32_t y,std::uint32_t z) {
+        return static_cast<std::uint32_t>((z*(ny+1)+y)*(nx+1)+x);
+    };
+    for(std::uint32_t z=0;z<=nz;++z)
+      for(std::uint32_t y=0;y<=ny;++y)
+       for(std::uint32_t x=0;x<=nx;++x) {
+        const std::uint32_t id=nodeIndex(x,y,z);
+        mesh.nodes[id]=Vec3(minimum.x+step.x*x,
+                            minimum.y+step.y*y,
+                            minimum.z+step.z*z);
+        if(x==0||y==0||z==0||x==nx||y==ny||z==nz)
+            mesh.fixedPotentialNodes[id]=1;
+    }
+
+    constexpr std::array<std::array<std::uint32_t,4>,6> decomposition={{
+        {{0,5,1,7}},{{0,1,3,7}},{{0,3,2,7}},
+        {{0,2,6,7}},{{0,6,4,7}},{{0,4,5,7}}
+    }};
+    constexpr std::array<std::array<std::uint32_t,3>,8> corner={{
+        {{0,0,0}},{{1,0,0}},{{0,1,0}},{{1,1,0}},
+        {{0,0,1}},{{1,0,1}},{{0,1,1}},{{1,1,1}}
+    }};
+    mesh.tetrahedra.reserve(static_cast<std::size_t>(cellCount64)*6u);
+    std::vector<Vec3> centroids;
+    centroids.reserve(static_cast<std::size_t>(cellCount64)*6u);
+    for(std::uint32_t z=0;z<nz;++z)
+      for(std::uint32_t y=0;y<ny;++y)
+       for(std::uint32_t x=0;x<nx;++x) {
+        std::array<std::uint32_t,8> cube{};
+        for(std::size_t c=0;c<8;++c)
+            cube[c]=nodeIndex(x+corner[c][0],y+corner[c][1],z+corner[c][2]);
+        for(const auto& tetra:decomposition) {
+            GravityTetrahedron element;
+            Vec3 centroid;
+            for(std::size_t n=0;n<4;++n) {
+                element.nodes[n]=cube[tetra[n]];
+                centroid=add(centroid,mesh.nodes[element.nodes[n]]);
+            }
+            centroids.push_back(mul(centroid,0.25));
+            mesh.tetrahedra.push_back(element);
+        }
+    }
+
+    // Conserve the authored mass exactly. Each source contributes a uniform
+    // density over the tetrahedra whose centroids lie inside its world AABB.
+    for(const GravitySourceAabb& source:sources) {
+        if(!validVector(source.center)||!validVector(source.halfExtent)||
+           !std::isfinite(source.massKg)||source.massKg<=0.0||
+           source.halfExtent.x<=0.0||source.halfExtent.y<=0.0||
+           source.halfExtent.z<=0.0) continue;
+        std::vector<std::size_t> occupied;
+        occupied.reserve(32);
+        double nearestDistance=std::numeric_limits<double>::max();
+        std::size_t nearest=0;
+        for(std::size_t i=0;i<centroids.size();++i) {
+            const Vec3 delta=sub(centroids[i],source.center);
+            const double distance=dot(delta,delta);
+            if(distance<nearestDistance){nearestDistance=distance;nearest=i;}
+            if(std::abs(delta.x)<=source.halfExtent.x&&
+               std::abs(delta.y)<=source.halfExtent.y&&
+               std::abs(delta.z)<=source.halfExtent.z)
+                occupied.push_back(i);
+        }
+        if(occupied.empty()) occupied.push_back(nearest);
+        const double tetraVolume=std::abs(step.x*step.y*step.z)/6.0;
+        const double elementDensity=source.massKg/
+            (static_cast<double>(occupied.size())*tetraVolume);
+        for(std::size_t index:occupied)
+            mesh.tetrahedra[index].massDensityKgPerM3+=elementDensity;
+    }
+
+    // Pair matching samples in corresponding local aperture coordinates.
+    // A nearest-grid mapping preserves a stable, deterministic FEM boundary.
+    for(const Portal& portal:portals.portals()) {
+        std::vector<std::uint32_t> boundary;
+        boundary.reserve(9);
+        const Quat orientation=portal.rotation();
+        for(int v=-1;v<=1;++v)for(int u=-1;u<=1;++u) {
+            const Vec3 local(portal.halfWidth*0.75*u,
+                             portal.halfHeight*0.75*v,0.0);
+            const Vec3 world=add(portal.center,orientation.rotate(local));
+            const auto nearestAxis=[](double value,double origin,double delta,
+                                      std::uint32_t count) {
+                const double coordinate=(value-origin)/delta;
+                return static_cast<std::uint32_t>(std::clamp(
+                    static_cast<int>(std::llround(coordinate)),0,
+                    static_cast<int>(count)));
+            };
+            const std::uint32_t x=nearestAxis(world.x,minimum.x,step.x,nx);
+            const std::uint32_t y=nearestAxis(world.y,minimum.y,step.y,ny);
+            const std::uint32_t z=nearestAxis(world.z,minimum.z,step.z,nz);
+            boundary.push_back(nodeIndex(x,y,z));
+        }
+        portals.setGravityBoundaryNodes(portal.stableId,std::move(boundary));
+    }
+    mesh.portalLinks=GravityFieldSolver::portalLinksFrom(
+        portals,config.portalConductance);
+    return mesh;
+}
+
 } // namespace rpge::physics

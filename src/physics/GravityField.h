@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rpge::physics {
@@ -35,6 +36,34 @@ struct GravityFieldMesh {
     // Portal mouth nodes must be supplied in matching local-aperture order.
     std::vector<GravityPortalLink> portalLinks;
 };
+ 
+// Geometry supplied by the active world. Geometry is represented by an
+// oriented object's conservative world-space AABB; its mass is distributed
+// over occupied FEM elements without adding artificial mass at portals.
+struct GravitySourceAabb {
+    Vec3 center;
+    Vec3 halfExtent{0.5, 0.5, 0.5};
+    double massKg = 0.0;
+};
+
+struct GravityFieldBuildConfig {
+    double cellSize = 1.0;
+    double paddingCells = 1.5;
+    std::uint32_t maximumNodes = 16000;
+    std::uint32_t maximumCells = 12000;
+    double portalConductance = 100.0;
+};
+
+class GravityFieldMeshBuilder {
+public:
+    // Builds a deterministic, conforming six-tetrahedra-per-cell structured
+    // mesh. The portal system receives the generated mouth-node correspondence.
+    static GravityFieldMesh buildFromAabbs(
+        const std::vector<GravitySourceAabb>& sources,
+        PortalSystem& portals,
+        GravityFieldBuildConfig config = {});
+};
+
 
 struct GravityFieldConfig {
     double gravitationalConstant = 6.67430e-11;

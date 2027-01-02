@@ -421,6 +421,21 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
     )
     add_test(NAME PhysicsEngineTests COMMAND PhysicsEngineTests)
+    add_executable(FluidsTests tests/FluidsTests.cpp)
+    target_include_directories(FluidsTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(FluidsTests PRIVATE rephoge_fluids_core)
+    add_test(NAME FluidsTests COMMAND FluidsTests)
+
+    add_executable(GravityFieldTests
+        tests/GravityFieldTests.cpp
+        src/physics/GravityField.cpp
+        src/Systems/PortalSystem.cpp
+    )
+    target_include_directories(GravityFieldTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME GravityFieldTests COMMAND GravityFieldTests)
+
 
     add_executable(RenderGraphTests
         tests/RenderGraphTests.cpp

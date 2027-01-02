@@ -278,6 +278,17 @@ bool PortalSystem::setPortalScale(PortalId id, double uniformScale) {
     return true;
 }
 
+bool PortalSystem::setGravityBoundaryNodes(
+    PortalId id, std::vector<std::uint32_t> nodeIndices) {
+    const std::size_t index=indexOf(id);
+    if(index==InvalidIndex) return false;
+    auto& nodes=portals_[index].gravityBoundaryNodes;
+    if(nodes==nodeIndices) return true;
+    nodes=std::move(nodeIndices);
+    return true;
+}
+
+
 std::size_t PortalSystem::linkedIndex(std::size_t entryIndex) const noexcept {
     if (entryIndex >= portals_.size()) return InvalidIndex;
     return indexOf(portals_[entryIndex].linkedPortalId);

@@ -66,6 +66,10 @@ public:
     bool removePortal(PortalId id);
     bool linkPortals(PortalId first, PortalId second);
     bool setPortalScale(PortalId id, double uniformScale);
+    // FEM uses these ordered mouth nodes to connect potential across paired
+    // apertures. This metadata never contributes source mass.
+    bool setGravityBoundaryNodes(
+        PortalId id, std::vector<std::uint32_t> nodeIndices);
 
     Vec3 mapPosition(const Vec3& position, std::size_t entryIndex) const;
     Vec3 mapPositionById(const Vec3& position, PortalId entryId) const;

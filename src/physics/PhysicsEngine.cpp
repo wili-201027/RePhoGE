@@ -1,4 +1,5 @@
 #include "PhysicsEngine.h"
+#include "physics/GravityField.h"
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -41,6 +42,16 @@ void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
         }
 
         Vec3 acceleration = safeGravity;
+        if (gravityFieldMesh_ && gravityField_ && *gravityField_) {
+            const Vec3 fieldAcceleration =
+                rpge::physics::GravityFieldSolver::sampleAcceleration(
+                    *gravityFieldMesh_, *gravityField_, body->pos);
+            const double fieldScale =
+                std::isfinite(gravityFieldScale) ? gravityFieldScale : 1.0;
+            acceleration.x += fieldAcceleration.x * fieldScale;
+            acceleration.y += fieldAcceleration.y * fieldScale;
+            acceleration.z += fieldAcceleration.z * fieldScale;
+        }
         for (const rpge::physics::FrictionVolume& volume : frictionVolumes_) {
             const double influence = volume.influence(body->pos);
             if (influence <= 0.0) continue;

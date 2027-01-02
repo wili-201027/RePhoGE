@@ -1,4 +1,6 @@
 #include "physics/PhysicsEngine.h"
+#include "physics/GravityField.h"
+#include <memory>
 
 #ifdef NDEBUG
 #undef NDEBUG
@@ -33,6 +35,24 @@ int main() {
     physics.step(airBodies, 0.1);
     assert(inAir.vel.x < 3.0 && inAir.vel.x > 1.0);
     physics.setFrictionVolumes({});
+    // FEM acceleration is sampled into the exact rigid-body integration path.
+    auto gravityMesh = std::make_shared<rpge::physics::GravityFieldMesh>();
+    gravityMesh->nodes = {
+        Vec3(0,0,0), Vec3(1,0,0), Vec3(0,1,0), Vec3(0,0,1)
+    };
+    gravityMesh->tetrahedra.push_back({{0,1,2,3}, 0.0});
+    auto gravityField = std::make_shared<rpge::physics::GravityFieldResult>();
+    gravityField->converged = true;
+    gravityField->nodalAcceleration.assign(4, Vec3(4.0, 0.0, 0.0));
+    physics.setGravityField(gravityMesh, gravityField);
+    RigidBody fieldBody;
+    fieldBody.pos = Vec3(0.1,0.1,0.1);
+    std::vector<RigidBody*> fieldBodies = {&fieldBody};
+    physics.gravity = Vec3();
+    physics.step(fieldBodies, 0.1);
+    assert(std::abs(fieldBody.vel.x - 0.4) < 1e-8);
+    physics.clearGravityField();
+
 
     // Dynamic sphere collision along X.
     RigidBody first;

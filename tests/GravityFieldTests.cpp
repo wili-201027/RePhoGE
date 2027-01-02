@@ -1,4 +1,5 @@
 #include "physics/GravityField.h"
+#include "Systems/PortalSystem.h"
 #include <cassert>
 #include <cmath>
 
@@ -35,4 +36,36 @@ int main(){
  assert(!solver.solve(mesh));
  PortalSystem portals;
  portals.portal(0); // the legacy pair remains available
+ // Geometry-derived mesh conserves authored source mass and pairs portal
+ // mouths as topology only.
+ PortalSystem pair;
+ std::vector<GravitySourceAabb> sources = {
+     {Vec3(0,0,0), Vec3(0.5,0.5,0.5), 12.0},
+     {Vec3(4,0,0), Vec3(0.5,0.5,0.5), 3.0}
+ };
+ GravityFieldBuildConfig buildConfig;
+ buildConfig.cellSize = 0.5;
+ buildConfig.maximumNodes = 16000;
+ const GravityFieldMesh generated =
+     GravityFieldMeshBuilder::buildFromAabbs(sources,pair,buildConfig);
+ assert(generated.nodes.size() >= 64);
+ assert(!generated.tetrahedra.empty());
+ double generatedMass = 0.0;
+ for(const auto& element : generated.tetrahedra) {
+     const auto& a=generated.nodes[element.nodes[0]];
+     const auto& b=generated.nodes[element.nodes[1]];
+     const auto& c=generated.nodes[element.nodes[2]];
+     const auto& d=generated.nodes[element.nodes[3]];
+     const Vec3 ab(b.x-a.x,b.y-a.y,b.z-a.z);
+     const Vec3 ac(c.x-a.x,c.y-a.y,c.z-a.z);
+     const Vec3 ad(d.x-a.x,d.y-a.y,d.z-a.z);
+     const Vec3 cross(ac.y*ad.z-ac.z*ad.y,
+                      ac.z*ad.x-ac.x*ad.z,
+                      ac.x*ad.y-ac.y*ad.x);
+     const double volume=std::abs(ab.x*cross.x+ab.y*cross.y+ab.z*cross.z)/6.0;
+     generatedMass += element.massDensityKgPerM3 * volume;
+ }
+ assert(std::abs(generatedMass - 15.0) < 1e-6);
+ assert(!generated.portalLinks.empty());
+
 }
