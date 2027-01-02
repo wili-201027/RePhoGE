@@ -100,7 +100,6 @@ vec3 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
 }
 
 void main() {
-    vec2 margin2K = vec2(4.0) / pc.highResSize;
     // History is stored at the final output extent. Do not crop it again here:
     // the low-resolution source is already padded and cropped by lowUv.
     vec2 uv2K = outUV;
