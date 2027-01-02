@@ -146,8 +146,7 @@ struct VulkanPostFxExecutor::Impl {
             if (imageIndex >= depthResourceHandles.size()) return {};
             return depthResourceHandles[imageIndex];
         }
-        const auto target = targets.find(
-            name == "sceneColor" ? "postfxInput" : name);
+        const auto target = targets.find(name);
         if (target == targets.end() ||
             target->second.physicalIndex >= physicalTargets.size() ||
             frameIndex >= config.frameCount) {
@@ -219,13 +218,6 @@ struct VulkanPostFxExecutor::Impl {
             throw std::invalid_argument("Invalid Vulkan postprocess configuration");
         }
 
-        Pass cropPass;
-        cropPass.desc.name = "crop_taau";
-        cropPass.desc.shader = "crop_taau.frag";
-        cropPass.desc.inputs = {"taauRaw"};
-        cropPass.desc.output = "postfxInput";
-        cropPass.desc.resolutionScale = 1.0f;
-        passes.push_back(std::move(cropPass));
         for (postfx::PassDesc& desc :
              postfx::PostProcessStack().buildPassList()) {
             Pass pass;
@@ -425,7 +417,7 @@ struct VulkanPostFxExecutor::Impl {
         for (const Pass& pass : passes) {
             for (const std::string& input : pass.desc.inputs) {
                 const std::string resolved =
-                    input == "sceneColor" ? "postfxInput" : input;
+                    input == "sceneColor" ? "taauRaw" : input;
                 if (resourceIds.find(resolved) != resourceIds.end()) continue;
                 const auto external = graph.importResource(
                     resolved, makeImageDesc(fullExtent, false));
@@ -630,7 +622,7 @@ struct VulkanPostFxExecutor::Impl {
             }
             return config.depthViews[imageIndex];
         }
-        const auto target = targets.find(name == "sceneColor" ? "postfxInput" : name);
+        const auto target = targets.find(name);
         if (target == targets.end() ||
             target->second.physicalIndex >= physicalTargets.size() ||
             frameIndex >= config.frameCount) {
