@@ -152,10 +152,11 @@ void main() {
     float currentWeightSum = 0.0;
     for (int i = 0; i < 9; ++i) {
         vec2 delta = vec2(coords[i]) - sourcePosition;
-        float spatialDistance = 2.29 * dot(delta, delta);
-        float spatialWeight = 1.0 / (1.0 + spatialDistance);
-        float depthDistance = abs(depths[i] - centerDepth) * DEPTH_SHARPNESS;
-        float depthWeight = 1.0 / (1.0 + depthDistance);
+        // Preserve the original Gaussian reconstruction and depth rejection.
+        // The performance win in this revision comes from removing redundant
+        // texture fetches, not weakening the reconstruction kernel.
+        float spatialWeight = exp(-2.29 * dot(delta, delta));
+        float depthWeight = exp(-abs(depths[i] - centerDepth) * DEPTH_SHARPNESS);
         float weight = spatialWeight * depthWeight;
         currentSum += tmSamples[i] * weight;
         currentWeightSum += weight;
