@@ -174,7 +174,7 @@ else()
     include(cmake/RePhoGEModules.cmake)
     rephoge_add_module(fluids SOURCES src/modules/fluids/Fluids.cpp)
     rephoge_add_module(acoustics
-        SOURCES src/modules/acoustics/Acoustics.cpp src/Systems/PortalSystem.cpp)
+        SOURCES src/modules/acoustics/Acoustics.cpp)
     rephoge_add_module(postprocess
         SOURCES src/modules/postprocess/PostProcess.cpp
         SHADERS src/modules/postprocess/shaders/fullscreen.vert
@@ -195,9 +195,6 @@ else()
     )
     rephoge_add_module(scripting SOURCES src/modules/scripting/VisualScript.cpp)
     target_link_libraries(Game3DBase PRIVATE rephoge_scripting_core)
-    rephoge_add_module(fluids SOURCES src/modules/fluids/Fluids.cpp)
-    rephoge_add_module(acoustics
-        SOURCES src/modules/acoustics/Acoustics.cpp src/Systems/PortalSystem.cpp)
 endif()
 target_link_libraries(Game3DBase PRIVATE rephoge_animation_core)
 target_link_libraries(Game3DBase PRIVATE rephoge_fluids_core rephoge_acoustics_core)
