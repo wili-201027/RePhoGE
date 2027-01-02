@@ -52,7 +52,7 @@
                     </StackPanel>
                 </Grid>
                 <WrapPanel Grid.Row="1" VerticalAlignment="Center">
-                    <TextBlock Text="RESOLUTION" Foreground="{StaticResource TextMutedBrush}"
+                    <TextBlock Text="RENDER SCALE" Foreground="{StaticResource TextMutedBrush}"
                                FontSize="8" VerticalAlignment="Center" Margin="0,0,6,0" />
                     <ComboBox x:Name="RenderScaleCombo" Style="{StaticResource DarkComboBox}"
                               Width="92" Height="25" SelectedIndex="1"
