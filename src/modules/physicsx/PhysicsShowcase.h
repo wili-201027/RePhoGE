@@ -6,6 +6,7 @@
 // Sin GLFW/Vulkan: probado en PhysicsShowcaseTests.
 #include "modules/physicsx/RenderBridge.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
