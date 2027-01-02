@@ -116,6 +116,10 @@ private:
     bool editorPreviewOnly_ = true;
     bool runtimePaused_ = false;
     bool showFpsInViewport_ = true;
+    std::uint32_t editorRenderScaleIndex_ = 1;
+    bool editorFxaaEnabled_ = false;
+    bool editorFogEnabled_ = true;
+    std::uint32_t editorTaauDebugMode_ = 0;
     std::uint64_t scriptObjectCounter_ = 1;
 
     bool connectEditorPipe();
