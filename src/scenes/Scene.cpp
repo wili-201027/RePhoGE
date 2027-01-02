@@ -261,6 +261,171 @@ void buildEditorShapeMesh(const std::string& type,
 }
 }
 
+void Scene::initializeFirstPersonLaboratory() {
+    fluidRenderProps_.clear();
+    labFluid_ = fluids::SphFluid();
+    labAcousticScene_ = acoustics::AcousticScene();
+    labAcousticResult_ = {};
+    labReverbParams_ = {};
+    gameHud_.clear();
+    chem = Chemistry();
+    firstPersonLabInitialized_ =
+        editorWorld_ && editorWorld_->name == "firstpersonenginelab";
+    if (!firstPersonLabInitialized_) return;
+
+    // Live SPH liquid in a dedicated, bounded pool in room 8.
+    fluids::SphParams params;
+    params.h = 0.34f;
+    params.restDensity = 1000.0f;
+    params.stiffness = 300.0f;
+    params.viscosity = 6.0f;
+    params.surfaceTension = 0.015f;
+    params.gravity = {0.0f, -9.81f, 0.0f};
+    params.boundsMin = {82.9f, 0.18f, 7.9f};
+    params.boundsMax = {88.1f, 3.2f, 12.9f};
+    params.boundDamping = 0.08f;
+    params.maxSpeed = 8.0f;
+    labFluid_ = fluids::SphFluid(params);
+    labFluid_.addBlock({84.0f, 1.05f, 8.95f},
+                       {85.2f, 2.01f, 10.15f}, 0.24f);
+
+    fluidRenderProps_.reserve(labFluid_.count());
+    for (std::size_t i = 0; i < labFluid_.count(); ++i) {
+        const fluids::V3 p = labFluid_.position(i);
+        MovingTestProp particle;
+        particle.stableId = 0xF100000000000000ull + i;
+        particle.instanceRevision = 1;
+        particle.primitive = DynamicPrimitive::Sphere;
+        particle.center = Vec3(p.x, p.y, p.z);
+        particle.baseCenter = particle.center;
+        particle.size = Vec3(0.19, 0.19, 0.19);
+        particle.color = {0.12f, 0.48f, 0.82f};
+        particle.room = 8;
+        particle.surfaceMaterial = SurfaceMaterial{
+            0.12f, 0.08f, 0.92f, 0.035f, 1.0f, 0.0f, false};
+        particle.material = "Water";
+        fluidRenderProps_.push_back(std::move(particle));
+    }
+
+    // Seed the real mass-action A + B -> C solver for a visible reaction.
+    chem.species["A"] = 4.0;
+    chem.species["B"] = 4.0;
+    chem.species["C"] = 0.0;
+
+    // Acoustic analysis in the audio room: occlusion, rolloff, Doppler, pan,
+    // propagation delay, and Sabine reverberation. Playback needs a device backend.
+    labAcousticScene_.portals = &portals;
+    labAcousticScene_.rooms.push_back({
+        6, Vec3(25.0, 0.0, -15.0), Vec3(35.0, 3.0, -5.0), 0.32});
+    if (editorWorld_) {
+        for (const auto& owned : editorWorld_->geometryObjects()) {
+            const WorldGeometryObject& o = *owned;
+            if (o.room != 6 || o.type == "MovingLight") continue;
+            const Vec3 half(
+                std::max(0.05, std::abs(o.size.x) * 0.5),
+                std::max(0.05, std::abs(o.size.y) * 0.5),
+                std::max(0.05, std::abs(o.size.z) * 0.5));
+            labAcousticScene_.occluders.push_back({
+                Vec3(o.position.x-half.x,o.position.y-half.y,o.position.z-half.z),
+                Vec3(o.position.x+half.x,o.position.y+half.y,o.position.z+half.z),
+                0.32, 1150.0});
+        }
+    }
+    labAcousticSource_.position = Vec3(30.0, 2.35, -10.0);
+    labAcousticSource_.volume = 1.0;
+    labAcousticSource_.refDistance = 1.0;
+    labAcousticSource_.maxDistance = 24.0;
+    labAcousticSource_.rolloffFactor = 1.15;
+    labAcousticSource_.model = acoustics::Rolloff::Inverse;
+    labAcousticSource_.dopplerFactor = 1.0;
+    updateFirstPersonLaboratoryHud();
+}
+
+void Scene::updateFirstPersonLaboratory(double dt) {
+    if (!firstPersonLabInitialized_) return;
+    const double safeDt = std::min(std::max(dt, 0.0), 0.05);
+    if (safeDt > 0.0 && labFluid_.count() > 0) {
+        const int steps = std::max(1, static_cast<int>(std::ceil(safeDt / 0.001)));
+        const float substep = static_cast<float>(safeDt / steps);
+        for (int step = 0; step < steps; ++step) labFluid_.step(substep);
+        const std::size_t count = std::min(fluidRenderProps_.size(), labFluid_.count());
+        for (std::size_t i = 0; i < count; ++i) {
+            const fluids::V3 p = labFluid_.position(i);
+            MovingTestProp& particle = fluidRenderProps_[i];
+            const Vec3 next(p.x, p.y, p.z);
+            if (next.x != particle.center.x || next.y != particle.center.y ||
+                next.z != particle.center.z) {
+                particle.center = next;
+                particle.baseCenter = next;
+                ++particle.instanceRevision;
+                if (particle.instanceRevision == 0) ++particle.instanceRevision;
+            }
+        }
+    }
+
+    const double phase = simulationTime_ * 0.85;
+    labAcousticSource_.position = Vec3(
+        30.0, 2.35, -10.0 + std::sin(phase) * 1.2);
+    labAcousticSource_.velocity = Vec3(
+        0.0, 0.0, std::cos(phase) * 1.02);
+    acoustics::Listener listener;
+    listener.position = cameraPosition_;
+    listener.forward = cameraRotation_.forward();
+    listener.up = cameraUp_;
+    listener.velocity = Vec3();
+    labAcousticResult_ = labAcousticScene_.evaluate(
+        listener, labAcousticSource_);
+    labReverbParams_ = labAcousticScene_.reverbAt(cameraPosition_);
+    updateFirstPersonLaboratoryHud();
+}
+
+void Scene::updateFirstPersonLaboratoryHud() {
+    if (!firstPersonLabInitialized_) return;
+    gameHud_.clear();
+    if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
+        cameraPosition_.z >= -15.0 && cameraPosition_.z < -5.0) {
+        std::ostringstream audio;
+        audio << std::fixed << std::setprecision(2)
+              << "ACOUSTICS | GAIN " << labAcousticResult_.gain
+              << " | PAN " << labAcousticResult_.pan
+              << " | DOPPLER " << labAcousticResult_.dopplerPitch
+              << " | DELAY " << labAcousticResult_.delaySeconds * 1000.0 << " MS";
+        gameHud_.push_back(audio.str());
+        std::ostringstream room;
+        room << std::fixed << std::setprecision(2)
+             << "ROOM RT60 " << labReverbParams_.rt60
+             << " S | WET " << labReverbParams_.wet
+             << " | LOWPASS " << labAcousticResult_.lowpassHz << " HZ"
+             << (labAcousticResult_.occluded ? " | OCCLUDED" : " | CLEAR");
+        gameHud_.push_back(room.str());
+    } else if (cameraPosition_.x >= 80.0 && cameraPosition_.x < 100.0 &&
+               cameraPosition_.z > 6.0) {
+        std::ostringstream liquid;
+        liquid << std::fixed << std::setprecision(0)
+               << "SPH LIQUID | PARTICLES " << labFluid_.count()
+               << " | MEAN DENSITY " << labFluid_.averageDensity() << " KG/M3";
+        gameHud_.push_back(liquid.str());
+        std::ostringstream energy;
+        energy << std::fixed << std::setprecision(2)
+               << "KINETIC ENERGY " << labFluid_.kineticEnergy()
+               << " | SUBSTEP <= 1 MS | WALL DAMPING ENABLED";
+        gameHud_.push_back(energy.str());
+    } else if (cameraPosition_.x >= 25.0 && cameraPosition_.x < 35.0 &&
+               cameraPosition_.z >= -5.0 && cameraPosition_.z <= 5.0) {
+        gameHud_.push_back(
+            "PHYSX | XPBD CLOTH | RAYCAST VEHICLE | FRACTURE SHARDS " +
+            std::to_string(physicsShowcase_.shardCount()));
+    } else if (cameraPosition_.x >= 100.0) {
+        std::ostringstream chemistry;
+        chemistry << std::fixed << std::setprecision(2)
+                  << "REACTION A + B -> C | A " << chem.species["A"]
+                  << " | B " << chem.species["B"]
+                  << " | C " << chem.species["C"];
+        gameHud_.push_back(chemistry.str());
+        gameHud_.push_back("MASS-ACTION KINETICS | ACTIVE LAB CHEMISTRY");
+    }
+}
+
 Scene::Scene(bool editorMode) {
     gravityConfig.load(TFFSEL_GRAVITY_CONFIG);
     cameraUp_ = gravityConfig.up();
@@ -485,6 +650,7 @@ bool Scene::loadEditorWorld(const std::string& path) {
     firstMouseSample_ = true;
     pendingMouseDeltaX_ = pendingMouseDeltaY_ = 0.0;
     rebuildEditorSceneView();
+    initializeFirstPersonLaboratory();
     return true;
 }
 
@@ -501,6 +667,13 @@ bool Scene::unloadEditorWorld() {
     editorLightStableIds_.clear();
     movingProps_.clear();
     movingLights_.clear();
+    fluidRenderProps_.clear();
+    labFluid_ = fluids::SphFluid();
+    labAcousticScene_ = acoustics::AcousticScene();
+    labAcousticResult_ = {};
+    labReverbParams_ = {};
+    gameHud_.clear();
+    firstPersonLabInitialized_ = false;
     map_ = TestMap::PortalRooms;
     cameraPosition_ = Vec3(0.0, 1.6, 3.0);
     cameraRotation_ = cameraOrientation(0.0, 0.0, cameraUp_);
@@ -1018,6 +1191,28 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
         }
     }
 
+    // SPH particles are dynamic, independently identified render props.
+    snapshot.props.reserve(snapshot.props.size() + fluidRenderProps_.size());
+    snapshot.movingObjects.reserve(snapshot.movingObjects.size() + fluidRenderProps_.size());
+    for (const MovingTestProp& prop : fluidRenderProps_) {
+        rpge::render::RenderPropSnapshot copy;
+        copy.stableId = prop.stableId;
+        copy.instanceRevision = prop.instanceRevision;
+        copy.primitive = static_cast<std::uint8_t>(prop.primitive);
+        copy.orientation = prop.orientation;
+        copy.geometryRevision = prop.geometryRevision;
+        copy.geometry = prop.geometrySnapshot;
+        copy.center = prop.center;
+        copy.size = prop.size;
+        copy.color = prop.color;
+        copy.room = prop.room;
+        copy.surfaceMaterial = prop.surfaceMaterial;
+        copy.material = prop.material;
+        snapshot.props.push_back(std::move(copy));
+        snapshot.movingObjects.push_back({
+            prop.stableId, {prop.center.x, prop.center.y, prop.center.z}});
+    }
+
     snapshot.movingLightData.reserve(movingLights_.size());
     snapshot.movingLights.reserve(movingLights_.size());
     for (const MovingTestLight& light : movingLights_) {
@@ -1097,6 +1292,7 @@ void Scene::update(double dt) {
     const bool showcaseEnabled =
         (map_ == TestMap::OpenLighting && !editorWorld_) || editorLaboratory;
     if (showcaseEnabled) physicsShowcase_.step(dt);
+    if (editorLaboratory) updateFirstPersonLaboratory(dt);
 
     const bool emitParticles =
         particlesEnabled_ && ((!previewOnly_ && !editorWorld_) || editorLaboratory);
@@ -1173,13 +1369,16 @@ void Scene::update(double dt) {
             light.basePosition.z + light.motionAxis.z * offset);
     }
 
-    // Preview advances authored motion and the isolated physics showcase,
-    // but does not advance gameplay rigid bodies, chemistry or game hooks.
+    // Run chemistry for the dedicated lab both in editor preview and play;
+    // ordinary preview worlds still do not advance gameplay chemistry.
+    if (editorLaboratory) chem.step(dt);
+
+    // Preview advances authored motion, physicsx, SPH and the lab reaction.
     if (previewOnly_) return;
 
     std::vector<RigidBody*> bodies = {&bodyA, &bodyB};
     physics.step(bodies, dt);
-    chem.step(dt);
+    if (!editorLaboratory) chem.step(dt);
     tffsel.update(bodies, dt);
     if (fixedUpdateHook_) fixedUpdateHook_(*this, dt);
 }
