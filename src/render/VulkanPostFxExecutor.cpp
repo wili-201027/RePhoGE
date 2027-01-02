@@ -133,12 +133,18 @@ struct VulkanPostFxExecutor::Impl {
         }
     }
 
+    static bool passUsesSceneColor(const Pass& pass) noexcept {
+        return std::find(
+            pass.desc.inputs.begin(), pass.desc.inputs.end(), "sceneColor") !=
+            pass.desc.inputs.end();
+    }
+
     rpge::render::ResourceHandle inputResource(
         const std::string& name,
         std::size_t imageIndex,
         std::size_t frameIndex,
         std::uint32_t historyIndex) const {
-        if (name == "taauRaw") {
+        if (name == "taauRaw" || name == "sceneColor") {
             if (historyIndex >= taauResourceHandles.size()) return {};
             return taauResourceHandles[historyIndex];
         }
@@ -431,7 +437,7 @@ struct VulkanPostFxExecutor::Impl {
             graphPass.queue = rpge::render::GraphQueue::Graphics;
             for (const std::string& input : pass.desc.inputs) {
                 const std::string resolved =
-                    input == "sceneColor" ? "postfxInput" : input;
+                    input == "sceneColor" ? "taauRaw" : input;
                 const auto found = resourceIds.find(resolved);
                 if (found == resourceIds.end()) {
                     throw std::runtime_error(
@@ -793,7 +799,7 @@ struct VulkanPostFxExecutor::Impl {
                 "vkCreatePipelineLayout(postprocess)");
 
             const std::uint32_t variants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
+                passUsesSceneColor(pass) ? 2u : 1u;
             const std::uint32_t imageFrameCount =
                 static_cast<std::uint32_t>(
                     config.swapchainImageCount * config.frameCount);
