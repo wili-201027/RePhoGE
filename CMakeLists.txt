@@ -535,6 +535,7 @@ if(BUILD_TESTING)
         src/core/InputSystem.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
         src/Systems/Chemistry.cpp
         src/Systems/TFFSELSystem.cpp
         src/Systems/PortalSystem.cpp
