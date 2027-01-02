@@ -5,7 +5,15 @@ using System.Text;
 
 namespace RePhoGE.Editor.Services;
 
-public sealed record EngineRuntimeMetrics(int FramesPerSecond, int WorldObjects);
+public sealed record EngineRuntimeMetrics(
+    int FramesPerSecond,
+    int WorldObjects,
+    bool IsPaused = false,
+    int RenderScaleIndex = 1,
+    bool FxaaEnabled = false,
+    bool FpsVisible = true,
+    bool FogEnabled = true,
+    int TaauDebugMode = 0);
 
 /// <summary>
 /// Starts the actual native RePhoGE renderer as a child HWND of the WPF
@@ -213,32 +221,46 @@ public sealed class EngineHostService : IDisposable
     }
 
     public Task<bool> SetPausedAsync(bool paused) =>
-        SendAsync($"PAUSE\\t{(paused ? "1" : "0")}");
+        SendAsync($"PAUSE\t{(paused ? "1" : "0")}");
+
+    public Task<bool> SetPreviewOnlyAsync(bool previewOnly) =>
+        SendAsync($"PREVIEW\t{(previewOnly ? "1" : "0")}");
+
+    public async Task<bool> PlayAsync()
+    {
+        if (!await SetPreviewOnlyAsync(false).ConfigureAwait(false)) return false;
+        return await SetPausedAsync(false).ConfigureAwait(false);
+    }
 
     public Task<bool> SetRenderScaleAsync(int index) =>
-        SendAsync($"RENDER_SCALE\\t{Math.Clamp(index, 0, 2)}");
+        SendAsync($"RENDER_SCALE\t{Math.Clamp(index, 0, 2)}");
 
     public Task<bool> SetFxaaEnabledAsync(bool enabled) =>
-        SendAsync($"FXAA\\t{(enabled ? "1" : "0")}");
+        SendAsync($"FXAA\t{(enabled ? "1" : "0")}");
 
     public Task<bool> SetFpsVisibleAsync(bool visible) =>
-        SendAsync($"FPS\\t{(visible ? "1" : "0")}");
+        SendAsync($"FPS\t{(visible ? "1" : "0")}");
 
     public Task<bool> SetFogEnabledAsync(bool enabled) =>
-        SendAsync($"FOG\\t{(enabled ? "1" : "0")}");
+        SendAsync($"FOG\t{(enabled ? "1" : "0")}");
 
     public Task<bool> SetTaauDebugModeAsync(int mode) =>
-        SendAsync($"TAAU\\t{Math.Clamp(mode, 0, 2)}");
+        SendAsync($"TAAU\t{Math.Clamp(mode, 0, 2)}");
 
     public async Task<EngineRuntimeMetrics?> GetMetricsAsync()
     {
         var response = await ExchangeAsync("METRICS").ConfigureAwait(false);
         if (response is null) return null;
         var fields = response.Split('\t');
-        if (fields.Length != 4 || fields[0] != "OK" || fields[1] != "METRICS" ||
-            !int.TryParse(fields[2], out var fps) || !int.TryParse(fields[3], out var objects))
+        if (fields.Length != 10 || fields[0] != "OK" || fields[1] != "METRICS" ||
+            !int.TryParse(fields[2], out var fps) || !int.TryParse(fields[3], out var objects) ||
+            !int.TryParse(fields[5], out var scale) || !int.TryParse(fields[9], out var taauMode))
             return null;
-        return new EngineRuntimeMetrics(Math.Max(0, fps), Math.Max(0, objects));
+        return new EngineRuntimeMetrics(
+            Math.Max(0, fps), Math.Max(0, objects),
+            fields[4] == "1", Math.Clamp(scale, 0, 2),
+            fields[6] == "1", fields[7] == "1", fields[8] == "1",
+            Math.Clamp(taauMode, 0, 2));
     }
 
     private async Task<bool> SendAsync(string command)
