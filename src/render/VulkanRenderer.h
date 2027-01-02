@@ -25,6 +25,12 @@ public:
         int framebufferWidth,
         int framebufferHeight,
         int fps);
+    // Editor-owned viewport settings. These are consumed on the render thread.
+    void setEditorRenderScale(std::uint32_t scaleIndex);
+    void setEditorFxaaEnabled(bool enabled);
+    void setEditorFpsVisible(bool visible);
+    void setEditorFogEnabled(bool enabled);
+    void setEditorTaauDebugMode(std::uint32_t mode);
     // Override the Scene's emitter input for the next recorded frame.
     void setGpuParticleFrameInput(
         const particles::GpuEmitParams& emit,

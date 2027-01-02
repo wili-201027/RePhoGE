@@ -133,12 +133,18 @@ struct VulkanPostFxExecutor::Impl {
         }
     }
 
+    static bool passUsesSceneColor(const Pass& pass) noexcept {
+        return std::find(
+            pass.desc.inputs.begin(), pass.desc.inputs.end(), "sceneColor") !=
+            pass.desc.inputs.end();
+    }
+
     rpge::render::ResourceHandle inputResource(
         const std::string& name,
         std::size_t imageIndex,
         std::size_t frameIndex,
         std::uint32_t historyIndex) const {
-        if (name == "taauRaw") {
+        if (name == "taauRaw" || name == "sceneColor") {
             if (historyIndex >= taauResourceHandles.size()) return {};
             return taauResourceHandles[historyIndex];
         }
@@ -146,8 +152,7 @@ struct VulkanPostFxExecutor::Impl {
             if (imageIndex >= depthResourceHandles.size()) return {};
             return depthResourceHandles[imageIndex];
         }
-        const auto target = targets.find(
-            name == "sceneColor" ? "postfxInput" : name);
+        const auto target = targets.find(name);
         if (target == targets.end() ||
             target->second.physicalIndex >= physicalTargets.size() ||
             frameIndex >= config.frameCount) {
@@ -219,13 +224,6 @@ struct VulkanPostFxExecutor::Impl {
             throw std::invalid_argument("Invalid Vulkan postprocess configuration");
         }
 
-        Pass cropPass;
-        cropPass.desc.name = "crop_taau";
-        cropPass.desc.shader = "crop_taau.frag";
-        cropPass.desc.inputs = {"taauRaw"};
-        cropPass.desc.output = "postfxInput";
-        cropPass.desc.resolutionScale = 1.0f;
-        passes.push_back(std::move(cropPass));
         for (postfx::PassDesc& desc :
              postfx::PostProcessStack().buildPassList()) {
             Pass pass;
@@ -425,7 +423,7 @@ struct VulkanPostFxExecutor::Impl {
         for (const Pass& pass : passes) {
             for (const std::string& input : pass.desc.inputs) {
                 const std::string resolved =
-                    input == "sceneColor" ? "postfxInput" : input;
+                    input == "sceneColor" ? "taauRaw" : input;
                 if (resourceIds.find(resolved) != resourceIds.end()) continue;
                 const auto external = graph.importResource(
                     resolved, makeImageDesc(fullExtent, false));
@@ -439,7 +437,7 @@ struct VulkanPostFxExecutor::Impl {
             graphPass.queue = rpge::render::GraphQueue::Graphics;
             for (const std::string& input : pass.desc.inputs) {
                 const std::string resolved =
-                    input == "sceneColor" ? "postfxInput" : input;
+                    input == "sceneColor" ? "taauRaw" : input;
                 const auto found = resourceIds.find(resolved);
                 if (found == resourceIds.end()) {
                     throw std::runtime_error(
@@ -618,7 +616,7 @@ struct VulkanPostFxExecutor::Impl {
         std::size_t imageIndex,
         std::size_t frameIndex,
         std::uint32_t historyIndex) const {
-        if (name == "taauRaw") {
+        if (name == "taauRaw" || name == "sceneColor") {
             if (historyIndex >= config.taauHistoryViews.size()) {
                 throw std::runtime_error("Invalid TAAU postprocess history index");
             }
@@ -630,7 +628,7 @@ struct VulkanPostFxExecutor::Impl {
             }
             return config.depthViews[imageIndex];
         }
-        const auto target = targets.find(name == "sceneColor" ? "postfxInput" : name);
+        const auto target = targets.find(name);
         if (target == targets.end() ||
             target->second.physicalIndex >= physicalTargets.size() ||
             frameIndex >= config.frameCount) {
@@ -801,7 +799,7 @@ struct VulkanPostFxExecutor::Impl {
                 "vkCreatePipelineLayout(postprocess)");
 
             const std::uint32_t variants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
+                passUsesSceneColor(pass) ? 2u : 1u;
             const std::uint32_t imageFrameCount =
                 static_cast<std::uint32_t>(
                     config.swapchainImageCount * config.frameCount);
@@ -862,7 +860,7 @@ struct VulkanPostFxExecutor::Impl {
                 }
 
                 const std::size_t variants =
-                    pass.desc.name == "crop_taau" ? 2u : 1u;
+                    passUsesSceneColor(pass) ? 2u : 1u;
                 std::vector<VkDescriptorSetLayout> layouts(
                     config.swapchainImageCount * config.frameCount * variants,
                     pass.descriptorSetLayout);
@@ -1216,7 +1214,7 @@ struct VulkanPostFxExecutor::Impl {
             if (config.resourceCatalog &&
                 pass.descriptorMaterials.size() == pass.descriptorSets.size()) {
                 const std::size_t variants =
-                    pass.desc.name == "crop_taau" ? 2u : 1u;
+                    passUsesSceneColor(pass) ? 2u : 1u;
                 const std::size_t descriptorIndex =
                     (imageIndex * config.frameCount + frameIndex) * variants +
                     (variants == 2 ? historyIndex : 0u);
@@ -1266,7 +1264,7 @@ struct VulkanPostFxExecutor::Impl {
             vkCmdBindPipeline(
                 commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipeline);
             const std::size_t variants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
+                passUsesSceneColor(pass) ? 2u : 1u;
             const std::size_t descriptorIndex =
                 (imageIndex * config.frameCount + frameIndex) * variants +
                 (variants == 2 ? historyIndex : 0u);

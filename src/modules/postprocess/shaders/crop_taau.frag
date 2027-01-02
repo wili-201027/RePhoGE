@@ -5,7 +5,7 @@ layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-    vec2 margin = vec2(4.0) / vec2(textureSize(taauColor, 0));
-    vec2 sourceUv = margin + uv * (vec2(1.0) - 2.0 * margin);
-    outColor = texture(taauColor, sourceUv);
+    // TAAU already samples the valid padded source region. A second crop
+    // introduced an unintended extra edge shrink and another resampling pass.
+    outColor = texture(taauColor, uv);
 }

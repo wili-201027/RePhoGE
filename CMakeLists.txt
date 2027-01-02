@@ -172,6 +172,9 @@ if(REPHOGE_BUILD_MODULES)
     endif()
 else()
     include(cmake/RePhoGEModules.cmake)
+    rephoge_add_module(fluids SOURCES src/modules/fluids/Fluids.cpp)
+    rephoge_add_module(acoustics
+        SOURCES src/modules/acoustics/Acoustics.cpp)
     rephoge_add_module(postprocess
         SOURCES src/modules/postprocess/PostProcess.cpp
         SHADERS src/modules/postprocess/shaders/fullscreen.vert
@@ -194,6 +197,7 @@ else()
     target_link_libraries(Game3DBase PRIVATE rephoge_scripting_core)
 endif()
 target_link_libraries(Game3DBase PRIVATE rephoge_animation_core)
+target_link_libraries(Game3DBase PRIVATE rephoge_fluids_core rephoge_acoustics_core)
 # physicsx: Scene usa PhysicsShowcase (tela/coche/fractura); Cloth.cpp y Constraints.cpp van en el core.
 target_link_libraries(Game3DBase PRIVATE rephoge_physicsx_core)
 if(TARGET animation_shaders)
@@ -489,6 +493,7 @@ if(BUILD_TESTING)
     target_link_libraries(SceneControlsTests PRIVATE glfw)
     target_link_libraries(SceneControlsTests PRIVATE rephoge_animation_core)
     target_link_libraries(SceneControlsTests PRIVATE rephoge_physicsx_core)
+    target_link_libraries(SceneControlsTests PRIVATE rephoge_fluids_core rephoge_acoustics_core)
     target_compile_definitions(SceneControlsTests PRIVATE
         TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"
@@ -516,6 +521,7 @@ if(BUILD_TESTING)
     target_link_libraries(RenderSnapshotTests PRIVATE glfw)
     target_link_libraries(RenderSnapshotTests PRIVATE rephoge_animation_core)
     target_link_libraries(RenderSnapshotTests PRIVATE rephoge_physicsx_core)
+    target_link_libraries(RenderSnapshotTests PRIVATE rephoge_fluids_core rephoge_acoustics_core)
     target_compile_definitions(RenderSnapshotTests PRIVATE
         TFFSEL_GRAVITY_CONFIG="${CMAKE_CURRENT_SOURCE_DIR}/config/gravity.cfg"
         REPHOGE_PROJECT_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Project/Content"

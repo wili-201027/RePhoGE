@@ -226,7 +226,12 @@ bool Engine::init() {
     editorPreviewOnly_ = embeddedEditor;
     scene_->setPreviewOnly(editorPreviewOnly_);
     scene_->setCameraMouseLookEnabled(true);
-    inputSystem_.setPointerHandler([this](double x, double y) { if (scene_) scene_->onMouseMove(x, y); });
+    inputSystem_.setPointerHandler([this](double x, double y) {
+        if (scene_ && (!runtimePaused_ ||
+            inputSystem_.state().isMouseButtonDown(GLFW_MOUSE_BUTTON_RIGHT))) {
+            scene_->onMouseMove(x, y);
+        }
+    });
     inputSystem_.setScrollHandler([this](double, double y) { if (scene_) scene_->onScroll(y); });
     inputSystem_.attach(window_);
     try {
@@ -260,6 +265,7 @@ bool Engine::init() {
 
     std::string bindingError;
     if (!inputSystem_.loadBindings("config/input.cfg", &bindingError) && !bindingError.empty()) ErrorReporter::logInfo(bindingError);
+    runtimePaused_ = false;
     glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
     if (glfwRawMouseMotionSupported()) {
         glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
@@ -277,6 +283,11 @@ bool Engine::init() {
             std::string("Vulkan renderer initialization failed: ") +
             error.what());
     }
+    renderer_->setEditorRenderScale(editorRenderScaleIndex_);
+    renderer_->setEditorFxaaEnabled(editorFxaaEnabled_);
+    renderer_->setEditorFpsVisible(showFpsInViewport_);
+    renderer_->setEditorFogEnabled(editorFogEnabled_);
+    renderer_->setEditorTaauDebugMode(editorTaauDebugMode_);
     ErrorReporter::logInfo("Vulkan renderer initialized");
     if (embeddedEditor && !connectEditorPipe())
         throw std::runtime_error("Could not establish the editor runtime pipe.");
@@ -316,8 +327,15 @@ void Engine::processInput(double dt) {
     glfwPollEvents();
     pollEditorPipe();
     const InputState& inputState = inputSystem_.state();
-    if (editorPipeHandle_ == -1 && inputState.isKeyDown(GLFW_KEY_ESCAPE)) stop();
-    if (gameLayer_ && !editorPreviewOnly_) gameLayer_->onInput(inputState);
+    if (inputState.wasKeyPressed(GLFW_KEY_ESCAPE)) {
+        if (editorPipeHandle_ != -1) {
+            setRuntimePaused(!runtimePaused_);
+        } else {
+            stop();
+        }
+    }
+    if (gameLayer_ && !editorPreviewOnly_ && !runtimePaused_)
+        gameLayer_->onInput(inputState);
     rpge::core::BridgeMessage bridgeMessage;
     while (bridge_.poll(bridgeMessage)) {
         const std::string command = bridgeMessage.payload["type"].string();
@@ -343,11 +361,13 @@ void Engine::processInput(double dt) {
         }
     }
     if (bridgeWidgetBackend_) bridgeWidgetBackend_->flush();
-    scene_->processInput(window_, dt, &inputState);
+    // In pause, dt=0 keeps player translation fixed while allowing RMB camera
+    // orbit and wheel dolly. The Vulkan renderer continues presenting snapshots.
+    scene_->processInput(window_, runtimePaused_ ? 0.0 : dt, &inputState);
 }
 
 void Engine::update(double dt) {
-    if (!scene_ || !std::isfinite(dt) || dt <= 0.0) return;
+    if (runtimePaused_ || !scene_ || !std::isfinite(dt) || dt <= 0.0) return;
 
 #ifdef REPHOGE_BUILD_MODULES
     if (moduleHost_) {
@@ -401,7 +421,7 @@ void Engine::render() {
         fpsFrameCount_ = 0;
         fpsLastUpdate_ = now;
     }
-    if (gameLayer_) gameLayer_->onRender(*scene_);
+    if (gameLayer_ && !runtimePaused_) gameLayer_->onRender(*scene_);
 
     // Compose only when a widget/browser surface revision has changed.
     // The renderer retains the last uploaded image on unchanged frames.
@@ -550,6 +570,7 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             editorScriptLoaded_ = true;
         }
         editorPreviewOnly_ = true;
+        setRuntimePaused(false);
         scene_->setPreviewOnly(true);
         return "OK\tLOAD";
     }
@@ -589,7 +610,14 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
     }
     if (command == "METRICS") {
         return "OK\tMETRICS\t" + std::to_string(displayedFps_) + "\t" +
-            std::to_string(scene_ ? scene_->editorObjectCount() : 0);
+            std::to_string(scene_ ? scene_->editorObjectCount() : 0) + "\t" +
+            (runtimePaused_ ? "1" : "0") + "\t" +
+            std::to_string(editorRenderScaleIndex_) + "\t" +
+            (editorFxaaEnabled_ ? "1" : "0") + "\t" +
+            (showFpsInViewport_ ? "1" : "0") + "\t" +
+            (editorFogEnabled_ ? "1" : "0") + "\t" +
+            std::to_string(editorTaauDebugMode_) + "\t" +
+            (editorPreviewOnly_ ? "1" : "0");
     }
     if (command == "LOAD_SCRIPT") {
         if (fields.size() != 2 ||
@@ -611,12 +639,62 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             return error("PREVIEW requires 0 (play) or 1 (pause).");
         editorPreviewOnly_ = fields[1] == "1";
         if (scene_) scene_->setPreviewOnly(editorPreviewOnly_);
+        setRuntimePaused(false);
         if (!editorPreviewOnly_ && editorScriptLoaded_ && !editorScriptStarted_) {
             scriptRuntime_.fireEvent("OnStart");
             if (!scriptRuntime_.lastError().empty()) return error(scriptRuntime_.lastError());
             editorScriptStarted_ = true;
         }
         return editorPreviewOnly_ ? "OK\tPAUSED" : "OK\tPLAYING";
+    }
+    if (command == "PAUSE") {
+        if (fields.size() != 2 || (fields[1] != "0" && fields[1] != "1"))
+            return error("PAUSE requires 0 (resume) or 1 (pause).");
+        setRuntimePaused(fields[1] == "1");
+        return runtimePaused_ ? "OK\tPAUSED" : "OK\tPLAYING";
+    }
+    if (command == "RENDER_SCALE") {
+        if (fields.size() != 2 || !renderer_)
+            return error("RENDER_SCALE requires a scale index.");
+        int index = -1;
+        try { index = std::stoi(fields[1]); } catch (...) {
+            return error("Invalid render scale index.");
+        }
+        if (index < 0 || index > 2)
+            return error("Render scale index must be 0, 1 or 2.");
+        editorRenderScaleIndex_ = static_cast<std::uint32_t>(index);
+        renderer_->setEditorRenderScale(editorRenderScaleIndex_);
+        return "OK\tRENDER_SCALE\t" + std::to_string(index);
+    }
+    if (command == "FXAA" || command == "FPS" || command == "FOG") {
+        if (fields.size() != 2 || (fields[1] != "0" && fields[1] != "1"))
+            return error(command + " requires 0 or 1.");
+        const bool enabled = fields[1] == "1";
+        if (!renderer_) return error("Renderer is not initialized.");
+        if (command == "FXAA") {
+            editorFxaaEnabled_ = enabled;
+            renderer_->setEditorFxaaEnabled(enabled);
+        } else if (command == "FPS") {
+            showFpsInViewport_ = enabled;
+            renderer_->setEditorFpsVisible(enabled);
+        } else {
+            editorFogEnabled_ = enabled;
+            renderer_->setEditorFogEnabled(enabled);
+        }
+        return "OK\t" + command + "\t" + fields[1];
+    }
+    if (command == "TAAU") {
+        if (fields.size() != 2 || !renderer_)
+            return error("TAAU requires a debug mode.");
+        int mode = -1;
+        try { mode = std::stoi(fields[1]); } catch (...) {
+            return error("Invalid TAAU debug mode.");
+        }
+        if (mode < 0 || mode > 2)
+            return error("TAAU debug mode must be 0, 1 or 2.");
+        editorTaauDebugMode_ = static_cast<std::uint32_t>(mode);
+        renderer_->setEditorTaauDebugMode(editorTaauDebugMode_);
+        return "OK\tTAAU\t" + std::to_string(mode);
     }
     if (command == "DEBUG") {
         if (fields.size() != 2 || !scene_) return error("DEBUG requires a view index.");
@@ -639,6 +717,22 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
     return error("Unknown editor command: " + command);
 }
 
+void Engine::setRuntimePaused(bool paused) {
+    if (runtimePaused_ == paused || !window_) return;
+    runtimePaused_ = paused;
+    if (scene_) scene_->setCameraMouseLookEnabled(true);
+    if (paused) {
+        glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        if (glfwRawMouseMotionSupported())
+            glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_FALSE);
+    } else {
+        glfwSetInputMode(window_, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        if (glfwRawMouseMotionSupported())
+            glfwSetInputMode(window_, GLFW_RAW_MOUSE_MOTION, GLFW_TRUE);
+    }
+    fixedStepAccumulator_ = 0.0;
+}
+ 
 void Engine::setGameLayer(std::unique_ptr<IGameLayer> gameLayer) {
     if (window_ || scene_) throw std::logic_error("Set the game layer before Engine::init()");
     gameLayer_ = std::move(gameLayer);

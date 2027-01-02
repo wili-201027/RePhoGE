@@ -3,43 +3,89 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid Background="{StaticResource ViewportBrush}">
         <Grid.RowDefinitions>
-            <RowDefinition Height="43" />
+            <RowDefinition Height="82" />
             <RowDefinition Height="*" />
             <RowDefinition Height="29" />
         </Grid.RowDefinitions>
 
         <Border Grid.Row="0" Background="{StaticResource PanelRaisedBrush}"
                 BorderBrush="{StaticResource LineBrush}" BorderThickness="0,0,0,1">
-            <Grid Margin="12,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                    <Border Width="24" Height="24" CornerRadius="6"
-                            Background="{StaticResource AccentSoftBrush}">
-                        <TextBlock Text="◈" Foreground="{StaticResource AccentBrush}"
-                                   FontSize="13" HorizontalAlignment="Center"
-                                   VerticalAlignment="Center" />
-                    </Border>
-                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="SCENE VIEWPORT" Foreground="{StaticResource TextPrimaryBrush}"
-                                   FontSize="9" FontWeight="Bold" />
-                        <TextBlock Text="NATIVE RENDER SURFACE" Foreground="{StaticResource TextMutedBrush}"
-                                   FontSize="7" Margin="0,2,0,0" />
+            <Grid Margin="12,3">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="37" />
+                    <RowDefinition Height="36" />
+                </Grid.RowDefinitions>
+                <Grid Grid.Row="0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Border Width="24" Height="24" CornerRadius="6"
+                                Background="{StaticResource AccentSoftBrush}">
+                            <TextBlock Text="◈" Foreground="{StaticResource AccentBrush}"
+                                       FontSize="13" HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="SCENE VIEWPORT" Foreground="{StaticResource TextPrimaryBrush}"
+                                       FontSize="9" FontWeight="Bold" />
+                            <TextBlock Text="NATIVE RENDER SURFACE" Foreground="{StaticResource TextMutedBrush}"
+                                       FontSize="7" Margin="0,2,0,0" />
+                        </StackPanel>
                     </StackPanel>
-                </StackPanel>
-
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="▶  START" Style="{StaticResource ToolbarPrimaryButton}"
-                            Padding="9,5" Click="StartRuntime_OnClick" />
-                    <Button Content="↻" Style="{StaticResource ToolbarButton}"
-                            Padding="10,4" Margin="5,0,0,0"
-                            ToolTip="Restart native runtime" Click="RestartRuntime_OnClick" />
-                    <Button Content="■" Style="{StaticResource ToolbarButton}"
-                            Padding="10,4" Margin="5,0,0,0"
-                            ToolTip="Stop native runtime" Click="StopRuntime_OnClick" />
-                </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button Content="START HOST" Style="{StaticResource ToolbarButton}"
+                                Padding="8,4" Click="StartRuntime_OnClick" />
+                        <Button x:Name="PlayButton" Content="▶ PLAY"
+                                Style="{StaticResource ToolbarPrimaryButton}"
+                                Padding="9,5" Margin="5,0,0,0" Click="Play_OnClick" />
+                        <Button x:Name="PauseButton" Content="Ⅱ PAUSE"
+                                Style="{StaticResource ToolbarButton}"
+                                Padding="9,5" Margin="5,0,0,0" Click="Pause_OnClick" />
+                        <Button Content="↻" Style="{StaticResource ToolbarButton}"
+                                Padding="10,4" Margin="5,0,0,0"
+                                ToolTip="Restart native runtime" Click="RestartRuntime_OnClick" />
+                        <Button Content="■" Style="{StaticResource ToolbarButton}"
+                                Padding="10,4" Margin="5,0,0,0"
+                                ToolTip="Stop native runtime" Click="StopRuntime_OnClick" />
+                    </StackPanel>
+                </Grid>
+                <WrapPanel Grid.Row="1" VerticalAlignment="Center">
+                    <TextBlock Text="RENDER SCALE" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <ComboBox x:Name="RenderScaleCombo" Style="{StaticResource DarkComboBox}"
+                              Width="92" Height="25" SelectedIndex="1"
+                              SelectionChanged="RenderScale_OnChanged" Margin="0,0,12,0">
+                        <ComboBoxItem Content="50%" />
+                        <ComboBoxItem Content="75%" />
+                        <ComboBoxItem Content="100%" />
+                    </ComboBox>
+                    <TextBlock Text="TAAU" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <ComboBox x:Name="TaauModeCombo" Style="{StaticResource DarkComboBox}"
+                              Width="100" Height="25" SelectedIndex="0"
+                              SelectionChanged="TaauMode_OnChanged" Margin="0,0,12,0">
+                        <ComboBoxItem Content="FINAL" />
+                        <ComboBoxItem Content="SPLIT" />
+                        <ComboBoxItem Content="MOTION" />
+                    </ComboBox>
+                    <CheckBox x:Name="FxaaCheck" Content="FXAA"
+                              Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
+                              VerticalAlignment="Center" Margin="0,0,12,0"
+                              IsChecked="False" Checked="Fxaa_OnChanged" Unchecked="Fxaa_OnChanged" />
+                    <CheckBox x:Name="FogCheck" Content="FOG"
+                              Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
+                              VerticalAlignment="Center" Margin="0,0,12,0"
+                              IsChecked="True" Checked="Fog_OnChanged" Unchecked="Fog_OnChanged" />
+                    <CheckBox x:Name="FpsCheck" Content="FPS"
+                              Foreground="{StaticResource TextSecondaryBrush}" FontSize="9"
+                              VerticalAlignment="Center" Margin="0,0,12,0"
+                              IsChecked="True" Checked="Fps_OnChanged" Unchecked="Fps_OnChanged" />
+                    <TextBlock x:Name="PauseStateLabel" Text="EDIT PREVIEW"
+                               Foreground="{StaticResource CyanBrush}" FontSize="8"
+                               VerticalAlignment="Center" Margin="4,0,0,0" />
+                </WrapPanel>
             </Grid>
         </Border>
 

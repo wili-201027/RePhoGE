@@ -378,7 +378,8 @@ int main() {
            static_cast<std::uint32_t>(TestMap::EditorWorld));
     assert(firstPersonFrame.props.size() >= 170);
     assert(!firstPersonFrame.activeEnvironment.lights.empty());
-    assert(firstPersonFrame.physicsShowcaseRoom == 8);
+    assert(firstPersonFrame.physicsShowcaseRoom == 3);
+    assert(editorPreview.labFluidParticleCount() >= 200);
     assert(!firstPersonFrame.physicsShowcaseMesh.empty());
 
     // Selection must preserve stable IDs and geometry leases for every
@@ -438,6 +439,7 @@ int main() {
     editorPreview.update(1.0 / 30.0);
     const auto animatedFrame = editorPreview.buildRenderSnapshot(2002);
     assert(!animatedFrame.physicsShowcaseMesh.empty());
+    assert(editorPreview.chem.species["C"] > 0.0);
     bool movingPropAdvanced = false;
     for (const RenderPropSnapshot& prop : animatedFrame.props) {
         if (prop.stableId != movingPropId) continue;
@@ -462,6 +464,7 @@ int main() {
     assert(ordinaryFrame0.mapId ==
            static_cast<std::uint32_t>(TestMap::EditorWorld));
     assert(ordinaryFrame0.physicsShowcaseRoom == -1);
+    assert(ordinaryPreview.labFluidParticleCount() == 0);
     assert(ordinaryFrame0.physicsShowcaseMesh.empty());
     assert(ordinaryFrame0.skinningVertices.empty());
     assert(std::string(ordinaryPreview.zoneName()) == "EDITOR SCENE");

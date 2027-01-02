@@ -1,6 +1,6 @@
 # FirstPerson Engine Laboratory
 
-`Project/Content/Levels/FirstPersonEngineLab.world` is the full navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects. `FirstPersonEngineLab.world` remains the smaller built-in portal/lighting demonstration map.
+`Project/Content/Levels/FirstPersonEngineLab.world` is the full navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects. `FirstPersonMap.world` remains the smaller built-in portal/lighting demonstration map.
 
 ## Layout
 
@@ -11,36 +11,38 @@ Rooms 0–5 form the main corridor. Rooms 6 and 7 branch from the central hub. R
 | 0 | Geometry and rendering | Static geometry, primitive meshes, indexed instancing, immutable geometry snapshots, mesh-template reuse, virtual-geometry/LOD-ready custom meshes |
 | 1 | Materials and PBR | Metallic/roughness response, opaque surfaces, glass transmission, opacity blending, emissive materials |
 | 2 | Lighting and TFFSEL | Sun, point and spot lighting, per-room light assignment, shadow casting, indirect-light transport and fog |
-| 3 | Physics and collision | Primitive/collider geometry and a live physicsx showcase area with a raycast vehicle, cloth and fracture |
+| 3 | Physics and collision | Collider examples, XPBD cloth with wind/obstacle contact, a raycast vehicle and periodically re-fracturing rigid fragments |
 | 4 | Animation and skinning | Moving transforms, stable temporal IDs, skinned demonstration mesh, current/previous pose data and motion vectors |
 | 5 | Particles and VFX | GPU-particle integration point, moving emitters/lights, emissive objects and post-processing inspection |
-| 6 | Audio and input | Camera navigation, pointer/scroll input, action-binding integration point and spatial-listener test area |
+| 6 | Audio and input | Camera navigation plus a moving acoustic source; inspect rolloff, Doppler, pan, propagation delay, occlusion low-pass and Sabine RT60 in the viewport HUD |
 | 7 | ECS and gameplay | Stable object identity, entity/component workflow, runtime scripting and game-layer integration point |
-| 8 | AI, navigation and procedural generation | AI-agent/tool integration point, adaptive navigation, deterministic procedural generation and streaming-budget inspection |
-| 9 | Integrated systems | Combined lighting/material/fog, moving geometry, physics showcase, temporal rendering and cross-system inspection |
+| 8 | AI, navigation, procedural generation and fluids | AI-agent/tool integration point plus a contained SPH liquid pool with visible particles, density and kinetic-energy diagnostics |
+| 9 | Integrated systems and chemistry | Combined lighting/material/fog, temporal rendering and a live mass-action reaction A + B → C with concentrations displayed in the HUD |
 
 ## Combined-function subsections
 
 1. **Geometry + materials + lighting (rooms 0–2):** compare identical forms under different PBR values, then move between lighting zones to inspect direct and indirect response.
-2. **Physics + animation + temporal rendering (rooms 3–4):** compare authored moving props with the cloth/vehicle/fracture showcase and inspect TAAU motion history.
-3. **Particles + lighting + post-processing (room 5):** inspect emissive objects and the GPU-particle/post-FX path together.
-4. **Input + ECS + scripting (rooms 6–7):** inspect the camera/input path separately from entity identity and visual-script/game-layer integration.
-5. **AI + navigation + procedural generation (room 8):** inspect the runtime navigation and deterministic generation APIs together; the room leaves space for later agent/path overlays.
-6. **Integrated scene (room 9):** inspect several renderer features together instead of one isolated feature.
+2. **Physics + animation + temporal rendering (rooms 3–4):** compare the live XPBD cloth, raycast vehicle and fracture fragments with animated props and TAAU motion history.
+3. **Particles + fluids + lighting (rooms 5 and 8):** compare GPU particles with the SPH pool, its density/kinetic-energy readouts, emissive materials and lighting.
+4. **Spatial audio + input (room 6):** move around the acoustic source and observe gain, stereo pan, Doppler, propagation delay, occlusion filtering and room RT60.
+5. **ECS + scripting + navigation (rooms 7–8):** inspect entity identity, visual-script/game-layer integration and navigation/procedural-generation entry points.
+6. **Chemistry + integrated rendering (room 9):** observe the A + B → C mass-action experiment while inspecting combined lighting, fog, materials and temporal rendering.
 
-## Preview controls
+## Preview and editor controls
 
 Open `FirstPersonEngineLab.world` in the C# editor and use the native Vulkan viewport. The C++ runtime loads the file through `Engine::loadWorldFile`. The editor camera is framed from the loaded level's actual object bounds and is not constrained to the built-in portal-demo corridor.
 
-- WASD: move.
-- Mouse: look.
-- Space / Ctrl: move vertically.
-- Mouse wheel: dolly.
+The viewport toolbar owns the runtime controls:
 
-The level uses renderer room IDs 0–9; lights and fog explicitly target those IDs. Editor preview advances authored moving props/lights and the isolated physics showcase, but does not advance gameplay rigid bodies, chemistry or game-layer hooks.
+- **Play / Pause:** Play advances the game; Pause freezes simulation and game-layer callbacks while keeping the scene rendered.
+- **Escape:** toggles pause in the embedded editor runtime. While paused, the cursor is released; hold **right mouse button** to look around and use the **mouse wheel** to dolly. Player movement keys do not move the camera while paused.
+- **Render scale:** 50%, 75% or 100% internal scene resolution. The final TAAU image is still produced at the viewport/swapchain resolution; 100% selects full-resolution rendering.
+- **TAAU view, FXAA, Fog and FPS:** select the TAAU diagnostic view, explicitly enable/disable the optional FXAA pass, toggle fog and show/hide the FPS overlay. FXAA is off by default to avoid applying a second edge filter after TAAU.
+
+The level uses renderer room IDs 0–9; lights and fog explicitly target those IDs. Editor preview advances authored moving props/lights, physicsx, the SPH liquid solver and the laboratory's chemistry experiment. It does not advance gameplay rigid bodies or game-layer hooks.
 
 ## Implementation scope
 
-The level contains actual world geometry, material assignments, environment lights, fog volumes and authored moving props. The physicsx cloth/vehicle/fracture mesh is generated by the engine's physics showcase and added to room 8 in editor preview.
+The level contains actual world geometry, material assignments, environment lights, fog volumes and authored moving props. The physicsx cloth/vehicle/fracture mesh is generated by the engine's physics showcase and added to room 3 in editor preview. Its orbit radius is constrained to fit the 10 m room rather than crossing into adjacent sections. The SPH liquid particles are generated by the fluids module and rendered as stable-ID sphere instances in a contained pool in room 8. The reaction and acoustic diagnostics are real simulations; the current acoustics module exposes DSP and an audio-device interface, but a platform playback backend is not yet connected to this world.
 
-The engine already exposes AI, adaptive navigation, procedural generation, ECS, input actions, visual effects, scripting and game-layer APIs. Rooms 6–9 provide organized inspection areas for those APIs. A static `.world` prop is not itself proof that a subsystem is active: audio playback/spatial emitters and AI/navigation/procedural agents still require project/game-layer bindings. The level deliberately documents and spatially separates those API demonstrations rather than implying that a static object invokes them automatically.
+The engine already exposes AI, adaptive navigation, procedural generation, ECS, input actions, visual effects, scripting and game-layer APIs. Room 6 currently visualizes acoustic propagation data but does not play audio because no hardware playback backend is connected. Room 8 combines the real fluid solver with the AI/navigation integration points; room 9 displays the active reaction kinetics. Static props remain illustrative and do not by themselves prove that an API is executing.

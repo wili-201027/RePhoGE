@@ -13,6 +13,8 @@
 #include "modules/animation/Skinning.h"
 #include "modules/particles/ParticleGpuLayout.h"
 #include "modules/physicsx/PhysicsShowcase.h"
+#include "modules/fluids/Fluids.h"
+#include "modules/acoustics/Acoustics.h"
 #include "world/world.h"
 #include "core/InputSystem.h"
 #include "render/RenderSnapshot.h"
@@ -254,11 +256,18 @@ public:
     const std::vector<anim::SkinMatrix>& previousSkinningPalette() const {
         return previousSkinningPalette_;
     }
+    // Estado de las simulaciones activas del laboratorio.
+    std::size_t labFluidParticleCount() const noexcept { return fluidRenderProps_.size(); }
+    const acoustics::Result& labAcousticResult() const noexcept { return labAcousticResult_; }
+    const acoustics::ReverbParams& labReverbParams() const noexcept { return labReverbParams_; }
     // Tela XPBD, coche raycast y fragmentos de fractura (módulo physicsx).
     // Su mesh (bit-compatible con el Vertex del renderer) se añade al mesh
     // dinámico de la sala indicada por physicsShowcase().room().
     const physicsx::PhysicsShowcase& physicsShowcase() const {
         return physicsShowcase_;
+    }
+    const physicsx::PhysicsShowcase& editorPhysicsShowcase() const {
+        return editorPhysicsShowcase_;
     }
     // Lighting environments (lights, sky light, fog) per test map. The
     // renderer and a future editor both go through these objects.
@@ -320,9 +329,6 @@ private:
     Vec3 cameraUp_ = Vec3(0.0, 1.0, 0.0);
     double simulationTime_ = 0.0;
     bool helpVisible_ = false;
-    bool helpKeyWasDown_ = false;
-    bool mapOneKeyWasDown_ = false;
-    bool mapTwoKeyWasDown_ = false;
     TestMap map_ = TestMap::PortalRooms;
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
@@ -338,10 +344,20 @@ private:
     particles::GpuEmitParams particleEmitTemplate_{};
     particles::GpuUpdateParams particleUpdateTemplate_{};
     double particleSpawnAccumulator_ = 0.0;
-    physicsx::PhysicsShowcase physicsShowcase_;
+    // Sala 3: tela XPBD, coche raycast y fragmentos de fractura.
+    physicsx::PhysicsShowcase physicsShowcase_;  // OpenLighting demo, room 8
+    physicsx::PhysicsShowcase editorPhysicsShowcase_{
+        Vec3(30.0, 0.0, 0.0), 0.0, 3, 3.0};
+    // Sala 8: fluido SPH visible, con un prop/batch por partícula.
+    fluids::SphFluid labFluid_;
+    std::vector<MovingTestProp> fluidRenderProps_;
+    acoustics::AcousticScene labAcousticScene_;
+    acoustics::Source labAcousticSource_;
+    acoustics::Result labAcousticResult_{};
+    acoustics::ReverbParams labReverbParams_{};
+    bool firstPersonLabInitialized_ = false;
     double particlePendingDelta_ = 0.0;
     bool particlesEnabled_ = true;
-    bool particlesKeyWasDown_ = false;
 
     FixedUpdateHook fixedUpdateHook_;
     InputHook inputHook_;
@@ -363,6 +379,8 @@ private:
     bool previewOnly_ = false;
 
     void rebuildEditorSceneView();
+    void initializeFirstPersonLaboratory();
+    void updateFirstPersonLaboratory(double dt);
+    void updateFirstPersonLaboratoryHud();
     lighting::FogVolume* chamberFog_ = nullptr;
-    bool fogKeyWasDown_ = false;
 };
