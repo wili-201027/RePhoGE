@@ -200,7 +200,7 @@ void main() {
 
     // --- Mezcla adaptativa -------------------------------------------------
     bool portalMismatch = validHist &&
-        isPortalMarker(currSample.a) != isPortalMarker(histAlpha);
+        isPortalMarker(alphas[4]) != isPortalMarker(histAlpha);
     float blend = BLEND_STATIC;
     blend = mix(blend, BLEND_MOVING, clamp(motionPixels / MOTION_FULL_PX, 0.0, 1.0));
     // Cuanto más se ha tenido que recortar el historial, menos se confía en él.
@@ -213,7 +213,7 @@ void main() {
     vec3 mixedTm = mix(histClipped, colorCurrTm, blend);
     vec3 mixedRgb = fromTm(mixedTm);
     if (any(isnan(mixedRgb)) || any(isinf(mixedRgb))) {
-        mixedRgb = max(currSample.rgb, vec3(0.0));
+        mixedRgb = max(fromTm(colorCurrTm), vec3(0.0));
     }
 
     if (pc.debugMode == 1u) {
