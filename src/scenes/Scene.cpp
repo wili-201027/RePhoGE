@@ -281,13 +281,13 @@ void Scene::initializeFirstPersonLaboratory() {
     params.viscosity = 6.0f;
     params.surfaceTension = 0.015f;
     params.gravity = {0.0f, -9.81f, 0.0f};
-    params.boundsMin = {82.9f, 0.18f, 7.9f};
-    params.boundsMax = {88.1f, 3.2f, 12.9f};
+    params.boundsMin = {83.22f, 0.38f, 8.92f};
+    params.boundsMax = {87.78f, 2.28f, 11.78f};
     params.boundDamping = 0.08f;
     params.maxSpeed = 8.0f;
     labFluid_ = fluids::SphFluid(params);
     labFluid_.addBlock({84.0f, 1.05f, 8.95f},
-                       {85.2f, 2.01f, 10.15f}, 0.24f);
+                       {85.2f, 2.25f, 10.15f}, 0.24f);
 
     fluidRenderProps_.reserve(labFluid_.count());
     for (std::size_t i = 0; i < labFluid_.count(); ++i) {
