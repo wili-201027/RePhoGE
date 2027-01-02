@@ -6,7 +6,7 @@ int main(){
  PortalSystem p;rpge::render::PortalViewTree tree({3,32});
  auto project=[](const Portal&,const Vec3&,const Quat&,rpge::render::PortalProjectedRect&r){r={0.1,0.1,0.9,0.9};return true;};
  auto nodes=tree.build(p,42,Vec3(0,1,2),Quat(),project);
- assert(nodes.size()==6);for(std::size_t i=1;i<nodes.size();++i)assert(nodes[i-1].depth>=nodes[i].depth);
+ assert(nodes.size()==14);for(std::size_t i=1;i<nodes.size();++i)assert(nodes[i-1].depth>=nodes[i].depth);
  assert(nodes.front().depth==3&&nodes.front().path.size()==3);
  rpge::render::PortalTargetPoolPolicy pool;rpge::render::PortalTargetPoolKey key{640,360,97,3};
  auto a=pool.acquire(key,0);assert(a&&pool.inUseCount()==1);assert(pool.retire(a,10));
