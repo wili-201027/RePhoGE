@@ -1,6 +1,6 @@
 # FirstPerson Engine Laboratory
 
-`Project/Content/Levels/FirstPersonMap.world` is the navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects.
+`Project/Content/Levels/FirstPersonEngineLab.world` is the full navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects. `FirstPersonEngineLab.world` remains the smaller built-in portal/lighting demonstration map.
 
 ## Layout
 
@@ -30,7 +30,7 @@ Rooms 0–5 form the main corridor. Rooms 6 and 7 branch from the central hub. R
 
 ## Preview controls
 
-Open `FirstPersonMap.world` in the C# editor and use the native Vulkan viewport. The C++ runtime loads the file through `Engine::loadWorldFile`. The editor camera is framed from the loaded level's actual object bounds and is not constrained to the built-in portal-demo corridor.
+Open `FirstPersonEngineLab.world` in the C# editor and use the native Vulkan viewport. The C++ runtime loads the file through `Engine::loadWorldFile`. The editor camera is framed from the loaded level's actual object bounds and is not constrained to the built-in portal-demo corridor.
 
 - WASD: move.
 - Mouse: look.

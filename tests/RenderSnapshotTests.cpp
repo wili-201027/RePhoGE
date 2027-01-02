@@ -361,22 +361,22 @@ int main() {
     assert(!drainQueue.waitAcquire());
 
 #ifdef REPHOGE_PROJECT_CONTENT_DIR
-    // The real FirstPerson showcase must load through the same World parser
+    // The full FirstPerson engine laboratory must load through the same World parser
     // used by the editor and produce a substantial, renderable snapshot.
     Scene editorPreview(true);
     editorPreview.setPreviewOnly(true);
     const std::filesystem::path firstPersonPath =
         std::filesystem::path(REPHOGE_PROJECT_CONTENT_DIR) /
-        "Levels" / "FirstPersonMap.world";
+        "Levels" / "FirstPersonEngineLab.world";
     assert(std::filesystem::exists(firstPersonPath));
     assert(editorPreview.loadEditorWorld(firstPersonPath.string()));
     assert(editorPreview.hasEditorWorld());
-    assert(editorPreview.editorObjectCount() >= 120);
+    assert(editorPreview.editorObjectCount() >= 180);
     const auto firstPersonFrame =
         editorPreview.buildRenderSnapshot(2000);
     assert(firstPersonFrame.mapId ==
            static_cast<std::uint32_t>(TestMap::EditorWorld));
-    assert(firstPersonFrame.props.size() >= 100);
+    assert(firstPersonFrame.props.size() >= 170);
     assert(!firstPersonFrame.activeEnvironment.lights.empty());
     assert(firstPersonFrame.physicsShowcaseRoom == 8);
     assert(!firstPersonFrame.physicsShowcaseMesh.empty());
