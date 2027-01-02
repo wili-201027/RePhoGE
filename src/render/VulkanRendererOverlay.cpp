@@ -136,7 +136,8 @@ std::vector<Vertex> buildOverlayMesh(
     std::uint32_t width,
     std::uint32_t height,
     const std::string& extraStatus,
-    const EditorOverlayModel* editorOverlay) {
+    const EditorOverlayModel* editorOverlay,
+    bool showFps) {
     std::vector<Vertex> vertices;
     const std::array<float, 3> textColor = {0.91f, 0.95f, 0.99f};
     if (editorOverlay && editorOverlay->visible) {
@@ -232,7 +233,8 @@ std::vector<Vertex> buildOverlayMesh(
             fontSize, width, height, textColor,
             layout.hierarchy.x + layout.hierarchy.width - padding);
         appendScreenText(
-            vertices, "VIEWPORT | " + std::to_string(fps) + " FPS",
+            vertices,
+            showFps ? "VIEWPORT | " + std::to_string(fps) + " FPS" : "VIEWPORT",
             layout.viewportPanel.x + padding,
             layout.viewportPanel.y + 7.0 * scale,
             fontSize, width, height, textColor,
@@ -322,11 +324,12 @@ std::vector<Vertex> buildOverlayMesh(
             vertices, 8, 8, 8 + panelWidth, 8 + panelHeight,
             width, height, panel);
 
+        const std::string status =
+            (showFps ? "FPS " + std::to_string(fps) + " | " : std::string()) +
+            "MAP " + snapshot.zoneName + " | VIEW " +
+            snapshot.debugViewName + extraStatus;
         appendScreenText(
-            vertices,
-            "FPS " + std::to_string(fps) + " | MAP " + snapshot.zoneName +
-                " | VIEW " + snapshot.debugViewName + extraStatus,
-            14, 12, 1.5, width, height, textColor);
+            vertices, status, 14, 12, 1.5, width, height, textColor);
     }
     if (!(editorOverlay && editorOverlay->visible)) {
         double hudY = snapshot.helpVisible ? 120.0 : 40.0;
