@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 constexpr double PI = 3.14159265358979323846;
@@ -177,7 +178,7 @@ Vec3 clearOfExit(
         portals.portal(entryIndex).linkedPortalId));
     const Vec3 mapped = portals.mapPosition(nextPosition, entryIndex);
     const Vec3 exitNormal = qmath::normalize(
-        exit.rotation().rotate(localNormal), exit.rotation().rotate(Vec3(0.0, 0.0, 1.0)));
+        portals.mapDirection(localNormal, entryIndex), exit.rotation().rotate(Vec3(0.0, 0.0, 1.0)));
     const double clearance = EXIT_CLEARANCE * exit.uniformScale;
     return qmath::add(mapped, qmath::scale(exitNormal, clearance));
 }

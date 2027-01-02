@@ -70,7 +70,7 @@ vec3 clipToAabb(vec3 bmin, vec3 bmax, vec3 p) {
 }
 
 // Catmull-Rom de 5 taps bilineales (Jimenez, "Filmic SMAA").
-vec3 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
+vec4 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
     vec2 samplePos = uv * texSize;
     vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
     vec2 f = samplePos - texPos1;
@@ -88,15 +88,15 @@ vec3 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
     vec2 texPos3 = (texPos1 + 2.0) * invSize;
     vec2 texPos12 = (texPos1 + offset12) * invSize;
 
-    vec3 result = vec3(0.0);
-    result += texture(tex, vec2(texPos12.x, texPos0.y)).rgb * (w12.x * w0.y);
-    result += texture(tex, vec2(texPos0.x, texPos12.y)).rgb * (w0.x * w12.y);
-    result += texture(tex, vec2(texPos12.x, texPos12.y)).rgb * (w12.x * w12.y);
-    result += texture(tex, vec2(texPos3.x, texPos12.y)).rgb * (w3.x * w12.y);
-    result += texture(tex, vec2(texPos12.x, texPos3.y)).rgb * (w12.x * w3.y);
+    vec4 result = vec4(0.0);
+    result += texture(tex, vec2(texPos12.x, texPos0.y)) * (w12.x * w0.y);
+    result += texture(tex, vec2(texPos0.x, texPos12.y)) * (w0.x * w12.y);
+    result += texture(tex, vec2(texPos12.x, texPos12.y)) * (w12.x * w12.y);
+    result += texture(tex, vec2(texPos3.x, texPos12.y)) * (w3.x * w12.y);
+    result += texture(tex, vec2(texPos12.x, texPos3.y)) * (w12.x * w3.y);
     float total = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y +
                   w3.x * w12.y + w12.x * w3.y;
-    return max(result / max(total, 1e-5), vec3(0.0));
+    return max(result / max(total, 1e-5), vec4(0.0));
 }
 
 void main() {
@@ -179,8 +179,9 @@ void main() {
     vec3 histRgb = currSample.rgb;
     float histAlpha = currSample.a;
     if (validHist) {
-        histRgb = sampleCatmullRom(highResHistory, prevUv2K, pc.highResSize);
-        histAlpha = texture(highResHistory, prevUv2K).a;
+        vec4 historySample = sampleCatmullRom(highResHistory, prevUv2K, pc.highResSize);
+        histRgb = historySample.rgb;
+        histAlpha = historySample.a;
     }
     vec3 histTm = toTm(histRgb);
 
