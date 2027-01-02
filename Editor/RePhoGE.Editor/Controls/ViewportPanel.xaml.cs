@@ -225,7 +225,6 @@ public partial class ViewportPanel : UserControl
             FxaaCheck.IsChecked = metrics.FxaaEnabled;
             FogCheck.IsChecked = metrics.FogEnabled;
             FpsCheck.IsChecked = metrics.FpsVisible;
-            if (DebugViewCombo.SelectedIndex != 7) DebugViewCombo.SelectedIndex = 7;
             PauseStateLabel.Text = metrics.IsPaused
                 ? "PAUSED · RMB CAMERA"
                 : metrics.IsPreviewOnly ? "EDIT PREVIEW" : "SIMULATION RUNNING";

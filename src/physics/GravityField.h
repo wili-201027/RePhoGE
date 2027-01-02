@@ -57,7 +57,7 @@ struct GravityFieldResult {
 
 // Solves the Newtonian Poisson equation:
 //
-//     -Laplacian(Phi) = 4*pi*G*rho,       acceleration = -gradient(Phi)
+//     Laplacian(Phi) = 4*pi*G*rho,        acceleration = -gradient(Phi)
 //
 // with linear tetrahedral FEM and preconditioned conjugate gradients.
 // Portal links add symmetric off-diagonal stiffness terms that identify

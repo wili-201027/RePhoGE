@@ -119,7 +119,7 @@ GravityFieldResult GravityFieldSolver::solve(const GravityFieldMesh& mesh) const
         result.sourceMassKg+=mass;
         for(std::size_t i=0;i<4;++i){
             const std::size_t ni=element.nodes[i];
-            rhs[ni]+=sourceScale*element.massDensityKgPerM3*geometry.volume*0.25;
+            rhs[ni]-=sourceScale*element.massDensityKgPerM3*geometry.volume*0.25;
             for(std::size_t j=0;j<4;++j){
                 const std::size_t nj=element.nodes[j];
                 matrix[ni][nj]+=geometry.volume*
@@ -135,7 +135,7 @@ GravityFieldResult GravityFieldSolver::solve(const GravityFieldMesh& mesh) const
                 result.error="Gravity FEM contains invalid nodal mass.";return result;
             }
             result.sourceMassKg+=mass;
-            rhs[i]+=sourceScale*mass;
+            rhs[i]-=sourceScale*mass;
         }
     }
 
