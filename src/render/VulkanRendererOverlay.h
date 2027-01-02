@@ -17,6 +17,7 @@ std::vector<Vertex> buildOverlayMesh(
     std::uint32_t width,
     std::uint32_t height,
     const std::string& extraStatus,
-    const EditorOverlayModel* editorOverlay);
+    const EditorOverlayModel* editorOverlay,
+    bool showFps = true);
 
 }
