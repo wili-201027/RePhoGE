@@ -2,6 +2,8 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -27,7 +29,7 @@ int main() {
     config.maxRecursionDepth = 2;
     config.minProjectedPixels = 64;
     config.halfResolutionMinPixels = 32 * 32;
-    config.nativeTaauMinPixels = 128 * 128;
+    config.nativeTaauMinPixels = 256 * 256;
     config.maxRenderedPixels = 1024 * 1024;
     PortalRenderBudgetPlanner planner(config);
 
@@ -78,7 +80,7 @@ int main() {
 
     // Non-finite projection data must be culled instead of poisoning sizing.
     auto invalid = candidate({909}, {0.0, 0.0, 0.5, 0.5});
-    invalid.projectedBounds.maxX = 0.0 / 0.0;
+    invalid.projectedBounds.maxX = std::numeric_limits<double>::quiet_NaN();
     const auto bad = planner.build({invalid}, 512, 512);
     assert(!bad.entries[0].valid);
 }
