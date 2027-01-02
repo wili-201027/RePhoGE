@@ -616,7 +616,7 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             (editorFxaaEnabled_ ? "1" : "0") + "\t" +
             (showFpsInViewport_ ? "1" : "0") + "\t" +
             (editorFogEnabled_ ? "1" : "0") + "\t" +
-            std::to_string(editorTaauDebugMode_) + "\\t" +
+            std::to_string(editorTaauDebugMode_) + "\t" +
             (editorPreviewOnly_ ? "1" : "0");
     }
     if (command == "LOAD_SCRIPT") {
