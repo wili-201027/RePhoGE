@@ -197,8 +197,10 @@ public partial class ViewportPanel : UserControl
             FxaaCheck.IsChecked = metrics.FxaaEnabled;
             FogCheck.IsChecked = metrics.FogEnabled;
             FpsCheck.IsChecked = metrics.FpsVisible;
-            PauseStateLabel.Text = metrics.IsPaused ? "PAUSED · RMB CAMERA" : "SIMULATION RUNNING";
-            PlayButton.IsEnabled = metrics.IsPaused;
+            PauseStateLabel.Text = metrics.IsPaused
+                ? "PAUSED · RMB CAMERA"
+                : metrics.IsPreviewOnly ? "EDIT PREVIEW" : "SIMULATION RUNNING";
+            PlayButton.IsEnabled = metrics.IsPaused || metrics.IsPreviewOnly;
             PauseButton.IsEnabled = !metrics.IsPaused;
         }
         finally
