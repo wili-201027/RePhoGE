@@ -2467,6 +2467,9 @@ struct VulkanRenderer::Impl {
     VkExtent2D renderExtent = {};
     VkExtent2D taauExtent = {};
     std::size_t internalRenderScaleIndex = 1;
+    bool editorRenderScaleLocked = false;
+    bool editorFogEnabled = true;
+    bool showFps = true;
     rpge::render::AdaptiveRenderQualityController adaptiveRenderQuality;
     bool resolutionKeyWasDown = false;
     bool taauDebugKeyWasDown = false;
@@ -5355,7 +5358,7 @@ struct VulkanRenderer::Impl {
             const lighting::FogVolume* fog =
                 environment.fogForRoom(static_cast<int>(room));
             const lighting::FogGpuData gpu =
-                fog ? fog->toGpu() : lighting::FogGpuData();
+                fog && editorFogEnabled ? fog->toGpu() : lighting::FogGpuData();
             std::memcpy(data.fogParams[room * 3 + 0], gpu.params0, sizeof(float) * 4);
             std::memcpy(data.fogParams[room * 3 + 1], gpu.params1, sizeof(float) * 4);
             std::memcpy(data.fogParams[room * 3 + 2], gpu.albedo, sizeof(float) * 4);
@@ -6713,8 +6716,10 @@ struct VulkanRenderer::Impl {
         case 2: extra += "MOTION"; break;
         default: extra += "FINAL"; break;
         }
-        extra += " F7 | FXAA ";
-        extra += fxaaEnabled ? "ON F8" : "OFF F8";
+        extra += " | FXAA ";
+        extra += fxaaEnabled ? "ON" : "OFF";
+        extra += editorRenderScaleLocked ? " | SCALE MANUAL" : " | SCALE ADAPTIVE";
+        extra += editorFogEnabled ? " | FOG ON" : " | FOG OFF";
         const auto geometryCacheStats = meshTemplateCache.stats();
         extra += " | GEO H " + std::to_string(geometryCacheStats.hits) +
             " M " + std::to_string(geometryCacheStats.misses) +
@@ -6742,8 +6747,9 @@ struct VulkanRenderer::Impl {
                 std::to_string(terrainStats.triangles) + "/" +
                 std::to_string(terrainStats.totalTriangles) + " TRIS";
         }
+        extra += " | TAAU " + std::to_string(taauGpuMilliseconds) + " MS";
         const std::vector<Vertex> overlay = VulkanRendererInternal::buildOverlayMesh(
-            snapshot, fps, extent.width, extent.height, extra, nullptr);
+            snapshot, fps, extent.width, extent.height, extra, nullptr, showFps);
         updateVertexBuffer(overlayBuffers[frameIndex], overlay);
     }
 
@@ -6863,7 +6869,9 @@ struct VulkanRenderer::Impl {
             static_cast<std::uint32_t>(
                 std::ceil(static_cast<double>(extent.height) * renderScale)) + 4
         };
-        taauExtent = {renderExtent.width * 2, renderExtent.height * 2};
+        // TAAU's output is the native swapchain resolution. The low-resolution
+        // source keeps its 2-pixel guard band; upsampling happens exactly once.
+        taauExtent = extent;
         std::uint32_t imageCount = capabilities.minImageCount + 1;
         if (capabilities.maxImageCount > 0) {
             imageCount = std::min(imageCount, capabilities.maxImageCount);
@@ -8762,6 +8770,36 @@ struct VulkanRenderer::Impl {
         createSwapchainResources();
     }
 
+    void setEditorRenderScale(std::uint32_t scaleIndex) {
+        const std::size_t clamped = std::min<std::size_t>(
+            scaleIndex, INTERNAL_RENDER_SCALES.size() - 1);
+        editorRenderScaleLocked = true;
+        if (clamped == internalRenderScaleIndex) return;
+        internalRenderScaleIndex = clamped;
+        taauHistoryValid = false;
+        if (initialized) recreateSwapchain();
+    }
+
+    void setEditorFxaaEnabled(bool enabled) noexcept {
+        fxaaEnabled = enabled;
+    }
+
+    void setEditorFpsVisible(bool visible) noexcept {
+        showFps = visible;
+    }
+
+    void setEditorFogEnabled(bool enabled) noexcept {
+        editorFogEnabled = enabled;
+        lightingInitialized = false;
+    }
+
+    void setEditorTaauDebugMode(std::uint32_t mode) noexcept {
+        const std::uint32_t clamped = std::min<std::uint32_t>(mode, 2u);
+        if (taauDebugMode == clamped) return;
+        taauDebugMode = clamped;
+        taauHistoryValid = false;
+    }
+
     void draw(
         const rpge::render::RenderSnapshot& snapshot,
         int framebufferWidth,
@@ -8806,7 +8844,7 @@ struct VulkanRenderer::Impl {
         markFenceCompleted(frame.inFlight);
         resourceCatalog.collect(completedGpuSerial);
         releaseDeferredStaging(currentFrame);
-        if (collectGpuTimings(currentFrame)) {
+        if (collectGpuTimings(currentFrame) && !editorRenderScaleLocked) {
             const auto quality = adaptiveRenderQuality.observe(frameGpuMilliseconds);
             const std::size_t nextScaleIndex = std::min<std::size_t>(
                 quality.level, INTERNAL_RENDER_SCALES.size() - 1);
@@ -8965,6 +9003,26 @@ void VulkanRenderer::draw(
     int framebufferHeight,
     int fps) {
     impl_->draw(snapshot, framebufferWidth, framebufferHeight, fps);
+}
+
+void VulkanRenderer::setEditorRenderScale(std::uint32_t scaleIndex) {
+    impl_->setEditorRenderScale(scaleIndex);
+}
+
+void VulkanRenderer::setEditorFxaaEnabled(bool enabled) {
+    impl_->setEditorFxaaEnabled(enabled);
+}
+
+void VulkanRenderer::setEditorFpsVisible(bool visible) {
+    impl_->setEditorFpsVisible(visible);
+}
+
+void VulkanRenderer::setEditorFogEnabled(bool enabled) {
+    impl_->setEditorFogEnabled(enabled);
+}
+
+void VulkanRenderer::setEditorTaauDebugMode(std::uint32_t mode) {
+    impl_->setEditorTaauDebugMode(mode);
 }
 
 void VulkanRenderer::setWidgetFrame(const std::vector<std::uint8_t>& rgba8,
