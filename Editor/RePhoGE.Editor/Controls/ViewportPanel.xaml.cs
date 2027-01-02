@@ -66,9 +66,15 @@ public partial class ViewportPanel : UserControl
 
     private void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
     {
-        // Unloading is also used when the scene surface moves between WPF
-        // windows. The runtime belongs to this ViewportPanel and must survive.
+        // A HwndHost HWND cannot be carried across WPF top-level windows.
+        // Remove the old host so DestroyWindowCore parks the live GLFW HWND;
+        // ViewportPanel_OnLoaded creates a fresh host which reattaches it.
         _metricsTimer.Stop();
+        if (_nativeHost is not null)
+        {
+            ViewportSurface.Children.Remove(_nativeHost);
+            _nativeHost = null;
+        }
         RuntimeStatusLabel.Text = _runtime.Status;
     }
 
