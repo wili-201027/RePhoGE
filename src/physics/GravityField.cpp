@@ -100,6 +100,12 @@ GravityFieldResult GravityFieldSolver::solve(const GravityFieldMesh& mesh) const
     if(!mesh.fixedPotentialNodes.empty()&&mesh.fixedPotentialNodes.size()!=count){
         result.error="Fixed-potential mask must match FEM node count.";return result;
     }
+    if(!mesh.fixedPotentialValues.empty()&&mesh.fixedPotentialValues.size()!=count){
+        result.error="Fixed-potential values must match FEM node count.";return result;
+    }
+    if(!finite(mesh.fallbackAcceleration)){
+        result.error="Gravity FEM fallback acceleration is non-finite.";return result;
+    }
 
     std::vector<std::unordered_map<std::size_t,double>> matrix(count);
     std::vector<double> rhs(count,0.0);
@@ -156,16 +162,26 @@ GravityFieldResult GravityFieldSolver::solve(const GravityFieldMesh& mesh) const
 
     std::vector<std::uint8_t> fixed(count,0);
     if(!mesh.fixedPotentialNodes.empty()) fixed=mesh.fixedPotentialNodes;
+    std::vector<double> boundaryValues(count,0.0);
+    if(!mesh.fixedPotentialValues.empty()) {
+        boundaryValues=mesh.fixedPotentialValues;
+        for(double value:boundaryValues) if(!std::isfinite(value)){
+            result.error="Gravity FEM boundary contains a non-finite potential.";return result;
+        }
+    }
     if(std::none_of(fixed.begin(),fixed.end(),[](std::uint8_t v){return v!=0;}))
-        fixed[0]=1; // remove the constant-potential nullspace
+        fixed[0]=1;
+    // Eliminate Dirichlet columns and move their known terms to the RHS.
     for(std::size_t i=0;i<count;++i) if(fixed[i]){
         for(std::size_t row=0;row<count;++row){
             if(row==i) continue;
-            matrix[row].erase(i); // Dirichlet potential is zero
+            const auto coefficient=matrix[row].find(i);
+            if(coefficient!=matrix[row].end()){
+                rhs[row]-=coefficient->second*boundaryValues[i];
+                matrix[row].erase(coefficient);
+            }
         }
-        matrix[i].clear();
-        matrix[i][i]=1.0;
-        rhs[i]=0.0;
+        matrix[i].clear(); matrix[i][i]=1.0; rhs[i]=boundaryValues[i];
     }
 
     std::vector<double> diagonal(count,0.0);
@@ -244,10 +260,16 @@ std::vector<GravityPortalLink> GravityFieldSolver::portalLinksFrom(
         if(!exit||entry.stableId>=exit->stableId||
            entry.gravityBoundaryNodes.empty()||
            entry.gravityBoundaryNodes.size()!=exit->gravityBoundaryNodes.size())continue;
-        for(std::size_t i=0;i<entry.gravityBoundaryNodes.size();++i)
-            if(entry.gravityBoundaryNodes[i]!=exit->gravityBoundaryNodes[i])
+        const std::size_t n=entry.gravityBoundaryNodes.size();
+        // Portal traversal contains a 180-degree local-Y flip.
+        const bool regularNinePointGrid=n==9;
+        for(std::size_t i=0;i<n;++i) {
+            const std::size_t paired=regularNinePointGrid
+                ? (i/3u)*3u+(2u-(i%3u)) : i;
+            if(entry.gravityBoundaryNodes[i]!=exit->gravityBoundaryNodes[paired])
                 links.push_back({entry.gravityBoundaryNodes[i],
-                                 exit->gravityBoundaryNodes[i],conductance});
+                                 exit->gravityBoundaryNodes[paired],conductance});
+        }
     }
     return links;
 }
@@ -255,8 +277,9 @@ std::vector<GravityPortalLink> GravityFieldSolver::portalLinksFrom(
 Vec3 GravityFieldSolver::sampleAcceleration(
     const GravityFieldMesh& mesh,const GravityFieldResult& field,
     const Vec3& position) noexcept {
-    if(!field||field.nodalAcceleration.size()!=mesh.nodes.size()||!finite(position))
-        return Vec3();
+    if(!finite(position)) return Vec3();
+    if(!field||field.nodalAcceleration.size()!=mesh.nodes.size())
+        return mesh.fallbackAcceleration;
     // Interpolate the nodal field within the first containing tetrahedron.
     for(const GravityTetrahedron& element:mesh.tetrahedra){
         ElementGeometry g;
@@ -282,7 +305,7 @@ Vec3 GravityFieldSolver::sampleAcceleration(
             return value;
         }
     }
-    return Vec3();
+    return mesh.fallbackAcceleration;
 }
 GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
     const std::vector<GravitySourceAabb>& sources,
@@ -301,6 +324,8 @@ GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
     config.maximumCells=std::clamp(config.maximumCells,8u,500000u);
     if(!std::isfinite(config.portalConductance)||config.portalConductance<=0.0)
         config.portalConductance=100.0;
+    if(!finite(config.uniformGravity)) config.uniformGravity=Vec3(0.0,-9.81,0.0);
+    mesh.fallbackAcceleration=config.uniformGravity;
 
     Vec3 minimum(std::numeric_limits<double>::max(),
                  std::numeric_limits<double>::max(),
@@ -311,15 +336,23 @@ GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
     bool hasValidSource=false;
     for(const GravitySourceAabb& source:sources) {
         if(!validVector(source.center)||!validVector(source.halfExtent)||
-           !std::isfinite(source.massKg)||source.massKg<=0.0||
+           !std::isfinite(source.massKg)||source.massKg<0.0||
            source.halfExtent.x<=0.0||source.halfExtent.y<=0.0||
            source.halfExtent.z<=0.0) continue;
-        minimum.x=std::min(minimum.x,source.center.x-source.halfExtent.x);
-        minimum.y=std::min(minimum.y,source.center.y-source.halfExtent.y);
-        minimum.z=std::min(minimum.z,source.center.z-source.halfExtent.z);
-        maximum.x=std::max(maximum.x,source.center.x+source.halfExtent.x);
-        maximum.y=std::max(maximum.y,source.center.y+source.halfExtent.y);
-        maximum.z=std::max(maximum.z,source.center.z+source.halfExtent.z);
+        const Quat rotation=source.orientation.normalized();
+        const Vec3 ax=rotation.rotate(Vec3(1,0,0));
+        const Vec3 ay=rotation.rotate(Vec3(0,1,0));
+        const Vec3 az=rotation.rotate(Vec3(0,0,1));
+        const Vec3 wh(
+            std::abs(ax.x)*source.halfExtent.x+std::abs(ay.x)*source.halfExtent.y+std::abs(az.x)*source.halfExtent.z,
+            std::abs(ax.y)*source.halfExtent.x+std::abs(ay.y)*source.halfExtent.y+std::abs(az.y)*source.halfExtent.z,
+            std::abs(ax.z)*source.halfExtent.x+std::abs(ay.z)*source.halfExtent.y+std::abs(az.z)*source.halfExtent.z);
+        minimum.x=std::min(minimum.x,source.center.x-wh.x);
+        minimum.y=std::min(minimum.y,source.center.y-wh.y);
+        minimum.z=std::min(minimum.z,source.center.z-wh.z);
+        maximum.x=std::max(maximum.x,source.center.x+wh.x);
+        maximum.y=std::max(maximum.y,source.center.y+wh.y);
+        maximum.z=std::max(maximum.z,source.center.z+wh.z);
         hasValidSource=true;
     }
     if(!hasValidSource) return mesh;
@@ -370,6 +403,7 @@ GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
     const std::size_t nodeCount=static_cast<std::size_t>(nodeCount64);
     mesh.nodes.resize(nodeCount);
     mesh.fixedPotentialNodes.assign(nodeCount,0);
+    mesh.fixedPotentialValues.assign(nodeCount,0.0);
     const auto nodeIndex=[&](std::uint32_t x,std::uint32_t y,std::uint32_t z) {
         return static_cast<std::uint32_t>((z*(ny+1)+y)*(nx+1)+x);
     };
@@ -380,8 +414,12 @@ GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
         mesh.nodes[id]=Vec3(minimum.x+step.x*x,
                             minimum.y+step.y*y,
                             minimum.z+step.z*z);
-        if(x==0||y==0||z==0||x==nx||y==ny||z==nz)
+        if(x==0||y==0||z==0||x==nx||y==ny||z==nz) {
             mesh.fixedPotentialNodes[id]=1;
+            const Vec3& p=mesh.nodes[id];
+            mesh.fixedPotentialValues[id]=-(config.uniformGravity.x*p.x+
+                config.uniformGravity.y*p.y+config.uniformGravity.z*p.z);
+        }
     }
 
     constexpr std::array<std::array<std::uint32_t,4>,6> decomposition={{
@@ -425,13 +463,27 @@ GravityFieldMesh GravityFieldMeshBuilder::buildFromAabbs(
         double nearestDistance=std::numeric_limits<double>::max();
         std::size_t nearest=0;
         for(std::size_t i=0;i<centroids.size();++i) {
-            const Vec3 delta=sub(centroids[i],source.center);
+            const Vec3 delta=source.orientation.normalized().conjugate().rotate(
+                sub(centroids[i],source.center));
             const double distance=dot(delta,delta);
             if(distance<nearestDistance){nearestDistance=distance;nearest=i;}
-            if(std::abs(delta.x)<=source.halfExtent.x&&
-               std::abs(delta.y)<=source.halfExtent.y&&
-               std::abs(delta.z)<=source.halfExtent.z)
-                occupied.push_back(i);
+            const double x=delta.x/source.halfExtent.x;
+            const double y=delta.y/source.halfExtent.y;
+            const double z=delta.z/source.halfExtent.z;
+            bool inside=false;
+            switch(source.shape) {
+            case GravitySourceShape::Box:
+                inside=std::abs(x)<=1.0&&std::abs(y)<=1.0&&std::abs(z)<=1.0; break;
+            case GravitySourceShape::Sphere:
+                inside=x*x+y*y+z*z<=1.0; break;
+            case GravitySourceShape::Cylinder:
+                inside=std::abs(y)<=1.0&&x*x+z*z<=1.0; break;
+            case GravitySourceShape::Cone: {
+                const double r=1.0-std::clamp((y+1.0)*0.5,0.0,1.0);
+                inside=y>=-1.0&&y<=1.0&&x*x+z*z<=r*r; break;
+            }
+            }
+            if(inside) occupied.push_back(i);
         }
         if(occupied.empty()) occupied.push_back(nearest);
         const double tetraVolume=std::abs(step.x*step.y*step.z)/6.0;

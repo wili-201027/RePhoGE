@@ -1286,9 +1286,68 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
     return snapshot;
 }
 
+
+void Scene::updateGravityFieldFromWorld() {
+    const World* world = map_ == TestMap::EditorWorld ? editorWorld_.get()
+        : map_ == TestMap::OpenLighting ? &lightingWorld_ : &portalWorld_;
+    if(!world) { physics.clearGravityField(); return; }
+    std::vector<rpge::physics::GravitySourceAabb> sources;
+    sources.reserve(world->geometryObjects().size());
+    std::uint64_t fingerprint=1469598103934665603ull;
+    const auto mix=[&](std::uint64_t value){ fingerprint^=value; fingerprint*=1099511628211ull; };
+    const auto mixDouble=[&](double value){ std::uint64_t bits=0; std::memcpy(&bits,&value,sizeof(bits)); mix(bits); };
+    for(const auto& owned:world->geometryObjects()) {
+        if(!owned) continue;
+        const WorldGeometryObject& object=*owned;
+        const double yaw=object.yaw*3.14159265358979323846/180.0;
+        rpge::physics::GravitySourceAabb source;
+        source.center=object.position;
+        source.halfExtent=Vec3(std::max(0.01,std::abs(object.size.x)*0.5),
+            std::max(0.01,std::abs(object.size.y)*0.5),
+            std::max(0.01,std::abs(object.size.z)*0.5));
+        source.massKg=object.type=="MovingLight"?0.0:object.massKg;
+        source.orientation=Quat::fromAxisAngle(Vec3(0,1,0),yaw);
+        if(object.type=="Sphere") source.shape=rpge::physics::GravitySourceShape::Sphere;
+        else if(object.type=="Cylinder") source.shape=rpge::physics::GravitySourceShape::Cylinder;
+        else if(object.type=="Cone") source.shape=rpge::physics::GravitySourceShape::Cone;
+        sources.push_back(source);
+        mix(static_cast<std::uint64_t>(std::hash<std::string>{}(object.name)));
+        mixDouble(object.position.x);mixDouble(object.position.y);mixDouble(object.position.z);
+        mixDouble(object.size.x);mixDouble(object.size.y);mixDouble(object.size.z);
+        mixDouble(object.yaw);mixDouble(source.massKg);
+    }
+    for(const Portal& portal:portals.portals()) {
+        mix(portal.stableId);mix(portal.linkedPortalId);
+        mixDouble(portal.center.x);mixDouble(portal.center.y);mixDouble(portal.center.z);
+        mixDouble(portal.halfWidth);mixDouble(portal.halfHeight);mixDouble(portal.uniformScale);
+        const Quat q=portal.rotation();mixDouble(q.w);mixDouble(q.x);mixDouble(q.y);mixDouble(q.z);
+    }
+    mixDouble(physics.gravity.x);mixDouble(physics.gravity.y);mixDouble(physics.gravity.z);
+    mix(world->revision());
+    if(fingerprint==gravitySourceFingerprint_&&gravityFieldMesh_&&gravityFieldResult_) {
+        physics.setGravityField(gravityFieldMesh_,gravityFieldResult_);return;
+    }
+    gravityFieldBuildConfig_.uniformGravity=physics.gravity;
+    auto mesh=std::make_shared<rpge::physics::GravityFieldMesh>(
+        rpge::physics::GravityFieldMeshBuilder::buildFromAabbs(sources,portals,gravityFieldBuildConfig_));
+    if(mesh->nodes.empty()||mesh->tetrahedra.empty()) {
+        gravityFieldMesh_.reset();gravityFieldResult_.reset();physics.clearGravityField();
+        gravitySourceFingerprint_=fingerprint;return;
+    }
+    auto result=std::make_shared<rpge::physics::GravityFieldResult>(gravityFieldSolver_.solve(*mesh));
+    if(!*result) {
+        gravityFieldMesh_.reset();gravityFieldResult_.reset();physics.clearGravityField();
+        gravitySourceFingerprint_=fingerprint;return;
+    }
+    gravityFieldMesh_=std::move(mesh);gravityFieldResult_=std::move(result);
+    gravitySourceFingerprint_=fingerprint;
+    physics.setGravityField(gravityFieldMesh_,gravityFieldResult_);
+}
+
 void Scene::update(double dt) {
     rebuildEditorSceneView();
     simulationTime_ += dt;
+    updateGravityFieldFromWorld();
     const bool editorLaboratory =
         editorWorld_ && editorWorld_->name == "firstpersonenginelab";
     const bool showcaseEnabled =

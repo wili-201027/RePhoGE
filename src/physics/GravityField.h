@@ -2,6 +2,7 @@
 
 #include "Systems/PortalSystem.h"
 #include "physics/Vec3.h"
+#include "math/Quat.h"
 
 #include <array>
 #include <cstddef>
@@ -33,6 +34,9 @@ struct GravityFieldMesh {
     std::vector<double> nodalMassKg;
     // Non-zero values indicate a fixed-potential boundary node.
     std::vector<std::uint8_t> fixedPotentialNodes;
+    // Optional non-zero Dirichlet values, e.g. Phi=-g dot x for ambient gravity.
+    std::vector<double> fixedPotentialValues;
+    Vec3 fallbackAcceleration{0.0, -9.81, 0.0};
     // Portal mouth nodes must be supplied in matching local-aperture order.
     std::vector<GravityPortalLink> portalLinks;
 };
@@ -40,10 +44,13 @@ struct GravityFieldMesh {
 // Geometry supplied by the active world. Geometry is represented by an
 // oriented object's conservative world-space AABB; its mass is distributed
 // over occupied FEM elements without adding artificial mass at portals.
+enum class GravitySourceShape : std::uint8_t { Box, Sphere, Cylinder, Cone };
 struct GravitySourceAabb {
     Vec3 center;
-    Vec3 halfExtent{0.5, 0.5, 0.5};
+    Vec3 halfExtent{0.5, 0.5, 0.5}; // local-space half extents
     double massKg = 0.0;
+    Quat orientation;
+    GravitySourceShape shape = GravitySourceShape::Box;
 };
 
 struct GravityFieldBuildConfig {
@@ -52,6 +59,7 @@ struct GravityFieldBuildConfig {
     std::uint32_t maximumNodes = 16000;
     std::uint32_t maximumCells = 12000;
     double portalConductance = 100.0;
+    Vec3 uniformGravity{0.0, -9.81, 0.0};
 };
 
 class GravityFieldMeshBuilder {

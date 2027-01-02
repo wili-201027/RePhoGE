@@ -9,7 +9,7 @@ int main(){
  mesh.nodes={{0,0,1},{0,0,0},{1,0,0},{0,1,0},
              {2,0,1},{2,0,0},{3,0,0},{2,1,0}};
  mesh.tetrahedra={{{0,1,2,3},1000.0},{{4,5,6,7},0.0}};
- mesh.fixedPotentialNodes={0,1,1,1,0,1,1,1};
+ mesh.fixedPotentialNodes={0,0,1,1,0,0,1,1};
  // With no portal link, mass in the first component cannot affect the second.
  GravityFieldSolver solver;
  const auto isolated=solver.solve(mesh);
@@ -49,6 +49,7 @@ int main(){
  const GravityFieldMesh generated =
      GravityFieldMeshBuilder::buildFromAabbs(sources,pair,buildConfig);
  assert(generated.nodes.size() >= 64);
+ assert(generated.fixedPotentialValues.size()==generated.nodes.size());
  assert(!generated.tetrahedra.empty());
  double generatedMass = 0.0;
  for(const auto& element : generated.tetrahedra) {
@@ -67,5 +68,18 @@ int main(){
  }
  assert(std::abs(generatedMass - 15.0) < 1e-6);
  assert(!generated.portalLinks.empty());
+
+ // A linear Dirichlet potential represents the ambient gravitational field.
+ GravityFieldMesh ambient;
+ ambient.nodes={{0,0,0},{1,0,0},{0,1,0},{0,0,1}};
+ ambient.tetrahedra={{{0,1,2,3},0.0}};
+ ambient.fixedPotentialNodes={1,1,1,1};
+ ambient.fixedPotentialValues={0.0,0.0,9.81,0.0};
+ ambient.fallbackAcceleration=Vec3(0.0,-9.81,0.0);
+ const auto ambientField=solver.solve(ambient);
+ assert(ambientField);
+ const Vec3 acceleration=GravityFieldSolver::sampleAcceleration(
+     ambient,ambientField,{0.1,0.1,0.1});
+ assert(acceleration.y < -1.0);
 
 }

@@ -8,6 +8,7 @@
 #include "Systems/TFFSELSystem.h"
 #include "Systems/PortalSystem.h"
 #include "Systems/GravityConfig.h"
+#include "physics/GravityField.h"
 #include "Systems/CameraMath.h"
 #include "lighting/Environment.h"
 #include "modules/animation/Skinning.h"
@@ -365,6 +366,12 @@ private:
     std::vector<std::string> gameHud_;
     void buildEnvironments();
     World portalWorld_;
+    rpge::physics::GravityFieldSolver gravityFieldSolver_;
+    rpge::physics::GravityFieldBuildConfig gravityFieldBuildConfig_;
+    std::shared_ptr<const rpge::physics::GravityFieldMesh> gravityFieldMesh_;
+    std::shared_ptr<const rpge::physics::GravityFieldResult> gravityFieldResult_;
+    std::uint64_t gravitySourceFingerprint_ = 0;
+
     World lightingWorld_;
     std::unique_ptr<World> editorWorld_;
     std::string editorWorldPath_;
@@ -383,5 +390,6 @@ private:
     void initializeFirstPersonLaboratory();
     void updateFirstPersonLaboratory(double dt);
     void updateFirstPersonLaboratoryHud();
+    void updateGravityFieldFromWorld();
     lighting::FogVolume* chamberFog_ = nullptr;
 };

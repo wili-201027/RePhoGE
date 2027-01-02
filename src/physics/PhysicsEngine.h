@@ -26,6 +26,7 @@ public:
     }
     // Multiplies the physical FEM acceleration (default 1 = SI units).
     double gravityFieldScale = 1.0;
+    bool gravityFieldReplacesUniform = true;
 
 
     // Integrate velocities/positions and resolve collisions

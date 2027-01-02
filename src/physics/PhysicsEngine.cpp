@@ -48,6 +48,7 @@ void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
                     *gravityFieldMesh_, *gravityField_, body->pos);
             const double fieldScale =
                 std::isfinite(gravityFieldScale) ? gravityFieldScale : 1.0;
+            if(gravityFieldReplacesUniform) acceleration=Vec3();
             acceleration.x += fieldAcceleration.x * fieldScale;
             acceleration.y += fieldAcceleration.y * fieldScale;
             acceleration.z += fieldAcceleration.z * fieldScale;
