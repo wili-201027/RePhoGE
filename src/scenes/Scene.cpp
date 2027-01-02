@@ -414,7 +414,7 @@ void Scene::updateFirstPersonLaboratoryHud() {
                cameraPosition_.z >= -5.0 && cameraPosition_.z <= 5.0) {
         gameHud_.push_back(
             "PHYSX | XPBD CLOTH | RAYCAST VEHICLE | FRACTURE SHARDS " +
-            std::to_string(physicsShowcase_.shardCount()));
+            std::to_string(editorPhysicsShowcase_.shardCount()));
     } else if (cameraPosition_.x >= 100.0) {
         std::ostringstream chemistry;
         chemistry << std::fixed << std::setprecision(2)
@@ -1273,8 +1273,10 @@ rpge::render::RenderSnapshot Scene::buildRenderSnapshot(std::uint64_t frameId) {
         editorLaboratory ||
         (!editorWorld_ && map_ == TestMap::OpenLighting);
     if (showPhysicsShowcase) {
-        snapshot.physicsShowcaseMesh = physicsShowcase_.mesh();
-        snapshot.physicsShowcaseRoom = physicsShowcase_.room();
+        const physicsx::PhysicsShowcase& showcase = editorLaboratory
+            ? editorPhysicsShowcase_ : physicsShowcase_;
+        snapshot.physicsShowcaseMesh = showcase.mesh();
+        snapshot.physicsShowcaseRoom = showcase.room();
     } else {
         snapshot.physicsShowcaseRoom = -1;
     }
@@ -1291,8 +1293,12 @@ void Scene::update(double dt) {
         editorWorld_ && editorWorld_->name == "firstpersonenginelab";
     const bool showcaseEnabled =
         (map_ == TestMap::OpenLighting && !editorWorld_) || editorLaboratory;
-    if (showcaseEnabled) physicsShowcase_.step(dt);
-    if (editorLaboratory) updateFirstPersonLaboratory(dt);
+    if (editorLaboratory) {
+        editorPhysicsShowcase_.step(dt);
+        updateFirstPersonLaboratory(dt);
+    } else if (showcaseEnabled) {
+        physicsShowcase_.step(dt);
+    }
 
     const bool emitParticles =
         particlesEnabled_ && ((!previewOnly_ && !editorWorld_) || editorLaboratory);
