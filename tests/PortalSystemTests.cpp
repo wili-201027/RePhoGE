@@ -90,6 +90,9 @@ int main() {
     assert(portals.setPortalScale(dId,1.0));
     const Vec3 scaled = portals.mapPosition(Vec3(20.5,0.0,0.0),cId);
     assert(closeVec(portals.mapPosition(scaled,dId),Vec3(20.5,0.0,0.0)));
+    // A one metre offset at a 2:1 exit ratio becomes two metres, not
+    // one-half metre or one-quarter metre.
+    assert(close(qmath::length(qmath::sub(scaled,portals.portal(portals.indexOf(dId)).center)),1.0));
     const Vec3 scaledVelocity = portals.mapVelocity(Vec3(2.0,0.0,0.0),portals.indexOf(cId));
     assert(close(qmath::length(scaledVelocity),1.0));
 

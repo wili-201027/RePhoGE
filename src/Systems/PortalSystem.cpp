@@ -304,6 +304,8 @@ Vec3 PortalSystem::mapPosition(const Vec3& position, std::size_t entryIndex) con
         throw std::out_of_range("Portal has no valid linked destination");
     const Portal& entry = portals_[entryIndex];
     const Portal& exit = portals_[destination];
+    // Position is already in world units. Apply the portal scale ratio once;
+    // dividing by entry.uniformScale here would apply that scale twice.
     const Vec3 local = entry.rotation().conjugate().rotate(
         qmath::sub(position, entry.center));
     const Vec3 flipped = qmath::scale(
