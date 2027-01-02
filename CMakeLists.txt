@@ -60,6 +60,7 @@ add_executable(Game3DBase
     src/physics/RigidBody.h src/physics/RigidBody.cpp
     src/physics/Collision.h
     src/physics/PhysicsEngine.cpp src/physics/PhysicsEngine.h
+    src/physics/GravityField.cpp src/physics/GravityField.h src/physics/FrictionVolume.h
     src/Systems/Chemistry.h src/Systems/Chemistry.cpp
     src/Systems/TFFSELSystem.h src/Systems/TFFSELSystem.cpp
     src/Systems/PortalSystem.h src/Systems/PortalSystem.cpp

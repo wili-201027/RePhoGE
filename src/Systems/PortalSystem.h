@@ -33,6 +33,10 @@ struct Portal {
     Quat orientation;
     bool useQuaternionOrientation = false;
 
+    std::uint64_t dimensionId = 0;
+    // Node IDs at the mouth, ordered in matching local aperture coordinates.
+    std::vector<std::uint32_t> gravityBoundaryNodes;
+
     PortalApertureShape apertureShape = PortalApertureShape::Rectangle;
     // Polygon vertices use local x/y and should be counter-clockwise.
     // TriangleMesh vertices use full local x/y/z and may describe a curved
