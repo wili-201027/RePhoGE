@@ -1,6 +1,6 @@
 # FirstPerson Engine Laboratory
 
-`Project/Content/Levels/FirstPersonEngineLab.world` is the full navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects. `FirstPersonEngineLab.world` remains the smaller built-in portal/lighting demonstration map.
+`Project/Content/Levels/FirstPersonEngineLab.world` is the full navigable, multi-room engine laboratory. It is an actual `.world` asset, loaded by the same C++ world parser and renderer used by native runtime projects. `FirstPersonMap.world` remains the smaller built-in portal/lighting demonstration map.
 
 ## Layout
 
