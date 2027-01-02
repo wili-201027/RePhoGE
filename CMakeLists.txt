@@ -172,6 +172,9 @@ if(REPHOGE_BUILD_MODULES)
     endif()
 else()
     include(cmake/RePhoGEModules.cmake)
+    rephoge_add_module(fluids SOURCES src/modules/fluids/Fluids.cpp)
+    rephoge_add_module(acoustics
+        SOURCES src/modules/acoustics/Acoustics.cpp src/Systems/PortalSystem.cpp)
     rephoge_add_module(postprocess
         SOURCES src/modules/postprocess/PostProcess.cpp
         SHADERS src/modules/postprocess/shaders/fullscreen.vert
