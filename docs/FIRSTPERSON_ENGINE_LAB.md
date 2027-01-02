@@ -22,20 +22,22 @@ Rooms 0–5 form the main corridor. Rooms 6 and 7 branch from the central hub. R
 ## Combined-function subsections
 
 1. **Geometry + materials + lighting (rooms 0–2):** compare identical forms under different PBR values, then move between lighting zones to inspect direct and indirect response.
-2. **Physics + animation + temporal rendering (rooms 3–4):** compare authored moving props with the cloth/vehicle/fracture showcase and inspect TAAU motion history.
-3. **Particles + lighting + post-processing (room 5):** inspect emissive objects and the GPU-particle/post-FX path together.
-4. **Input + ECS + scripting (rooms 6–7):** inspect the camera/input path separately from entity identity and visual-script/game-layer integration.
-5. **AI + navigation + procedural generation (room 8):** inspect the runtime navigation and deterministic generation APIs together; the room leaves space for later agent/path overlays.
-6. **Integrated scene (room 9):** inspect several renderer features together instead of one isolated feature.
+2. **Physics + animation + temporal rendering (rooms 3–4):** compare the live XPBD cloth, raycast vehicle and fracture fragments with animated props and TAAU motion history.
+3. **Particles + fluids + lighting (rooms 5 and 8):** compare GPU particles with the SPH pool, its density/kinetic-energy readouts, emissive materials and lighting.
+4. **Spatial audio + input (room 6):** move around the acoustic source and observe gain, stereo pan, Doppler, propagation delay, occlusion filtering and room RT60.
+5. **ECS + scripting + navigation (rooms 7–8):** inspect entity identity, visual-script/game-layer integration and navigation/procedural-generation entry points.
+6. **Chemistry + integrated rendering (room 9):** observe the A + B → C mass-action experiment while inspecting combined lighting, fog, materials and temporal rendering.
 
-## Preview controls
+## Preview and editor controls
 
 Open `FirstPersonEngineLab.world` in the C# editor and use the native Vulkan viewport. The C++ runtime loads the file through `Engine::loadWorldFile`. The editor camera is framed from the loaded level's actual object bounds and is not constrained to the built-in portal-demo corridor.
 
-- WASD: move.
-- Mouse: look.
-- Space / Ctrl: move vertically.
-- Mouse wheel: dolly.
+The viewport toolbar owns the runtime controls:
+
+- **Play / Pause:** Play advances the game; Pause freezes simulation and game-layer callbacks while keeping the scene rendered.
+- **Escape:** toggles pause in the embedded editor runtime. While paused, the cursor is released; hold **right mouse button** to look around and use the **mouse wheel** to dolly. Player movement keys do not move the camera while paused.
+- **Render scale:** 50%, 75% or 100% internal scene resolution. The final TAAU image is still produced at the viewport/swapchain resolution; 100% selects full-resolution rendering.
+- **TAAU view, FXAA, Fog and FPS:** select the TAAU diagnostic view, explicitly enable/disable the optional FXAA pass, toggle fog and show/hide the FPS overlay. FXAA is off by default to avoid applying a second edge filter after TAAU.
 
 The level uses renderer room IDs 0–9; lights and fog explicitly target those IDs. Editor preview advances authored moving props/lights, physicsx, the SPH liquid solver and the laboratory's chemistry experiment. It does not advance gameplay rigid bodies or game-layer hooks.
 
