@@ -1214,7 +1214,7 @@ struct VulkanPostFxExecutor::Impl {
             if (config.resourceCatalog &&
                 pass.descriptorMaterials.size() == pass.descriptorSets.size()) {
                 const std::size_t variants =
-                    pass.desc.name == "crop_taau" ? 2u : 1u;
+                    passUsesSceneColor(pass) ? 2u : 1u;
                 const std::size_t descriptorIndex =
                     (imageIndex * config.frameCount + frameIndex) * variants +
                     (variants == 2 ? historyIndex : 0u);
@@ -1264,7 +1264,7 @@ struct VulkanPostFxExecutor::Impl {
             vkCmdBindPipeline(
                 commandBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipeline);
             const std::size_t variants =
-                pass.desc.name == "crop_taau" ? 2u : 1u;
+                passUsesSceneColor(pass) ? 2u : 1u;
             const std::size_t descriptorIndex =
                 (imageIndex * config.frameCount + frameIndex) * variants +
                 (variants == 2 ? historyIndex : 0u);
