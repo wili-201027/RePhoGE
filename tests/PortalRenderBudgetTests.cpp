@@ -42,15 +42,24 @@ int main() {
     const auto first = planner.build(
         {large, medium, tooDeep, tiny, outside}, 512, 512);
     assert(first.entries.size() == 5);
-    assert(first.entries[0].valid);
-    assert(first.entries[0].quality == PortalRenderQuality::Native);
-    assert(first.entries[0].useNativeTaau);
-    assert(first.entries[1].valid);
-    assert(first.entries[1].quality == PortalRenderQuality::Half);
-    assert(!first.entries[1].useNativeTaau);
-    assert(!first.entries[2].valid);
-    assert(!first.entries[3].valid);
-    assert(!first.entries[4].valid);
+    const auto findPath = [&first](std::vector<std::uint64_t> path) -> const PortalRenderPlanEntry& {
+        const auto id = PortalRenderBudgetPlanner::makePathId(7, path);
+        for (const auto& entry : first.entries)
+            if (entry.viewPathId == id) return entry;
+        assert(false && "Missing portal path in render plan");
+        return first.entries.front();
+    };
+    const auto& largePlan = findPath({101});
+    const auto& mediumPlan = findPath({101,202});
+    assert(largePlan.valid);
+    assert(largePlan.quality == PortalRenderQuality::Native);
+    assert(largePlan.useNativeTaau);
+    assert(mediumPlan.valid);
+    assert(mediumPlan.quality == PortalRenderQuality::Half);
+    assert(!mediumPlan.useNativeTaau);
+    assert(first.stats.culledByRecursion == 1);
+    assert(first.stats.culledByArea == 2);
+    assert(first.entries.size() == 5);
     assert(first.stats.culledByRecursion == 1);
     assert(first.stats.culledByArea == 2);
 

@@ -177,8 +177,12 @@ Vec3 clearOfExit(
     const Portal& exit = portals.portal(portals.indexOf(
         portals.portal(entryIndex).linkedPortalId));
     const Vec3 mapped = portals.mapPosition(nextPosition, entryIndex);
+    // Exit clearance follows the destination aperture's outward normal.
+    // mapDirection() includes the 180-degree traversal flip and points the
+    // virtual camera direction, not the physical exit-plane normal.
     const Vec3 exitNormal = qmath::normalize(
-        portals.mapDirection(localNormal, entryIndex), exit.rotation().rotate(Vec3(0.0, 0.0, 1.0)));
+        exit.rotation().rotate(Vec3(0.0, 0.0, 1.0)),
+        Vec3(0.0, 0.0, 1.0));
     const double clearance = EXIT_CLEARANCE * exit.uniformScale;
     return qmath::add(mapped, qmath::scale(exitNormal, clearance));
 }

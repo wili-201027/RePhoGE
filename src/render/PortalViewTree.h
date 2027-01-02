@@ -31,6 +31,13 @@ public:
   std::unordered_set<std::uint64_t> emitted;
   visit(portals,rootId,0,0,rootPosition,rootRotation.normalized(),
         {0,0,1,1},path,emitted,project,out);
+  // A global depth sort makes the result directly consumable by a
+  // deepest-first render/composition scheduler, even across sibling roots.
+  std::stable_sort(out.begin(),out.end(),[](const PortalViewNode& a,const PortalViewNode& b){
+   if(a.depth!=b.depth)return a.depth>b.depth;
+   if(a.parentPathId!=b.parentPathId)return a.parentPathId<b.parentPathId;
+   return a.pathId<b.pathId;
+  });
   return out;
  }
 private:
