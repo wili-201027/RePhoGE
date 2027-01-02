@@ -110,7 +110,30 @@ public:
             return result;
 
         result.entries.reserve(candidates.size());
-        for (const PortalViewCandidate& candidate : candidates) {
+        // Spend the frame budget on the largest visible apertures first.
+        // Stable path ordering breaks ties so allocation decisions do not
+        // flicker when candidates originate from an unordered scene container.
+        std::vector<const PortalViewCandidate*> priority;
+        priority.reserve(candidates.size());
+        for (const PortalViewCandidate& candidate : candidates)
+            priority.push_back(&candidate);
+        const auto projectedArea = [parentWidth, parentHeight](const PortalViewCandidate* c) {
+            const PortalProjectedRect r = clip(c->projectedBounds);
+            if (!(r.maxX > r.minX) || !(r.maxY > r.minY)) return std::uint64_t{0};
+            return static_cast<std::uint64_t>(std::ceil(
+                (r.maxX-r.minX)*(r.maxY-r.minY)*
+                static_cast<double>(parentWidth)*parentHeight));
+        };
+        std::stable_sort(priority.begin(), priority.end(),
+            [&projectedArea](const PortalViewCandidate* a, const PortalViewCandidate* b) {
+                const auto areaA = projectedArea(a), areaB = projectedArea(b);
+                if (areaA != areaB) return areaA > areaB;
+                if (a->rootCameraId != b->rootCameraId)
+                    return a->rootCameraId < b->rootCameraId;
+                return a->portalPath < b->portalPath;
+            });
+        for (const PortalViewCandidate* candidatePtr : priority) {
+            const PortalViewCandidate& candidate = *candidatePtr;
             PortalRenderPlanEntry entry;
             entry.recursionDepth = candidate.recursionDepth;
             if (candidate.rootCameraId == 0 || candidate.portalPath.empty() ||
