@@ -70,13 +70,13 @@ int main() {
            PortalRenderBudgetPlanner::makePathId(8, {101}));
 
     std::unordered_map<std::uint64_t, PortalTargetSignature> cache;
-    cache.emplace(first.entries[0].viewPathId, first.entries[0].signature);
+    cache.emplace(largePlan.viewPathId, largePlan.signature);
     const auto second = planner.build({large}, 512, 512, cache);
     assert(second.entries[0].valid);
     assert(second.entries[0].reuseTarget);
     assert(second.stats.reusedTargets == 1);
 
-    cache[first.entries[0].viewPathId].contentRevision++;
+    cache[largePlan.viewPathId].contentRevision++;
     const auto invalidated = planner.build({large}, 512, 512, cache);
     assert(!invalidated.entries[0].reuseTarget);
 
