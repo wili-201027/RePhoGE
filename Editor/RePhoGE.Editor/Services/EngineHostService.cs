@@ -13,7 +13,8 @@ public sealed record EngineRuntimeMetrics(
     bool FxaaEnabled = false,
     bool FpsVisible = true,
     bool FogEnabled = true,
-    int TaauDebugMode = 0);
+    int TaauDebugMode = 0,
+    bool IsPreviewOnly = true);
 
 /// <summary>
 /// Starts the actual native RePhoGE renderer as a child HWND of the WPF
@@ -252,7 +253,7 @@ public sealed class EngineHostService : IDisposable
         var response = await ExchangeAsync("METRICS").ConfigureAwait(false);
         if (response is null) return null;
         var fields = response.Split('\t');
-        if (fields.Length != 10 || fields[0] != "OK" || fields[1] != "METRICS" ||
+        if (fields.Length != 11 || fields[0] != "OK" || fields[1] != "METRICS" ||
             !int.TryParse(fields[2], out var fps) || !int.TryParse(fields[3], out var objects) ||
             !int.TryParse(fields[5], out var scale) || !int.TryParse(fields[9], out var taauMode))
             return null;
@@ -260,7 +261,8 @@ public sealed class EngineHostService : IDisposable
             Math.Max(0, fps), Math.Max(0, objects),
             fields[4] == "1", Math.Clamp(scale, 0, 2),
             fields[6] == "1", fields[7] == "1", fields[8] == "1",
-            Math.Clamp(taauMode, 0, 2));
+            Math.Clamp(taauMode, 0, 2),
+            fields[10] == "1");
     }
 
     private async Task<bool> SendAsync(string command)
