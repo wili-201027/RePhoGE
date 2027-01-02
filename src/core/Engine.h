@@ -114,12 +114,15 @@ private:
     bool editorScriptLoaded_ = false;
     bool editorScriptStarted_ = false;
     bool editorPreviewOnly_ = true;
+    bool runtimePaused_ = false;
+    bool showFpsInViewport_ = true;
     std::uint64_t scriptObjectCounter_ = 1;
 
     bool connectEditorPipe();
     void pollEditorPipe();
     void closeEditorPipe() noexcept;
     bool sendEditorPipeLine(const std::string& line);
+    void setRuntimePaused(bool paused);
     std::string handleEditorPipeCommand(const std::string& line);
     std::unordered_set<EntityID> m_entities;
     EntityRegistry entityRegistry_;
