@@ -13,14 +13,22 @@ namespace physicsx {
 
 class PhysicsShowcase {
 public:
-    explicit PhysicsShowcase(const Vec3& anchor = Vec3(86.0, 0.0, -8.0), double groundY = 0.0, int room = 8)
+    explicit PhysicsShowcase(
+        const Vec3& anchor = Vec3(86.0, 0.0, -8.0),
+        double groundY = 0.0,
+        int room = 8,
+        double vehicleOrbitRadius = 7.0)
         : anchor_(anchor), groundY_(groundY), room_(room),
-          cloth_(14, 10, 0.12, Vec3(anchor.x - 0.8, groundY + 2.6, anchor.z)), car_(RaycastVehicle::makeCar()) {
+          vehicleOrbitRadius_(std::max(1.0, vehicleOrbitRadius)),
+          cloth_(14, 10, 0.12, Vec3(anchor.x - 0.8, groundY + 2.6, anchor.z)),
+          car_(RaycastVehicle::makeCar()) {
         for (int x = 0; x < cloth_.width(); ++x) cloth_.pin(cloth_.index(x, 0));
         cloth_.hasFloor = true; cloth_.floorY = groundY + 0.02;
         cloth_.windDrag = 0.4; cloth_.wind = Vec3(1.5, 0.0, 0.8);
         cloth_.spheres.push_back({Vec3(anchor.x - 0.2, groundY + 1.3, anchor.z + 0.55), 0.45});
-        car_.position = Vec3(anchor.x + 4.0, groundY + 0.8, anchor.z);
+        car_.position = Vec3(
+            anchor.x + std::min(4.0, vehicleOrbitRadius_ * 0.75),
+            groundY + 0.8, anchor.z);
         car_.orientation = Quat();
         previousCloth_ = cloth_.positions();
         previousCar_ = {car_.position, car_.orientation};
@@ -43,7 +51,9 @@ public:
             double rx = car_.position.x - anchor_.x, rz = car_.position.z - anchor_.z;
             const double dist = std::max(std::hypot(rx, rz), 1e-3);
             rx /= dist; rz /= dist;
-            const double pull = std::max(-1.0, std::min(1.0, (dist - 7.0) * 0.35));
+            const double pull = std::max(
+                -1.0, std::min(1.0,
+                    (dist - vehicleOrbitRadius_) * 0.35));
             double dx = rz - pull * rx, dz = -rx - pull * rz;       // tangente (sentido -z desde +x) menos atracción radial
             const double dl = std::max(std::hypot(dx, dz), 1e-6);
             dx /= dl; dz /= dl;
@@ -118,6 +128,7 @@ private:
     Vec3 anchor_;
     double groundY_;
     int room_;
+    double vehicleOrbitRadius_ = 7.0;
     double time_ = 0.0, shardTimer_ = 0.0;
     Cloth cloth_;
     RaycastVehicle car_;
