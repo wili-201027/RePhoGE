@@ -40,10 +40,19 @@ void PhysicsEngine::step(std::vector<RigidBody*>& bodies, double dt) {
             continue;
         }
 
+        Vec3 acceleration = safeGravity;
+        for (const rpge::physics::FrictionVolume& volume : frictionVolumes_) {
+            const double influence = volume.influence(body->pos);
+            if (influence <= 0.0) continue;
+            const Vec3 relativeVelocity(body->vel.x-volume.airVelocity.x, body->vel.y-volume.airVelocity.y, body->vel.z-volume.airVelocity.z);
+            const double speed = std::sqrt(relativeVelocity.x*relativeVelocity.x+relativeVelocity.y*relativeVelocity.y+relativeVelocity.z*relativeVelocity.z);
+            const double drag = influence*volume.multiplier(body->pos,relativeVelocity)*(std::max(0.0,volume.linearDrag)+std::max(0.0,volume.quadraticDrag)*speed);
+            acceleration.x -= drag*relativeVelocity.x; acceleration.y -= drag*relativeVelocity.y; acceleration.z -= drag*relativeVelocity.z;
+        }
         const Vec3 nextVelocity(
-            body->vel.x + safeGravity.x * dt,
-            body->vel.y + safeGravity.y * dt,
-            body->vel.z + safeGravity.z * dt);
+            body->vel.x + acceleration.x * dt,
+            body->vel.y + acceleration.y * dt,
+            body->vel.z + acceleration.z * dt);
         if (!finiteVec3(nextVelocity)) continue;
         body->vel = nextVelocity;
         body->integrate(dt);

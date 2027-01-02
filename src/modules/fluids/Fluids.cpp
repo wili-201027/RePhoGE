@@ -108,9 +108,14 @@ void SphFluid::step(float dt) {
             fx += pf * dx; fy += pf * dy; fz += pf * dz;
             const float vf = p.viscosity * p.particleMass / (rho_[j] * rho_[i]) * viscLap * t;
             fx += vf * (vx_[j] - vx_[i]); fy += vf * (vy_[j] - vy_[i]); fz += vf * (vz_[j] - vz_[i]);
-            if (p.surfaceTension != 0.0f) {   // cohesión simple hacia los vecinos
+            if (p.surfaceTension != 0.0f) {
                 const float c = -p.surfaceTension * (t / h) * (t / h) / rho_[i];
                 fx += c * dx / r; fy += c * dy / r; fz += c * dz / r;
+            }
+            if (p.cohesionStrength > 0.0f && p.cohesionRadius > 0.0f && r < p.cohesionRadius) {
+                const float q = 1.0f-r/p.cohesionRadius;
+                const float c = -p.cohesionStrength*q*q;
+                fx += c*dx/r; fy += c*dy/r; fz += c*dz/r;
             }
         });
         ax_[i] = fx + p.gravity.x; ay_[i] = fy + p.gravity.y; az_[i] = fz + p.gravity.z;

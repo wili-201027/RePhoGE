@@ -16,7 +16,9 @@ struct SphParams {
     float particleMass = 0.125f;    // se recalibra en addBlock (calibrateMass)
     float stiffness = 300.0f;       // k en p = k (rho - rho0)  (~ c^2; c~17 m/s)
     float viscosity = 10.0f;
-    float surfaceTension = 0.0f;    // 0 = desactivada
+    float surfaceTension = 0.0f;
+    float cohesionRadius = 0.0f;
+    float cohesionStrength = 0.0f;
     V3 gravity{0, -9.81f, 0};
     V3 boundsMin{-1, 0, -1}, boundsMax{1, 2, 1};
     float boundDamping = 0.0f;      // restitución en las paredes (0 = inelástico, estable)

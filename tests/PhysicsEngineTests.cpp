@@ -23,6 +23,17 @@ int main() {
     physics.step(separatedPointers, 0.0);
     assert(physics.lastBroadPhaseCandidateCount() == 0);
 
+    rpge::physics::FrictionVolume air;
+    air.boundsMin = Vec3(-2,-2,-2); air.boundsMax = Vec3(2,2,2);
+    air.linearDrag = 2.0; air.airVelocity = Vec3(1,0,0);
+    physics.setFrictionVolumes({air});
+    RigidBody inAir; inAir.vel = Vec3(3,0,0);
+    std::vector<RigidBody*> airBodies = {&inAir};
+    physics.gravity = Vec3();
+    physics.step(airBodies, 0.1);
+    assert(inAir.vel.x < 3.0 && inAir.vel.x > 1.0);
+    physics.setFrictionVolumes({});
+
     // Dynamic sphere collision along X.
     RigidBody first;
     RigidBody second;

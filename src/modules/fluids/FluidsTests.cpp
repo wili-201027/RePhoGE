@@ -34,6 +34,15 @@ int main() {
     assert(meanY < 0.3f);                                    // cayó al fondo (no es una nube dispersa)
     assert(sph.averageDensity() > 500.0f && sph.averageDensity() < 1600.0f);   // densidad cerca de la de reposo
 
+    SphParams cohesiveParams;
+    cohesiveParams.h=0.2f; cohesiveParams.cohesionRadius=0.15f;
+    cohesiveParams.cohesionStrength=4.0f; cohesiveParams.gravity={0,0,0};
+    cohesiveParams.boundsMin={-1,-1,-1}; cohesiveParams.boundsMax={1,1,1};
+    SphFluid cohesive(cohesiveParams);
+    cohesive.addBlock({-0.05f,0,0},{0.05f,0,0},0.05f);
+    cohesive.step(0.0005f);
+    assert(cohesive.count()>1 && std::isfinite(cohesive.position(0).x));
+
     // Rejilla: la proyección elimina la divergencia
     SmokeGrid g(24, 24, 24, 0.1f);
     for (int z = 4; z < 20; ++z) for (int y = 4; y < 20; ++y) for (int x = 4; x < 20; ++x)
