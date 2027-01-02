@@ -54,7 +54,7 @@ private:
    if(!entry.linkedPortalId||!portals.findPortal(entry.linkedPortalId)||out.size()>=config_.maxNodes) continue;
    PortalProjectedRect bounds{};
    if(!project(entry,cameraPosition,cameraRotation,bounds)) continue;
-   bounds=intersect(bounds,parentBounds);
+   bounds=intersect(bounds,{0.0,0.0,1.0,1.0});
    if(!(bounds.maxX>bounds.minX)||!(bounds.maxY>bounds.minY)) continue;
    path.push_back(entry.stableId);
    const auto pathId=PortalRenderBudgetPlanner::makePathId(rootId,path);

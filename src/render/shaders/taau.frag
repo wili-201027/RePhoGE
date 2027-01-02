@@ -151,9 +151,11 @@ void main() {
     float currentWeightSum = 0.0;
     for (int i = 0; i < 9; ++i) {
         vec2 delta = vec2(coords[i]) - sourcePosition;
-        float spatial = exp(-2.29 * dot(delta, delta));
-        float depthWeight = exp(-abs(depths[i] - centerDepth) * DEPTH_SHARPNESS);
-        float weight = spatial * depthWeight;
+        float spatialDistance = 2.29 * dot(delta, delta);
+        float spatialWeight = 1.0 / (1.0 + spatialDistance);
+        float depthDistance = abs(depths[i] - centerDepth) * DEPTH_SHARPNESS;
+        float depthWeight = 1.0 / (1.0 + depthDistance);
+        float weight = spatialWeight * depthWeight;
         currentSum += tmSamples[i] * weight;
         currentWeightSum += weight;
     }
