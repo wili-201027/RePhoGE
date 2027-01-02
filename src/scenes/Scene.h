@@ -329,9 +329,6 @@ private:
     Vec3 cameraUp_ = Vec3(0.0, 1.0, 0.0);
     double simulationTime_ = 0.0;
     bool helpVisible_ = false;
-    bool helpKeyWasDown_ = false;
-    bool mapOneKeyWasDown_ = false;
-    bool mapTwoKeyWasDown_ = false;
     TestMap map_ = TestMap::PortalRooms;
     RenderDebugView debugView_ = RenderDebugView::Lit;
     std::vector<MovingTestProp> movingProps_;
@@ -361,7 +358,6 @@ private:
     bool firstPersonLabInitialized_ = false;
     double particlePendingDelta_ = 0.0;
     bool particlesEnabled_ = true;
-    bool particlesKeyWasDown_ = false;
 
     FixedUpdateHook fixedUpdateHook_;
     InputHook inputHook_;
@@ -387,5 +383,4 @@ private:
     void updateFirstPersonLaboratory(double dt);
     void updateFirstPersonLaboratoryHud();
     lighting::FogVolume* chamberFog_ = nullptr;
-    bool fogKeyWasDown_ = false;
 };
