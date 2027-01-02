@@ -64,7 +64,7 @@ public:
     bool setPortalScale(PortalId id, double uniformScale);
 
     Vec3 mapPosition(const Vec3& position, std::size_t entryIndex) const;
-    Vec3 mapPosition(const Vec3& position, PortalId entryId) const;
+    Vec3 mapPositionById(const Vec3& position, PortalId entryId) const;
     double mapYaw(double yaw, std::size_t entryIndex) const;
     Vec3 mapDirection(const Vec3& direction, std::size_t entryIndex) const;
     Vec3 mapVelocity(const Vec3& velocity, std::size_t entryIndex) const;

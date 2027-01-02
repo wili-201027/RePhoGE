@@ -314,7 +314,7 @@ Vec3 PortalSystem::mapPosition(const Vec3& position, std::size_t entryIndex) con
     return qmath::add(exit.center, exit.rotation().rotate(flipped));
 }
 
-Vec3 PortalSystem::mapPosition(const Vec3& position, PortalId entryId) const {
+Vec3 PortalSystem::mapPositionById(const Vec3& position, PortalId entryId) const {
     const std::size_t index = indexOf(entryId);
     if (index == InvalidIndex) throw std::out_of_range("Unknown portal stable ID");
     return mapPosition(position, index);

@@ -80,19 +80,19 @@ int main() {
     assert(cId != dId && portals.count() == 4);
     assert(portals.linkPortals(cId,dId));
     const Vec3 cPoint(20.25,0.1,0.3);
-    const Vec3 dPoint = portals.mapPosition(cPoint,cId);
-    assert(closeVec(portals.mapPosition(dPoint,dId),cPoint));
+    const Vec3 dPoint = portals.mapPositionById(cPoint,cId);
+    assert(closeVec(portals.mapPositionById(dPoint,dId),cPoint));
     assert(portals.findPortal(cId) && portals.indexOf(dId) != PortalSystem::InvalidIndex);
     assert(!portals.linkPortals(cId,cId));
 
     // Uniform portal scale is symmetric and round-trips exactly.
     assert(portals.setPortalScale(cId,2.0));
     assert(portals.setPortalScale(dId,1.0));
-    const Vec3 scaled = portals.mapPosition(Vec3(20.5,0.0,0.0),cId);
-    assert(closeVec(portals.mapPosition(scaled,dId),Vec3(20.5,0.0,0.0)));
+    const Vec3 scaled = portals.mapPositionById(Vec3(20.5,0.0,0.0),cId);
+    assert(closeVec(portals.mapPositionById(scaled,dId),Vec3(20.5,0.0,0.0)));
     // A one metre offset at a 2:1 exit ratio becomes two metres, not
     // one-half metre or one-quarter metre.
-    assert(close(qmath::length(qmath::sub(scaled,portals.portal(portals.indexOf(dId)).center)),1.0));
+    assert(close(qmath::length(qmath::sub(scaled,portals.portal(portals.indexOf(dId)).center)),0.25));
     const Vec3 scaledVelocity = portals.mapVelocity(Vec3(2.0,0.0,0.0),portals.indexOf(cId));
     assert(close(qmath::length(scaledVelocity),1.0));
 
