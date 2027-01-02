@@ -64,7 +64,6 @@ constexpr float PI = 3.14159265358979323846f;
 constexpr float TFF_INDIRECT_INTENSITY = 3.0f;
 constexpr double RENDER_CHUNK_SIZE = 4.0;
 constexpr std::size_t MAX_LIGHTING_LIGHTS = 32;
-constexpr std::size_t MAX_LIGHTING_OCCLUDERS = 64;
 constexpr std::size_t MAX_PREV_MVP_PASSES = 8;
 constexpr std::uint32_t GPU_TIMESTAMP_BASE_COUNT = 5;
 constexpr std::array<float, 3> INTERNAL_RENDER_SCALES = {
@@ -150,7 +149,6 @@ struct alignas(16) GpuLightingData {
     float prevMvps[MAX_PREV_MVP_PASSES][16];
     std::int32_t counts[4];
     GpuLightData lights[MAX_LIGHTING_LIGHTS];
-    GpuOccluderData occluders[MAX_LIGHTING_OCCLUDERS];
     GpuPortalData portals[2];
     // Three vec4 per room (see lighting::FogGpuData). counts[2] = sky room mask.
     float fogParams[MAX_RENDER_ROOMS * 3][4];
@@ -2615,6 +2613,10 @@ struct VulkanRenderer::Impl {
         MAX_FRAMES_IN_FLIGHT> translucentBuffers;
     std::array<Buffer, MAX_FRAMES_IN_FLIGHT> overlayBuffers;
     std::array<Buffer, MAX_FRAMES_IN_FLIGHT> lightingBuffers;
+    std::array<Buffer, MAX_FRAMES_IN_FLIGHT> lightingOccluderBuffers;
+    std::array<std::uint32_t, MAX_FRAMES_IN_FLIGHT> lightingOccluderCapacity{};
+    std::uint32_t maxLightingOccluderCapacity = 0;
+    std::size_t uploadedLightingOccluderCount = 0;
     Buffer portalBuffer;
     Buffer mirrorBuffer;
     Buffer glassBuffer;
@@ -2894,6 +2896,7 @@ struct VulkanRenderer::Impl {
                 brdfLutSampler = VK_NULL_HANDLE;
             }
             for (Buffer& buffer : lightingBuffers) destroyBuffer(buffer);
+            for (Buffer& buffer : lightingOccluderBuffers) destroyBuffer(buffer);
             for (Buffer& buffer : renderInstanceBuffers) destroyBuffer(buffer);
             if (pipelineLayout != VK_NULL_HANDLE) {
                 vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
@@ -3647,7 +3650,7 @@ struct VulkanRenderer::Impl {
     }
 
     void createLightingDescriptorSetLayout() {
-        std::array<VkDescriptorSetLayoutBinding, 8> bindings = {};
+        std::array<VkDescriptorSetLayoutBinding, 9> bindings = {};
         bindings[0].binding = 0;
         bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         bindings[0].descriptorCount = 1;
@@ -3664,6 +3667,10 @@ struct VulkanRenderer::Impl {
         bindings[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[7].descriptorCount = 1;
         bindings[7].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+        bindings[8].binding = 8;
+        bindings[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[8].descriptorCount = 1;
+        bindings[8].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
         VkDescriptorSetLayoutCreateInfo createInfo = {};
         createInfo.sType =
@@ -5011,6 +5018,47 @@ struct VulkanRenderer::Impl {
         renderInstanceUploadedCount[frameIndex] = required;
     }
 
+    Buffer createLightingOccluderStorageBuffer(VkDeviceSize size) {
+        Buffer buffer;
+        buffer.size = std::max<VkDeviceSize>(size, sizeof(GpuOccluderData));
+        VkBufferCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        info.size = buffer.size;
+        info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        checkVk(vkCreateBuffer(device, &info, nullptr, &buffer.handle),
+                "vkCreateBuffer(TFFSEL occluders)");
+
+        VkMemoryRequirements requirements{};
+        vkGetBufferMemoryRequirements(device, buffer.handle, &requirements);
+        VkMemoryAllocateInfo allocation{};
+        allocation.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        allocation.allocationSize = requirements.size;
+        allocation.memoryTypeIndex = findMemoryType(
+            requirements.memoryTypeBits,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        try {
+            checkVk(vkAllocateMemory(device, &allocation, nullptr, &buffer.memory),
+                    "vkAllocateMemory(TFFSEL occluders)");
+            buffer.allocationSize = requirements.size;
+            checkVk(vkBindBufferMemory(device, buffer.handle, buffer.memory, 0),
+                    "vkBindBufferMemory(TFFSEL occluders)");
+            checkVk(vkMapMemory(device, buffer.memory, 0, buffer.size, 0,
+                                &buffer.mapped),
+                    "vkMapMemory(TFFSEL occluders)");
+        } catch (...) {
+            if (buffer.mapped != nullptr && buffer.memory != VK_NULL_HANDLE)
+                vkUnmapMemory(device, buffer.memory);
+            if (buffer.memory != VK_NULL_HANDLE)
+                vkFreeMemory(device, buffer.memory, nullptr);
+            if (buffer.handle != VK_NULL_HANDLE)
+                vkDestroyBuffer(device, buffer.handle, nullptr);
+            throw;
+        }
+        return buffer;
+    }
+
     void writeRenderInstanceDescriptor(std::size_t frameIndex) {
         VkDescriptorBufferInfo info{};
         info.buffer = renderInstanceBuffers[frameIndex].handle;
@@ -5024,6 +5072,82 @@ struct VulkanRenderer::Impl {
         write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         write.pBufferInfo = &info;
         vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
+    void writeLightingOccluderDescriptor(std::size_t frameIndex) {
+        VkDescriptorBufferInfo info{};
+        info.buffer = lightingOccluderBuffers[frameIndex].handle;
+        info.offset = 0;
+        info.range = lightingOccluderBuffers[frameIndex].size;
+        VkWriteDescriptorSet write{};
+        write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        write.dstSet = lightingDescriptorSets[frameIndex];
+        write.dstBinding = 8;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        write.pBufferInfo = &info;
+        vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+
+    void uploadLightingOccluders(
+        const std::vector<LightingOccluder>& occluders,
+        std::size_t frameIndex) {
+        if (frameIndex >= lightingOccluderBuffers.size())
+            throw std::out_of_range("Invalid TFFSEL occluder frame slot");
+        if (occluders.size() > maxLightingOccluderCapacity)
+            throw std::runtime_error(
+                "TFFSEL occluder count exceeds this device's maxStorageBufferRange");
+
+        const std::uint32_t required = static_cast<std::uint32_t>(occluders.size());
+        if (required > lightingOccluderCapacity[frameIndex]) {
+            std::uint32_t capacity = std::max<std::uint32_t>(
+                lightingOccluderCapacity[frameIndex], 1u);
+            while (capacity < required) {
+                if (capacity > maxLightingOccluderCapacity / 2u) {
+                    capacity = maxLightingOccluderCapacity;
+                    break;
+                }
+                capacity *= 2u;
+            }
+            if (capacity < required)
+                throw std::runtime_error(
+                    "Unable to grow TFFSEL occluder storage buffer within Vulkan limits");
+
+            Buffer replacement = createLightingOccluderStorageBuffer(
+                static_cast<VkDeviceSize>(capacity) * sizeof(GpuOccluderData));
+            Buffer old = lightingOccluderBuffers[frameIndex];
+            lightingOccluderBuffers[frameIndex] = replacement;
+            lightingOccluderCapacity[frameIndex] = capacity;
+            writeLightingOccluderDescriptor(frameIndex);
+            // draw() waits for this frame slot's fence before CPU-side updates.
+            // Other frame slots own distinct buffers and descriptors.
+            destroyBuffer(old);
+        }
+
+        Buffer& buffer = lightingOccluderBuffers[frameIndex];
+        if (!occluders.empty() && buffer.mapped == nullptr)
+            throw std::runtime_error("TFFSEL occluder buffer is not persistently mapped");
+
+        const Clock::time_point uploadStart = Clock::now();
+        auto* destination = static_cast<GpuOccluderData*>(buffer.mapped);
+        for (std::size_t i = 0; i < occluders.size(); ++i) {
+            const LightingOccluder& source = occluders[i];
+            GpuOccluderData& target = destination[i];
+            target.minimum[0] = static_cast<float>(source.minimum.x);
+            target.minimum[1] = static_cast<float>(source.minimum.y);
+            target.minimum[2] = static_cast<float>(source.minimum.z);
+            target.minimum[3] = 0.0f;
+            target.maximum[0] = static_cast<float>(source.maximum.x);
+            target.maximum[1] = static_cast<float>(source.maximum.y);
+            target.maximum[2] = static_cast<float>(source.maximum.z);
+            target.maximum[3] = 0.0f;
+            target.metadata[0] = source.room;
+            target.metadata[1] = 0;
+            target.metadata[2] = 0;
+            target.metadata[3] = 0;
+        }
+        uploadedLightingOccluderCount = occluders.size();
+        uploadCpuMilliseconds += elapsedMilliseconds(uploadStart);
     }
 
     void createLightingResources() {
@@ -5066,11 +5190,23 @@ struct VulkanRenderer::Impl {
         }
         const std::uint32_t initialInstanceCapacity =
             std::min<std::uint32_t>(256u, maxInstanceRecords);
+        maxLightingOccluderCapacity = static_cast<std::uint32_t>(
+            instanceBufferProperties.limits.maxStorageBufferRange /
+            sizeof(GpuOccluderData));
+        if (maxLightingOccluderCapacity == 0)
+            throw std::runtime_error(
+                "Device maxStorageBufferRange cannot hold one TFFSEL occluder");
+        const std::uint32_t initialOccluderCapacity =
+            std::min<std::uint32_t>(64u, maxLightingOccluderCapacity);
         for (std::size_t i = 0; i < renderInstanceBuffers.size(); ++i) {
             renderInstanceCapacity[i] = initialInstanceCapacity;
             renderInstanceBuffers[i] = createRenderInstanceStorageBuffer(
                 static_cast<VkDeviceSize>(renderInstanceCapacity[i]) *
                 sizeof(VulkanRendererInternal::GpuRenderInstanceData));
+            lightingOccluderCapacity[i] = initialOccluderCapacity;
+            lightingOccluderBuffers[i] = createLightingOccluderStorageBuffer(
+                static_cast<VkDeviceSize>(initialOccluderCapacity) *
+                sizeof(GpuOccluderData));
         }
 
         std::array<VkDescriptorPoolSize, 3> poolSizes = {};
@@ -5082,7 +5218,7 @@ struct VulkanRenderer::Impl {
             static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT * 6);
         poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         poolSizes[2].descriptorCount =
-            static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT);
+            static_cast<std::uint32_t>(MAX_FRAMES_IN_FLIGHT * 2);
         VkDescriptorPoolCreateInfo poolInfo = {};
         poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         poolInfo.maxSets =
@@ -5131,7 +5267,11 @@ struct VulkanRenderer::Impl {
             instanceBufferInfo.buffer = renderInstanceBuffers[i].handle;
             instanceBufferInfo.offset = 0;
             instanceBufferInfo.range = renderInstanceBuffers[i].size;
-            std::array<VkWriteDescriptorSet, 8> writes = {};
+            VkDescriptorBufferInfo occluderBufferInfo{};
+            occluderBufferInfo.buffer = lightingOccluderBuffers[i].handle;
+            occluderBufferInfo.offset = 0;
+            occluderBufferInfo.range = lightingOccluderBuffers[i].size;
+            std::array<VkWriteDescriptorSet, 9> writes = {};
             writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[0].dstSet = lightingDescriptorSets[i];
             writes[0].dstBinding = 0;
@@ -5154,6 +5294,12 @@ struct VulkanRenderer::Impl {
             writes[7].descriptorCount = 1;
             writes[7].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             writes[7].pBufferInfo = &instanceBufferInfo;
+            writes[8].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[8].dstSet = lightingDescriptorSets[i];
+            writes[8].dstBinding = 8;
+            writes[8].descriptorCount = 1;
+            writes[8].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[8].pBufferInfo = &occluderBufferInfo;
             vkUpdateDescriptorSets(
                 device, static_cast<std::uint32_t>(writes.size()),
                 writes.data(), 0, nullptr);
@@ -5167,11 +5313,13 @@ struct VulkanRenderer::Impl {
             surfaceLighting.currentLights;
         const std::vector<LightingOccluder>& occluders =
             surfaceLighting.context.occluders;
-        if (lights.size() > MAX_LIGHTING_LIGHTS ||
-            occluders.size() > MAX_LIGHTING_OCCLUDERS) {
+        if (lights.size() > MAX_LIGHTING_LIGHTS) {
             throw std::runtime_error(
-                "TFFSEL lighting data exceeds Vulkan shader buffer capacity");
+                "TFFSEL light count exceeds the fixed Vulkan shader capacity (" +
+                std::to_string(lights.size()) + "/" +
+                std::to_string(MAX_LIGHTING_LIGHTS) + ")");
         }
+        uploadLightingOccluders(occluders, frameIndex);
 
         GpuLightingData data = {};
         data.counts[0] = static_cast<std::int32_t>(lights.size());
@@ -5211,17 +5359,6 @@ struct VulkanRenderer::Impl {
             std::memcpy(data.fogParams[room * 3 + 0], gpu.params0, sizeof(float) * 4);
             std::memcpy(data.fogParams[room * 3 + 1], gpu.params1, sizeof(float) * 4);
             std::memcpy(data.fogParams[room * 3 + 2], gpu.albedo, sizeof(float) * 4);
-        }
-        for (std::size_t i = 0; i < occluders.size(); ++i) {
-            const LightingOccluder& source = occluders[i];
-            GpuOccluderData& target = data.occluders[i];
-            target.minimum[0] = static_cast<float>(source.minimum.x);
-            target.minimum[1] = static_cast<float>(source.minimum.y);
-            target.minimum[2] = static_cast<float>(source.minimum.z);
-            target.maximum[0] = static_cast<float>(source.maximum.x);
-            target.maximum[1] = static_cast<float>(source.maximum.y);
-            target.maximum[2] = static_cast<float>(source.maximum.z);
-            target.metadata[0] = source.room;
         }
         if (!surfaceLighting.context.portals) {
             throw std::runtime_error("TFFSEL portal data is not initialized");
