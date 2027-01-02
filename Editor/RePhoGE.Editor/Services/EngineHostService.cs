@@ -212,6 +212,24 @@ public sealed class EngineHostService : IDisposable
         return SendAsync("UNLOAD");
     }
 
+    public Task<bool> SetPausedAsync(bool paused) =>
+        SendAsync($"PAUSE\\t{(paused ? "1" : "0")}");
+
+    public Task<bool> SetRenderScaleAsync(int index) =>
+        SendAsync($"RENDER_SCALE\\t{Math.Clamp(index, 0, 2)}");
+
+    public Task<bool> SetFxaaEnabledAsync(bool enabled) =>
+        SendAsync($"FXAA\\t{(enabled ? "1" : "0")}");
+
+    public Task<bool> SetFpsVisibleAsync(bool visible) =>
+        SendAsync($"FPS\\t{(visible ? "1" : "0")}");
+
+    public Task<bool> SetFogEnabledAsync(bool enabled) =>
+        SendAsync($"FOG\\t{(enabled ? "1" : "0")}");
+
+    public Task<bool> SetTaauDebugModeAsync(int mode) =>
+        SendAsync($"TAAU\\t{Math.Clamp(mode, 0, 2)}");
+
     public async Task<EngineRuntimeMetrics?> GetMetricsAsync()
     {
         var response = await ExchangeAsync("METRICS").ConfigureAwait(false);
