@@ -415,6 +415,8 @@ if(BUILD_TESTING)
         tests/PhysicsEngineTests.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
+        src/Systems/PortalSystem.cpp
     )
     target_include_directories(PhysicsEngineTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -504,6 +506,7 @@ if(BUILD_TESTING)
         src/core/InputSystem.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
         src/Systems/Chemistry.cpp
         src/Systems/TFFSELSystem.cpp
         src/Systems/PortalSystem.cpp
