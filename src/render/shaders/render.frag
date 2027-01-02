@@ -41,10 +41,14 @@ layout(set = 0, binding = 0, std140) uniform LightingBlock {
     mat4 prevMvps[8];
     ivec4 counts;
     LightData lights[32];
-    OccluderData occluders[64];
+
     PortalData portals[2];
     vec4 fogParams[30];   // 3 vec4 per room: see lighting::FogGpuData
 } lighting;
+
+layout(set = 0, binding = 8, std430) readonly buffer LightingOccluderBlock {
+    OccluderData values[];
+} lightingOccluders;
 
 layout(set = 0, binding = 1) uniform sampler2D wallNormalMap;
 layout(set = 0, binding = 2) uniform sampler2D wallAoMap;
@@ -262,7 +266,7 @@ float tffSegmentVisibility(
     vec3 direction = ray * inversesqrt(rayLengthSquared);
     float visibility = 1.0;
     for (int i = 0; i < lighting.counts.y; ++i) {
-        OccluderData occluder = lighting.occluders[i];
+        OccluderData occluder = lightingOccluders.values[i];
         if (occluder.metadata.x != room) continue;
 
         vec3 center = (occluder.minimum.xyz + occluder.maximum.xyz) * 0.5;
@@ -373,7 +377,7 @@ bool exactSegmentOccluded(
     float maxFraction,
     int room) {
     for (int i = 0; i < lighting.counts.y; ++i) {
-        OccluderData occluder = lighting.occluders[i];
+        OccluderData occluder = lightingOccluders.values[i];
         if (occluder.metadata.x != room) continue;
         if (rayIntersectsAabb(
                 start, end, occluder.minimum.xyz,
