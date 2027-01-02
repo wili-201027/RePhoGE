@@ -308,6 +308,10 @@ if(BUILD_TESTING)
     )
     add_test(NAME PortalSystemTests COMMAND PortalSystemTests)
 
+    add_executable(PortalRenderBudgetTests tests/PortalRenderBudgetTests.cpp)
+    target_include_directories(PortalRenderBudgetTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME PortalRenderBudgetTests COMMAND PortalRenderBudgetTests)
+
     add_executable(QuatTests
         tests/QuatTests.cpp
         src/physics/RigidBody.cpp
