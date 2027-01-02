@@ -266,6 +266,9 @@ public:
     const physicsx::PhysicsShowcase& physicsShowcase() const {
         return physicsShowcase_;
     }
+    const physicsx::PhysicsShowcase& editorPhysicsShowcase() const {
+        return editorPhysicsShowcase_;
+    }
     // Lighting environments (lights, sky light, fog) per test map. The
     // renderer and a future editor both go through these objects.
     const lighting::Environment& environment() const {
@@ -345,7 +348,9 @@ private:
     particles::GpuUpdateParams particleUpdateTemplate_{};
     double particleSpawnAccumulator_ = 0.0;
     // Sala 3: tela XPBD, coche raycast y fragmentos de fractura.
-    physicsx::PhysicsShowcase physicsShowcase_{Vec3(30.0, 0.0, 0.0), 0.0, 3};
+    physicsx::PhysicsShowcase physicsShowcase_;  // OpenLighting demo, room 8
+    physicsx::PhysicsShowcase editorPhysicsShowcase_{
+        Vec3(30.0, 0.0, 0.0), 0.0, 3, 3.0};
     // Sala 8: fluido SPH visible, con un prop/batch por partícula.
     fluids::SphFluid labFluid_;
     std::vector<MovingTestProp> fluidRenderProps_;
