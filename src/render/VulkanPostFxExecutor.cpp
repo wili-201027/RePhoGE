@@ -616,7 +616,7 @@ struct VulkanPostFxExecutor::Impl {
         std::size_t imageIndex,
         std::size_t frameIndex,
         std::uint32_t historyIndex) const {
-        if (name == "taauRaw") {
+        if (name == "taauRaw" || name == "sceneColor") {
             if (historyIndex >= config.taauHistoryViews.size()) {
                 throw std::runtime_error("Invalid TAAU postprocess history index");
             }
@@ -860,7 +860,7 @@ struct VulkanPostFxExecutor::Impl {
                 }
 
                 const std::size_t variants =
-                    pass.desc.name == "crop_taau" ? 2u : 1u;
+                    passUsesSceneColor(pass) ? 2u : 1u;
                 std::vector<VkDescriptorSetLayout> layouts(
                     config.swapchainImageCount * config.frameCount * variants,
                     pass.descriptorSetLayout);
