@@ -283,6 +283,11 @@ bool Engine::init() {
             std::string("Vulkan renderer initialization failed: ") +
             error.what());
     }
+    renderer_->setEditorRenderScale(editorRenderScaleIndex_);
+    renderer_->setEditorFxaaEnabled(editorFxaaEnabled_);
+    renderer_->setEditorFpsVisible(showFpsInViewport_);
+    renderer_->setEditorFogEnabled(editorFogEnabled_);
+    renderer_->setEditorTaauDebugMode(editorTaauDebugMode_);
     ErrorReporter::logInfo("Vulkan renderer initialized");
     if (embeddedEditor && !connectEditorPipe())
         throw std::runtime_error("Could not establish the editor runtime pipe.");
@@ -416,7 +421,7 @@ void Engine::render() {
         fpsFrameCount_ = 0;
         fpsLastUpdate_ = now;
     }
-    if (gameLayer_) gameLayer_->onRender(*scene_);
+    if (gameLayer_ && !runtimePaused_) gameLayer_->onRender(*scene_);
 
     // Compose only when a widget/browser surface revision has changed.
     // The renderer retains the last uploaded image on unchanged frames.
@@ -565,6 +570,7 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             editorScriptLoaded_ = true;
         }
         editorPreviewOnly_ = true;
+        setRuntimePaused(false);
         scene_->setPreviewOnly(true);
         return "OK\tLOAD";
     }
@@ -604,7 +610,13 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
     }
     if (command == "METRICS") {
         return "OK\tMETRICS\t" + std::to_string(displayedFps_) + "\t" +
-            std::to_string(scene_ ? scene_->editorObjectCount() : 0);
+            std::to_string(scene_ ? scene_->editorObjectCount() : 0) + "\t" +
+            (runtimePaused_ ? "1" : "0") + "\t" +
+            std::to_string(editorRenderScaleIndex_) + "\t" +
+            (editorFxaaEnabled_ ? "1" : "0") + "\t" +
+            (showFpsInViewport_ ? "1" : "0") + "\t" +
+            (editorFogEnabled_ ? "1" : "0") + "\t" +
+            std::to_string(editorTaauDebugMode_);
     }
     if (command == "LOAD_SCRIPT") {
         if (fields.size() != 2 ||
@@ -626,6 +638,7 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             return error("PREVIEW requires 0 (play) or 1 (pause).");
         editorPreviewOnly_ = fields[1] == "1";
         if (scene_) scene_->setPreviewOnly(editorPreviewOnly_);
+        setRuntimePaused(false);
         if (!editorPreviewOnly_ && editorScriptLoaded_ && !editorScriptStarted_) {
             scriptRuntime_.fireEvent("OnStart");
             if (!scriptRuntime_.lastError().empty()) return error(scriptRuntime_.lastError());
@@ -648,7 +661,8 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
         }
         if (index < 0 || index > 2)
             return error("Render scale index must be 0, 1 or 2.");
-        renderer_->setEditorRenderScale(static_cast<std::uint32_t>(index));
+        editorRenderScaleIndex_ = static_cast<std::uint32_t>(index);
+        renderer_->setEditorRenderScale(editorRenderScaleIndex_);
         return "OK\tRENDER_SCALE\t" + std::to_string(index);
     }
     if (command == "FXAA" || command == "FPS" || command == "FOG") {
@@ -656,11 +670,16 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
             return error(command + " requires 0 or 1.");
         const bool enabled = fields[1] == "1";
         if (!renderer_) return error("Renderer is not initialized.");
-        if (command == "FXAA") renderer_->setEditorFxaaEnabled(enabled);
-        else if (command == "FPS") {
+        if (command == "FXAA") {
+            editorFxaaEnabled_ = enabled;
+            renderer_->setEditorFxaaEnabled(enabled);
+        } else if (command == "FPS") {
             showFpsInViewport_ = enabled;
             renderer_->setEditorFpsVisible(enabled);
-        } else renderer_->setEditorFogEnabled(enabled);
+        } else {
+            editorFogEnabled_ = enabled;
+            renderer_->setEditorFogEnabled(enabled);
+        }
         return "OK\t" + command + "\t" + fields[1];
     }
     if (command == "TAAU") {
@@ -672,7 +691,8 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
         }
         if (mode < 0 || mode > 2)
             return error("TAAU debug mode must be 0, 1 or 2.");
-        renderer_->setEditorTaauDebugMode(static_cast<std::uint32_t>(mode));
+        editorTaauDebugMode_ = static_cast<std::uint32_t>(mode);
+        renderer_->setEditorTaauDebugMode(editorTaauDebugMode_);
         return "OK\tTAAU\t" + std::to_string(mode);
     }
     if (command == "DEBUG") {
