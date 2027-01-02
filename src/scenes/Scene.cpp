@@ -1427,7 +1427,7 @@ Portal Scene::mirrorSurface() const {
 }
 
 void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputState) {
-    if (inputHook_) inputHook_(window, dt);
+    if (inputHook_ && dt > 0.0) inputHook_(window, dt);
     const auto keyDown = [&](int key) { return inputState ? inputState->isKeyDown(key) : glfwGetKey(window, key) == GLFW_PRESS; };
     // Gameplay/debug toggles are intentionally controlled by the editor now.
     // This input path is limited to viewport navigation and camera look.
@@ -1496,7 +1496,6 @@ void Scene::processInput(GLFWwindow* window, double dt, const InputState* inputS
     }
 
     Vec3 movedPosition;
-    CameraFrame orientation = cameraFrame();
     std::size_t entryIndex = 0;
     const bool teleported = portals.tryTeleport(
         previousPosition, cameraPosition_, movedPosition,
