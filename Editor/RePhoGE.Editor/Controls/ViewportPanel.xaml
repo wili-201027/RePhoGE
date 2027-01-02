@@ -35,6 +35,10 @@
                         </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="DetachButton" Content="↗ FLOAT"
+                                Style="{StaticResource ToolbarButton}" Padding="8,4"
+                                ToolTip="Move the scene viewport into a separate window"
+                                Click="ToggleDetach_OnClick" />
                         <Button Content="START HOST" Style="{StaticResource ToolbarButton}"
                                 Padding="8,4" Click="StartRuntime_OnClick" />
                         <Button x:Name="PlayButton" Content="▶ PLAY"

@@ -18,6 +18,10 @@ public partial class ViewportPanel : UserControl
     private bool _metricsInFlight;
     private bool _applyingRemoteState;
 
+    public event EventHandler? DetachRequested;
+    public event EventHandler? AttachRequested;
+    public bool IsDetached { get; private set; }
+
     public ViewportPanel()
     {
         InitializeComponent();
@@ -29,6 +33,15 @@ public partial class ViewportPanel : UserControl
     }
 
     public EngineHostService Runtime => _runtime;
+
+    public void SetDetached(bool detached)
+    {
+        IsDetached = detached;
+        DetachButton.Content = detached ? "↙ DOCK" : "↗ FLOAT";
+        DetachButton.ToolTip = detached
+            ? "Return the scene viewport to the editor workspace"
+            : "Move the scene viewport into a separate window";
+    }
 
     private void ViewportPanel_OnDataContextChanged(
         object sender, DependencyPropertyChangedEventArgs e)
@@ -51,11 +64,11 @@ public partial class ViewportPanel : UserControl
             await StartRuntimeAsync();
     }
 
-    private async void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
+    private void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // Unloading is also used when the scene surface moves between WPF
+        // windows. The runtime belongs to this ViewportPanel and must survive.
         _metricsTimer.Stop();
-        if (_nativeHost is not null)
-            await _runtime.StopAsync(sendStop: true);
         RuntimeStatusLabel.Text = _runtime.Status;
     }
 
@@ -167,6 +180,14 @@ public partial class ViewportPanel : UserControl
         _isShuttingDown = true;
         _metricsTimer.Stop();
         _ = _runtime.StopAsync(sendStop: true);
+    }
+
+    private void ToggleDetach_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (IsDetached)
+            AttachRequested?.Invoke(this, EventArgs.Empty);
+        else
+            DetachRequested?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task ApplyViewportSettingsAsync()
