@@ -700,7 +700,7 @@ std::string Engine::handleEditorPipeCommand(const std::string& line) {
         if (fields.size() != 2 || !scene_) return error("DEBUG requires a view index.");
         int view = -1;
         try { view = std::stoi(fields[1]); } catch (...) { return error("Invalid debug view index."); }
-        if (view < 0 || view > 6) return error("Debug view index must be between 0 and 6.");
+        if (view < 0 || view > 7) return error("Debug view index must be between 0 and 7.");
         scene_->setDebugView(static_cast<RenderDebugView>(view));
         return "OK\tDEBUG";
     }

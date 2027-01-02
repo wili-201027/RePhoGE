@@ -245,6 +245,9 @@ public sealed class EngineHostService : IDisposable
     public Task<bool> SetFogEnabledAsync(bool enabled) =>
         SendAsync($"FOG\t{(enabled ? "1" : "0")}");
 
+    public Task<bool> SetDebugViewAsync(int mode) =>
+        SendAsync($"DEBUG\\t{Math.Clamp(mode, 0, 7)}");
+
     public Task<bool> SetTaauDebugModeAsync(int mode) =>
         SendAsync($"TAAU\t{Math.Clamp(mode, 0, 2)}");
 

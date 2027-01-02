@@ -44,7 +44,8 @@ enum class RenderDebugView : std::uint32_t {
     Normals = 3,
     Depth = 4,
     Material = 5,
-    Albedo = 6
+    Albedo = 6,
+    Unlit = 7
 };
 
 enum class DynamicPrimitive : std::uint8_t { Box, Sphere, Cylinder, Cone, Triangle, Polygon, Mesh };

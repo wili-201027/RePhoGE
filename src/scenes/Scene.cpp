@@ -1644,6 +1644,7 @@ const char* Scene::debugViewName() const {
     case RenderDebugView::Depth: return "DISTANCE LOG";
     case RenderDebugView::Material: return "MATERIAL INPUTS";
     case RenderDebugView::Albedo: return "ALBEDO";
+    case RenderDebugView::Unlit: return "UNLIT";
     }
     return "LIT";
 }

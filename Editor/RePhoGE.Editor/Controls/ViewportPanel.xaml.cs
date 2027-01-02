@@ -203,6 +203,7 @@ public partial class ViewportPanel : UserControl
         {
             await _runtime.SetRenderScaleAsync(Math.Max(0, RenderScaleCombo.SelectedIndex));
             await _runtime.SetTaauDebugModeAsync(Math.Max(0, TaauModeCombo.SelectedIndex));
+            await _runtime.SetDebugViewAsync(Math.Max(0, DebugViewCombo.SelectedIndex));
             await _runtime.SetFxaaEnabledAsync(FxaaCheck.IsChecked == true);
             await _runtime.SetFogEnabledAsync(FogCheck.IsChecked == true);
             await _runtime.SetFpsVisibleAsync(FpsCheck.IsChecked == true);
@@ -224,6 +225,7 @@ public partial class ViewportPanel : UserControl
             FxaaCheck.IsChecked = metrics.FxaaEnabled;
             FogCheck.IsChecked = metrics.FogEnabled;
             FpsCheck.IsChecked = metrics.FpsVisible;
+            if (DebugViewCombo.SelectedIndex != 7) DebugViewCombo.SelectedIndex = 7;
             PauseStateLabel.Text = metrics.IsPaused
                 ? "PAUSED · RMB CAMERA"
                 : metrics.IsPreviewOnly ? "EDIT PREVIEW" : "SIMULATION RUNNING";
@@ -307,6 +309,12 @@ public partial class ViewportPanel : UserControl
     {
         if (!_applyingRemoteState && _runtime.IsConnected && TaauModeCombo.SelectedIndex >= 0)
             await _runtime.SetTaauDebugModeAsync(TaauModeCombo.SelectedIndex);
+    }
+
+    private async void DebugView_OnChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected && DebugViewCombo.SelectedIndex >= 0)
+            await _runtime.SetDebugViewAsync(DebugViewCombo.SelectedIndex);
     }
 
     private async void Fxaa_OnChanged(object sender, RoutedEventArgs e)

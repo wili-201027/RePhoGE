@@ -774,6 +774,11 @@ void main() {
         outColor = vec4(albedo, 1.0);
         return;
     }
+    if (drawConstants.debugMode == 7u) {
+        outVelocity = vec2(0.0);
+        outColor = vec4(max(albedo + vertexColor * max(emissive, 0.0), vec3(0.0)), alpha);
+        return;
+    }
     if (drawConstants.debugMode == 0u && emissive > 1.5) {
         // Sky dome wall: shows the SkyLight, or black if the room has none.
         vec3 viewRay = normalize(worldPosition - drawConstants.cameraPosition.xyz);
