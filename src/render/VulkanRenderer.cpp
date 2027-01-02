@@ -2471,9 +2471,6 @@ struct VulkanRenderer::Impl {
     bool editorFogEnabled = true;
     bool showFps = true;
     rpge::render::AdaptiveRenderQualityController adaptiveRenderQuality;
-    bool resolutionKeyWasDown = false;
-    bool taauDebugKeyWasDown = false;
-    bool fxaaToggleKeyWasDown = false;
     std::uint32_t taauDebugMode = 0;
     bool fxaaEnabled = false;
     VkFormat depthFormat = VK_FORMAT_UNDEFINED;
@@ -8806,31 +8803,6 @@ struct VulkanRenderer::Impl {
         int framebufferHeight,
         int fps) {
         if (!initialized || framebufferWidth <= 0 || framebufferHeight <= 0) return;
-
-        // Debug and quality switches are driven by editor IPC, not game-window hotkeys.
-        const bool resolutionKeyDown = false;
-        const bool taauDebugKeyDown = false;
-        if (taauDebugKeyDown && !taauDebugKeyWasDown) {
-            taauDebugMode = (taauDebugMode + 1u) % 3u;
-            taauHistoryValid = false;
-        }
-        taauDebugKeyWasDown = taauDebugKeyDown;
-
-        const bool fxaaToggleKeyDown = false;
-        if (fxaaToggleKeyDown && !fxaaToggleKeyWasDown) {
-            fxaaEnabled = !fxaaEnabled;
-        }
-        fxaaToggleKeyWasDown = fxaaToggleKeyDown;
-
-        if (resolutionKeyDown && !resolutionKeyWasDown) {
-            internalRenderScaleIndex =
-                (internalRenderScaleIndex + 1) %
-                INTERNAL_RENDER_SCALES.size();
-            resolutionKeyWasDown = true;
-            recreateSwapchain();
-            return;
-        }
-        resolutionKeyWasDown = resolutionKeyDown;
 
         if (static_cast<std::uint32_t>(framebufferWidth) != extent.width ||
             static_cast<std::uint32_t>(framebufferHeight) != extent.height) {
