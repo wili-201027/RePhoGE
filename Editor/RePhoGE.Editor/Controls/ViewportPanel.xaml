@@ -35,6 +35,10 @@
                         </StackPanel>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <Button x:Name="DetachButton" Content="↗ FLOAT"
+                                Style="{StaticResource ToolbarButton}" Padding="8,4"
+                                ToolTip="Move the scene viewport into a separate window"
+                                Click="ToggleDetach_OnClick" />
                         <Button Content="START HOST" Style="{StaticResource ToolbarButton}"
                                 Padding="8,4" Click="StartRuntime_OnClick" />
                         <Button x:Name="PlayButton" Content="▶ PLAY"
@@ -60,6 +64,20 @@
                         <ComboBoxItem Content="50%" />
                         <ComboBoxItem Content="75%" />
                         <ComboBoxItem Content="100%" />
+                    </ComboBox>
+                    <TextBlock Text="VIEW" Foreground="{StaticResource TextMutedBrush}"
+                               FontSize="8" VerticalAlignment="Center" Margin="0,0,6,0" />
+                    <ComboBox x:Name="DebugViewCombo" Style="{StaticResource DarkComboBox}"
+                              Width="145" Height="25" SelectedIndex="7"
+                              SelectionChanged="DebugView_OnChanged" Margin="0,0,12,0">
+                        <ComboBoxItem Content="LIT" />
+                        <ComboBoxItem Content="INDIRECT LIGHT" />
+                        <ComboBoxItem Content="DIRECT LIGHT" />
+                        <ComboBoxItem Content="NORMALS" />
+                        <ComboBoxItem Content="DEPTH" />
+                        <ComboBoxItem Content="MATERIAL" />
+                        <ComboBoxItem Content="ALBEDO" />
+                        <ComboBoxItem Content="UNLIT" />
                     </ComboBox>
                     <TextBlock Text="TAAU" Foreground="{StaticResource TextMutedBrush}"
                                FontSize="8" VerticalAlignment="Center" Margin="0,0,6,0" />

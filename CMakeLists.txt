@@ -60,6 +60,7 @@ add_executable(Game3DBase
     src/physics/RigidBody.h src/physics/RigidBody.cpp
     src/physics/Collision.h
     src/physics/PhysicsEngine.cpp src/physics/PhysicsEngine.h
+    src/physics/GravityField.cpp src/physics/GravityField.h src/physics/FrictionVolume.h
     src/Systems/Chemistry.h src/Systems/Chemistry.cpp
     src/Systems/TFFSELSystem.h src/Systems/TFFSELSystem.cpp
     src/Systems/PortalSystem.h src/Systems/PortalSystem.cpp
@@ -308,6 +309,14 @@ if(BUILD_TESTING)
     )
     add_test(NAME PortalSystemTests COMMAND PortalSystemTests)
 
+    add_executable(PortalRenderBudgetTests tests/PortalRenderBudgetTests.cpp)
+    target_include_directories(PortalRenderBudgetTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME PortalRenderBudgetTests COMMAND PortalRenderBudgetTests)
+
+    add_executable(PortalViewTreeTests tests/PortalViewTreeTests.cpp src/Systems/PortalSystem.cpp)
+    target_include_directories(PortalViewTreeTests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    add_test(NAME PortalViewTreeTests COMMAND PortalViewTreeTests)
+
     add_executable(QuatTests
         tests/QuatTests.cpp
         src/physics/RigidBody.cpp
@@ -406,12 +415,24 @@ if(BUILD_TESTING)
         tests/PhysicsEngineTests.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
+        src/Systems/PortalSystem.cpp
     )
     target_include_directories(PhysicsEngineTests PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/src/physics
     )
     add_test(NAME PhysicsEngineTests COMMAND PhysicsEngineTests)
+    add_executable(GravityFieldTests
+        tests/GravityFieldTests.cpp
+        src/physics/GravityField.cpp
+        src/Systems/PortalSystem.cpp
+    )
+    target_include_directories(GravityFieldTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME GravityFieldTests COMMAND GravityFieldTests)
+
 
     add_executable(RenderGraphTests
         tests/RenderGraphTests.cpp
@@ -480,6 +501,7 @@ if(BUILD_TESTING)
         src/core/InputSystem.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
         src/Systems/Chemistry.cpp
         src/Systems/TFFSELSystem.cpp
         src/Systems/PortalSystem.cpp
@@ -508,6 +530,7 @@ if(BUILD_TESTING)
         src/core/InputSystem.cpp
         src/physics/RigidBody.cpp
         src/physics/PhysicsEngine.cpp
+        src/physics/GravityField.cpp
         src/Systems/Chemistry.cpp
         src/Systems/TFFSELSystem.cpp
         src/Systems/PortalSystem.cpp

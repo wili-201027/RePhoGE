@@ -202,7 +202,7 @@
                 <TabControl x:Name="WorkspaceTabs"
                             Style="{StaticResource EditorTabControl}"
                             ItemContainerStyle="{StaticResource EditorTabItem}">
-                    <TabItem Header="◈  SCENE">
+                    <TabItem x:Name="SceneTab" Header="◈  SCENE">
                         <controls:ViewportPanel x:Name="SceneViewport" />
                     </TabItem>
                 </TabControl>

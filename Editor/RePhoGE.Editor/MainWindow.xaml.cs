@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.ComponentModel;
 using System.IO;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -15,6 +16,8 @@ namespace RePhoGE.Editor;
 public partial class MainWindow : Window
 {
     private readonly Dictionary<AssetDocument, TabItem> _documentTabs = [];
+    private Window? _floatingSceneWindow;
+    private bool _isMainWindowClosing;
 
     public MainWindow()
     {
@@ -31,7 +34,68 @@ public partial class MainWindow : Window
         viewModel.OpenDocuments.CollectionChanged += OpenDocuments_OnCollectionChanged;
         viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
         WorkspaceTabs.SelectionChanged += WorkspaceTabs_OnSelectionChanged;
+        SceneViewport.DetachRequested += SceneViewport_DetachRequested;
+        SceneViewport.AttachRequested += SceneViewport_AttachRequested;
+        Closing += MainWindow_OnClosing;
         Closed += (_, _) => SceneViewport.ShutdownRuntime();
+    }
+
+    private void MainWindow_OnClosing(object? sender, CancelEventArgs e) =>
+        _isMainWindowClosing = true;
+
+    private void SceneViewport_DetachRequested(object? sender, EventArgs e) =>
+        DetachSceneViewport();
+
+    private void SceneViewport_AttachRequested(object? sender, EventArgs e) =>
+        DockSceneViewport();
+
+    private void DetachSceneViewport()
+    {
+        if (_floatingSceneWindow is not null)
+        {
+            _floatingSceneWindow.Activate();
+            return;
+        }
+
+        SceneTab.Content = null;
+        var window = new Window
+        {
+            Title = "RePhoGE — Scene Viewport",
+            Width = 1280,
+            Height = 820,
+            MinWidth = 720,
+            MinHeight = 480,
+            Owner = this,
+            DataContext = DataContext,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Content = SceneViewport
+        };
+        window.Closing += FloatingSceneWindow_OnClosing;
+        _floatingSceneWindow = window;
+        SceneViewport.SetDetached(true);
+        window.Show();
+    }
+
+    private void FloatingSceneWindow_OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_isMainWindowClosing) return;
+        e.Cancel = true;
+        // Avoid moving an HwndHost while WPF is still processing its Closing event.
+        Dispatcher.BeginInvoke(new Action(DockSceneViewport));
+    }
+
+    private void DockSceneViewport()
+    {
+        var window = _floatingSceneWindow;
+        if (window is null) return;
+
+        _floatingSceneWindow = null;
+        window.Closing -= FloatingSceneWindow_OnClosing;
+        window.Content = null;
+        SceneTab.Content = SceneViewport;
+        SceneViewport.SetDetached(false);
+        WorkspaceTabs.SelectedItem = SceneTab;
+        window.Close();
     }
 
     public void OpenProjectFile()
@@ -290,6 +354,13 @@ public partial class MainWindow : Window
 
     private void FocusViewport_OnClick(object sender, RoutedEventArgs e)
     {
+        if (_floatingSceneWindow is not null)
+        {
+            _floatingSceneWindow.Activate();
+            SceneViewport.FocusViewport();
+            return;
+        }
+
         WorkspaceTabs.SelectedIndex = 0;
         SceneViewport.FocusViewport();
     }

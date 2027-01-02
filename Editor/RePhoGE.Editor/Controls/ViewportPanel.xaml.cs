@@ -18,6 +18,10 @@ public partial class ViewportPanel : UserControl
     private bool _metricsInFlight;
     private bool _applyingRemoteState;
 
+    public event EventHandler? DetachRequested;
+    public event EventHandler? AttachRequested;
+    public bool IsDetached { get; private set; }
+
     public ViewportPanel()
     {
         InitializeComponent();
@@ -29,6 +33,15 @@ public partial class ViewportPanel : UserControl
     }
 
     public EngineHostService Runtime => _runtime;
+
+    public void SetDetached(bool detached)
+    {
+        IsDetached = detached;
+        DetachButton.Content = detached ? "↙ DOCK" : "↗ FLOAT";
+        DetachButton.ToolTip = detached
+            ? "Return the scene viewport to the editor workspace"
+            : "Move the scene viewport into a separate window";
+    }
 
     private void ViewportPanel_OnDataContextChanged(
         object sender, DependencyPropertyChangedEventArgs e)
@@ -51,11 +64,17 @@ public partial class ViewportPanel : UserControl
             await StartRuntimeAsync();
     }
 
-    private async void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
+    private void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // A HwndHost HWND cannot be carried across WPF top-level windows.
+        // Remove the old host so DestroyWindowCore parks the live GLFW HWND;
+        // ViewportPanel_OnLoaded creates a fresh host which reattaches it.
         _metricsTimer.Stop();
         if (_nativeHost is not null)
-            await _runtime.StopAsync(sendStop: true);
+        {
+            ViewportSurface.Children.Remove(_nativeHost);
+            _nativeHost = null;
+        }
         RuntimeStatusLabel.Text = _runtime.Status;
     }
 
@@ -169,6 +188,14 @@ public partial class ViewportPanel : UserControl
         _ = _runtime.StopAsync(sendStop: true);
     }
 
+    private void ToggleDetach_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (IsDetached)
+            AttachRequested?.Invoke(this, EventArgs.Empty);
+        else
+            DetachRequested?.Invoke(this, EventArgs.Empty);
+    }
+
     private async Task ApplyViewportSettingsAsync()
     {
         _applyingRemoteState = true;
@@ -176,6 +203,7 @@ public partial class ViewportPanel : UserControl
         {
             await _runtime.SetRenderScaleAsync(Math.Max(0, RenderScaleCombo.SelectedIndex));
             await _runtime.SetTaauDebugModeAsync(Math.Max(0, TaauModeCombo.SelectedIndex));
+            await _runtime.SetDebugViewAsync(Math.Max(0, DebugViewCombo.SelectedIndex));
             await _runtime.SetFxaaEnabledAsync(FxaaCheck.IsChecked == true);
             await _runtime.SetFogEnabledAsync(FogCheck.IsChecked == true);
             await _runtime.SetFpsVisibleAsync(FpsCheck.IsChecked == true);
@@ -280,6 +308,12 @@ public partial class ViewportPanel : UserControl
     {
         if (!_applyingRemoteState && _runtime.IsConnected && TaauModeCombo.SelectedIndex >= 0)
             await _runtime.SetTaauDebugModeAsync(TaauModeCombo.SelectedIndex);
+    }
+
+    private async void DebugView_OnChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected && DebugViewCombo.SelectedIndex >= 0)
+            await _runtime.SetDebugViewAsync(DebugViewCombo.SelectedIndex);
     }
 
     private async void Fxaa_OnChanged(object sender, RoutedEventArgs e)

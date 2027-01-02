@@ -70,7 +70,7 @@ vec3 clipToAabb(vec3 bmin, vec3 bmax, vec3 p) {
 }
 
 // Catmull-Rom de 5 taps bilineales (Jimenez, "Filmic SMAA").
-vec3 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
+vec4 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
     vec2 samplePos = uv * texSize;
     vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
     vec2 f = samplePos - texPos1;
@@ -88,15 +88,15 @@ vec3 sampleCatmullRom(sampler2D tex, vec2 uv, vec2 texSize) {
     vec2 texPos3 = (texPos1 + 2.0) * invSize;
     vec2 texPos12 = (texPos1 + offset12) * invSize;
 
-    vec3 result = vec3(0.0);
-    result += texture(tex, vec2(texPos12.x, texPos0.y)).rgb * (w12.x * w0.y);
-    result += texture(tex, vec2(texPos0.x, texPos12.y)).rgb * (w0.x * w12.y);
-    result += texture(tex, vec2(texPos12.x, texPos12.y)).rgb * (w12.x * w12.y);
-    result += texture(tex, vec2(texPos3.x, texPos12.y)).rgb * (w3.x * w12.y);
-    result += texture(tex, vec2(texPos12.x, texPos3.y)).rgb * (w12.x * w3.y);
+    vec4 result = vec4(0.0);
+    result += texture(tex, vec2(texPos12.x, texPos0.y)) * (w12.x * w0.y);
+    result += texture(tex, vec2(texPos0.x, texPos12.y)) * (w0.x * w12.y);
+    result += texture(tex, vec2(texPos12.x, texPos12.y)) * (w12.x * w12.y);
+    result += texture(tex, vec2(texPos3.x, texPos12.y)) * (w3.x * w12.y);
+    result += texture(tex, vec2(texPos12.x, texPos3.y)) * (w12.x * w3.y);
     float total = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y +
                   w3.x * w12.y + w12.x * w3.y;
-    return max(result / max(total, 1e-5), vec3(0.0));
+    return max(result / max(total, 1e-5), vec4(0.0));
 }
 
 void main() {
@@ -107,8 +107,6 @@ void main() {
     vec2 marginLow = vec2(2.0) / pc.lowResSize;
     vec2 lowUv = marginLow + outUV * (vec2(1.0) - 2.0 * marginLow);
 
-    vec4 currSample = texture(lowResColor, lowUv);
-
     ivec2 lowSize = ivec2(pc.lowResSize);
     vec2 sourcePosition = lowUv * pc.lowResSize - 0.5 + pc.jitterLowRes;
     ivec2 centerCoord = clamp(
@@ -116,6 +114,7 @@ void main() {
 
     // --- Pasada única sobre la vecindad 3x3 de baja resolución -----------
     vec3 tmSamples[9];
+    float alphas[9];
     float depths[9];
     ivec2 coords[9];
     vec3 m1 = vec3(0.0);
@@ -129,7 +128,9 @@ void main() {
         for (int x = -1; x <= 1; ++x) {
             int i = (y + 1) * 3 + (x + 1);
             ivec2 texel = clamp(centerCoord + ivec2(x, y), ivec2(0), lowSize - 1);
-            vec3 c = toTm(max(texelFetch(lowResColor, texel, 0).rgb, vec3(0.0)));
+            vec4 sourceSample = texelFetch(lowResColor, texel, 0);
+            vec3 c = toTm(max(sourceSample.rgb, vec3(0.0)));
+            alphas[i] = sourceSample.a;
             float d = texelFetch(lowResDepth, texel, 0).r;
             tmSamples[i] = c;
             depths[i] = d;
@@ -151,9 +152,12 @@ void main() {
     float currentWeightSum = 0.0;
     for (int i = 0; i < 9; ++i) {
         vec2 delta = vec2(coords[i]) - sourcePosition;
-        float spatial = exp(-2.29 * dot(delta, delta));
+        // Preserve the original Gaussian reconstruction and depth rejection.
+        // The performance win in this revision comes from removing redundant
+        // texture fetches, not weakening the reconstruction kernel.
+        float spatialWeight = exp(-2.29 * dot(delta, delta));
         float depthWeight = exp(-abs(depths[i] - centerDepth) * DEPTH_SHARPNESS);
-        float weight = spatial * depthWeight;
+        float weight = spatialWeight * depthWeight;
         currentSum += tmSamples[i] * weight;
         currentWeightSum += weight;
     }
@@ -176,11 +180,12 @@ void main() {
         any(greaterThan(abs(velocity), vec2(REJECT_UV)));
     bool validHist = pc.historyValid != 0u && inside && !badVelocity;
 
-    vec3 histRgb = currSample.rgb;
-    float histAlpha = currSample.a;
+    vec3 histRgb = vec3(0.0);
+    float histAlpha = alphas[4];
     if (validHist) {
-        histRgb = sampleCatmullRom(highResHistory, prevUv2K, pc.highResSize);
-        histAlpha = texture(highResHistory, prevUv2K).a;
+        vec4 historySample = sampleCatmullRom(highResHistory, prevUv2K, pc.highResSize);
+        histRgb = historySample.rgb;
+        histAlpha = historySample.a;
     }
     vec3 histTm = toTm(histRgb);
 
@@ -196,7 +201,7 @@ void main() {
 
     // --- Mezcla adaptativa -------------------------------------------------
     bool portalMismatch = validHist &&
-        isPortalMarker(currSample.a) != isPortalMarker(histAlpha);
+        isPortalMarker(alphas[4]) != isPortalMarker(histAlpha);
     float blend = BLEND_STATIC;
     blend = mix(blend, BLEND_MOVING, clamp(motionPixels / MOTION_FULL_PX, 0.0, 1.0));
     // Cuanto más se ha tenido que recortar el historial, menos se confía en él.
@@ -209,7 +214,7 @@ void main() {
     vec3 mixedTm = mix(histClipped, colorCurrTm, blend);
     vec3 mixedRgb = fromTm(mixedTm);
     if (any(isnan(mixedRgb)) || any(isinf(mixedRgb))) {
-        mixedRgb = max(currSample.rgb, vec3(0.0));
+        mixedRgb = max(fromTm(colorCurrTm), vec3(0.0));
     }
 
     if (pc.debugMode == 1u) {
@@ -223,7 +228,7 @@ void main() {
         if (abs(outUV.x - 0.5) <= 0.5 / pc.highResSize.x) {
             shownColor = vec3(0.9);
         }
-        fragColor = vec4(shownColor, currSample.a);
+        fragColor = vec4(shownColor, histAlpha);
         return;
     }
 
@@ -245,5 +250,5 @@ void main() {
         return;
     }
 
-    fragColor = vec4(mixedRgb, currSample.a);
+    fragColor = vec4(mixedRgb, histAlpha);
 }

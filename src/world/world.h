@@ -36,6 +36,7 @@ public:
     double transmission = 0.0;
     double emissive = 0.0;
     double energy = 1.0;
+    double massKg = 0.0; // optional explicit gravitational source mass
     std::string motionAxis = "None";
     double motionAmplitude = 0.0;
     double motionFrequency = 0.0;
@@ -98,6 +99,7 @@ public:
         out.push_back(floatProp("opacity", &opacity, 0.0, 1.0, "Surface"));
         out.push_back(floatProp("transmission", &transmission, 0.0, 1.0, "Surface"));
         out.push_back(floatProp("emissive", &emissive, 0.0, 100.0, "Surface"));
+        out.push_back(floatProp("massKg", &massKg, 0.0, 1.0e12, "Physics"));
         if (type == "MovingLight") {
             out.push_back(floatProp("energy", &energy, 0.0, 100000.0, "Light"));
         }
