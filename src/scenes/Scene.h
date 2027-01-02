@@ -13,6 +13,8 @@
 #include "modules/animation/Skinning.h"
 #include "modules/particles/ParticleGpuLayout.h"
 #include "modules/physicsx/PhysicsShowcase.h"
+#include "modules/fluids/Fluids.h"
+#include "modules/acoustics/Acoustics.h"
 #include "world/world.h"
 #include "core/InputSystem.h"
 #include "render/RenderSnapshot.h"
@@ -254,6 +256,10 @@ public:
     const std::vector<anim::SkinMatrix>& previousSkinningPalette() const {
         return previousSkinningPalette_;
     }
+    // Estado de las simulaciones activas del laboratorio.
+    std::size_t labFluidParticleCount() const noexcept { return fluidRenderProps_.size(); }
+    const acoustics::Result& labAcousticResult() const noexcept { return labAcousticResult_; }
+    const acoustics::ReverbParams& labReverbParams() const noexcept { return labReverbParams_; }
     // Tela XPBD, coche raycast y fragmentos de fractura (módulo physicsx).
     // Su mesh (bit-compatible con el Vertex del renderer) se añade al mesh
     // dinámico de la sala indicada por physicsShowcase().room().
@@ -338,7 +344,16 @@ private:
     particles::GpuEmitParams particleEmitTemplate_{};
     particles::GpuUpdateParams particleUpdateTemplate_{};
     double particleSpawnAccumulator_ = 0.0;
-    physicsx::PhysicsShowcase physicsShowcase_;
+    // Sala 3: tela XPBD, coche raycast y fragmentos de fractura.
+    physicsx::PhysicsShowcase physicsShowcase_{Vec3(30.0, 0.0, 0.0), 0.0, 3};
+    // Sala 8: fluido SPH visible, con un prop/batch por partícula.
+    fluids::SphFluid labFluid_;
+    std::vector<MovingTestProp> fluidRenderProps_;
+    acoustics::AcousticScene labAcousticScene_;
+    acoustics::Source labAcousticSource_;
+    acoustics::Result labAcousticResult_{};
+    acoustics::ReverbParams labReverbParams_{};
+    bool firstPersonLabInitialized_ = false;
     double particlePendingDelta_ = 0.0;
     bool particlesEnabled_ = true;
     bool particlesKeyWasDown_ = false;
@@ -363,6 +378,9 @@ private:
     bool previewOnly_ = false;
 
     void rebuildEditorSceneView();
+    void initializeFirstPersonLaboratory();
+    void updateFirstPersonLaboratory(double dt);
+    void updateFirstPersonLaboratoryHud();
     lighting::FogVolume* chamberFog_ = nullptr;
     bool fogKeyWasDown_ = false;
 };
