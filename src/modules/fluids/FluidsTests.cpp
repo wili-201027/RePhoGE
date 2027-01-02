@@ -43,6 +43,45 @@ int main() {
     cohesive.step(0.0005f);
     assert(cohesive.count()>1 && std::isfinite(cohesive.position(0).x));
 
+    // Liquid adhesion is contact-gated. Separated spheres do not bond or
+    // attract at a distance; touching spheres collide and form a persistent cluster.
+    SphParams bondParams;
+    bondParams.h = 0.3f;
+    bondParams.particleRadius = 0.05f;
+    bondParams.gravity = {0,0,0};
+    bondParams.stiffness = 0.0f;
+    bondParams.viscosity = 6.0f;
+    bondParams.boundsMin = {-1,-1,-1};
+    bondParams.boundsMax = {1,1,1};
+    SphFluid bonded(bondParams);
+    bonded.addBlock({-0.2f,0,0},{0.2f,0,0},0.2f);
+    bonded.step(0.0001f);
+    assert(bonded.bondCount() == 0); // 0.2 m gaps: no remote "glue"
+    // A high-speed contact is resolved as two colliding physical spheres.
+    SphFluid contact(bondParams);
+    contact.addBlock({-0.05f,0,0},{0.05f,0,0},0.1f);
+    // Force the pair into contact in one stable test step.
+    contact.step(0.0001f);
+    assert(contact.bondCount() >= 1);
+    assert(contact.clusterCount() < contact.count());
+    const V3 contactA = contact.position(0), contactB = contact.position(1);
+    const float contactDistance = std::sqrt(
+        (contactA.x-contactB.x)*(contactA.x-contactB.x) +
+        (contactA.y-contactB.y)*(contactA.y-contactB.y) +
+        (contactA.z-contactB.z)*(contactA.z-contactB.z));
+    assert(contactDistance >= 2.0f*bondParams.particleRadius - 1e-4f);
+    // A viscosity curve controls how far a formed bond may stretch.
+    FluidScalarCurve breakGraph({{0.0f,1.02f},{10.0f,2.0f}});
+    bonded.setBondSeparationCurve(breakGraph);
+    FluidScalarCurve transferGraph({{0.0f,0.0f},{10.0f,2.0f}});
+    bonded.setMotionTransferCurve(transferGraph);
+    assert(std::abs(breakGraph.evaluate(5.0f)-1.51f)<1e-4f);
+    // The SPH density is also reconstructed as a continuous indexed surface.
+    contact.rebuildSurface(0.05f, 1.0f);
+    assert(contact.surfaceMesh().indices.size() >= 3);
+    assert(contact.surfaceMesh().vertices.size() == contact.surfaceMesh().normals.size());
+    assert(contact.surfaceMesh().indices.size() % 3 == 0);
+
     // Rejilla: la proyección elimina la divergencia
     SmokeGrid g(24, 24, 24, 0.1f);
     for (int z = 4; z < 20; ++z) for (int y = 4; y < 20; ++y) for (int x = 4; x < 20; ++x)
