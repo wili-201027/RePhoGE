@@ -10,10 +10,13 @@ namespace RePhoGE.Editor.Controls;
 public partial class ViewportPanel : UserControl
 {
     private readonly EngineHostService _runtime = new();
+    private readonly DispatcherTimer _metricsTimer = new() { Interval = TimeSpan.FromMilliseconds(750) };
     private NativeEngineViewportHost? _nativeHost;
     private MainWindowViewModel? _viewModel;
     private bool _startInProgress;
     private bool _isShuttingDown;
+    private bool _metricsInFlight;
+    private bool _applyingRemoteState;
 
     public ViewportPanel()
     {
@@ -22,21 +25,19 @@ public partial class ViewportPanel : UserControl
         Unloaded += ViewportPanel_OnUnloaded;
         DataContextChanged += ViewportPanel_OnDataContextChanged;
         _runtime.StatusChanged += Runtime_OnStatusChanged;
+        _metricsTimer.Tick += MetricsTimer_OnTick;
     }
 
     public EngineHostService Runtime => _runtime;
 
     private void ViewportPanel_OnDataContextChanged(
-        object sender,
-        DependencyPropertyChangedEventArgs e)
+        object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_viewModel is not null)
             _viewModel.PropertyChanged -= ViewModel_OnPropertyChanged;
-
         _viewModel = e.NewValue as MainWindowViewModel;
         if (_viewModel is not null)
             _viewModel.PropertyChanged += ViewModel_OnPropertyChanged;
-
         RefreshSceneFromViewModel();
         if (IsLoaded && _viewModel?.HasProject == true)
             _ = StartRuntimeAsync();
@@ -52,6 +53,7 @@ public partial class ViewportPanel : UserControl
 
     private async void ViewportPanel_OnUnloaded(object sender, RoutedEventArgs e)
     {
+        _metricsTimer.Stop();
         if (_nativeHost is not null)
             await _runtime.StopAsync(sendStop: true);
         RuntimeStatusLabel.Text = _runtime.Status;
@@ -73,13 +75,9 @@ public partial class ViewportPanel : UserControl
         {
             if (_viewModel?.IsSceneOpen == true &&
                 !string.IsNullOrWhiteSpace(_viewModel.ScenePath))
-            {
                 _ = _runtime.LoadWorldAsync(_viewModel.ScenePath);
-            }
             else
-            {
                 _ = _runtime.UnloadWorldAsync();
-            }
         }
         else if (e.PropertyName == nameof(MainWindowViewModel.SelectedObject))
         {
@@ -103,9 +101,7 @@ public partial class ViewportPanel : UserControl
             _ = SelectCurrentObjectAsync();
         }
         else
-        {
             _ = _runtime.UnloadWorldAsync();
-        }
     }
 
     public async Task StartRuntimeAsync()
@@ -113,22 +109,24 @@ public partial class ViewportPanel : UserControl
         if (_isShuttingDown || _startInProgress || !IsLoaded ||
             _viewModel?.HasProject != true)
             return;
-
         _startInProgress = true;
         try
         {
             EnsureNativeHost();
             if (_viewModel.IsSceneOpen && !string.IsNullOrWhiteSpace(_viewModel.ScenePath))
                 await _runtime.LoadWorldAsync(_viewModel.ScenePath);
-
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
             if (_nativeHost is not null)
                 await _nativeHost.StartRuntimeAsync();
-
             if (_viewModel.IsSceneOpen && !string.IsNullOrWhiteSpace(_viewModel.ScenePath))
                 await _runtime.LoadWorldAsync(_viewModel.ScenePath);
-
             await SelectCurrentObjectAsync();
+            if (_runtime.IsConnected)
+            {
+                await ApplyViewportSettingsAsync();
+                _metricsTimer.Start();
+                await RefreshRuntimeMetricsAsync();
+            }
         }
         finally
         {
@@ -143,35 +141,79 @@ public partial class ViewportPanel : UserControl
         await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded);
         if (_nativeHost is not null)
             await _nativeHost.RestartRuntimeAsync();
-
         if (_viewModel?.IsSceneOpen == true && !string.IsNullOrWhiteSpace(_viewModel.ScenePath))
             await _runtime.LoadWorldAsync(_viewModel.ScenePath);
-
         await SelectCurrentObjectAsync();
+        if (_runtime.IsConnected)
+        {
+            await ApplyViewportSettingsAsync();
+            _metricsTimer.Start();
+            await RefreshRuntimeMetricsAsync();
+        }
         UpdateRuntimeStatus();
     }
 
     public async Task StopRuntimeAsync()
     {
+        _metricsTimer.Stop();
         await _runtime.StopAsync(sendStop: true);
         UpdateRuntimeStatus();
     }
 
-    public void FocusViewport()
-    {
-        _nativeHost?.FocusRuntimeWindow();
-    }
+    public void FocusViewport() => _nativeHost?.FocusRuntimeWindow();
 
     public void ShutdownRuntime()
     {
         _isShuttingDown = true;
+        _metricsTimer.Stop();
         _ = _runtime.StopAsync(sendStop: true);
     }
+
+    private async Task ApplyViewportSettingsAsync()
+    {
+        _applyingRemoteState = true;
+        try
+        {
+            await _runtime.SetRenderScaleAsync(Math.Max(0, RenderScaleCombo.SelectedIndex));
+            await _runtime.SetTaauDebugModeAsync(Math.Max(0, TaauModeCombo.SelectedIndex));
+            await _runtime.SetFxaaEnabledAsync(FxaaCheck.IsChecked == true);
+            await _runtime.SetFogEnabledAsync(FogCheck.IsChecked == true);
+            await _runtime.SetFpsVisibleAsync(FpsCheck.IsChecked == true);
+        }
+        finally { _applyingRemoteState = false; }
+    }
+
+    private async Task RefreshRuntimeMetricsAsync()
+    {
+        if (_metricsInFlight || !_runtime.IsConnected) return;
+        _metricsInFlight = true;
+        try
+        {
+            var metrics = await _runtime.GetMetricsAsync();
+            if (metrics is null) return;
+            _applyingRemoteState = true;
+            RenderScaleCombo.SelectedIndex = metrics.RenderScaleIndex;
+            TaauModeCombo.SelectedIndex = metrics.TaauDebugMode;
+            FxaaCheck.IsChecked = metrics.FxaaEnabled;
+            FogCheck.IsChecked = metrics.FogEnabled;
+            FpsCheck.IsChecked = metrics.FpsVisible;
+            PauseStateLabel.Text = metrics.IsPaused ? "PAUSED · RMB CAMERA" : "SIMULATION RUNNING";
+            PlayButton.IsEnabled = metrics.IsPaused;
+            PauseButton.IsEnabled = !metrics.IsPaused;
+        }
+        finally
+        {
+            _applyingRemoteState = false;
+            _metricsInFlight = false;
+        }
+    }
+
+    private async void MetricsTimer_OnTick(object? sender, EventArgs e) =>
+        await RefreshRuntimeMetricsAsync();
 
     private void EnsureNativeHost()
     {
         if (_nativeHost is not null) return;
-
         _nativeHost = new NativeEngineViewportHost(_runtime)
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -193,15 +235,12 @@ public partial class ViewportPanel : UserControl
         if (Dispatcher.HasShutdownStarted) return;
         RuntimeStatusLabel.Text = _runtime.Status;
         if (_runtime.IsConnected)
-        {
             EmptyState.Visibility = Visibility.Collapsed;
-        }
         else if (_nativeHost is null || _nativeHost.HostWindowHandle == IntPtr.Zero)
         {
             EmptyState.Visibility = Visibility.Visible;
             EmptyStateTitle.Text = _viewModel?.HasProject == true
-                ? "Starting the native renderer"
-                : "Native Vulkan viewport";
+                ? "Starting the native renderer" : "Native Vulkan viewport";
             EmptyStateDescription.Text = _viewModel?.HasProject == true
                 ? _runtime.Status
                 : "Open a project to start the C++ renderer and load its active .world scene.";
@@ -211,9 +250,51 @@ public partial class ViewportPanel : UserControl
     private async void StartRuntime_OnClick(object sender, RoutedEventArgs e) =>
         await StartRuntimeAsync();
 
+    private async void Play_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (await _runtime.PlayAsync())
+            await RefreshRuntimeMetricsAsync();
+    }
+
+    private async void Pause_OnClick(object sender, RoutedEventArgs e)
+    {
+        if (await _runtime.SetPausedAsync(true))
+            await RefreshRuntimeMetricsAsync();
+    }
+
     private async void RestartRuntime_OnClick(object sender, RoutedEventArgs e) =>
         await RestartRuntimeAsync();
 
     private async void StopRuntime_OnClick(object sender, RoutedEventArgs e) =>
         await StopRuntimeAsync();
+
+    private async void RenderScale_OnChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected && RenderScaleCombo.SelectedIndex >= 0)
+            await _runtime.SetRenderScaleAsync(RenderScaleCombo.SelectedIndex);
+    }
+
+    private async void TaauMode_OnChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected && TaauModeCombo.SelectedIndex >= 0)
+            await _runtime.SetTaauDebugModeAsync(TaauModeCombo.SelectedIndex);
+    }
+
+    private async void Fxaa_OnChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected)
+            await _runtime.SetFxaaEnabledAsync(FxaaCheck.IsChecked == true);
+    }
+
+    private async void Fog_OnChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected)
+            await _runtime.SetFogEnabledAsync(FogCheck.IsChecked == true);
+    }
+
+    private async void Fps_OnChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_applyingRemoteState && _runtime.IsConnected)
+            await _runtime.SetFpsVisibleAsync(FpsCheck.IsChecked == true);
+    }
 }
